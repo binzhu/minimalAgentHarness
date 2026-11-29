@@ -106,6 +106,10 @@ class Session:
 
         self._busy = False
         self._turn_seq = 0
+        # Where the running turn's messages start. A client that opens the page
+        # mid-turn gets the transcript *without* that turn and replays it whole
+        # from `_turn_seq`, so the user message is not shown twice.
+        self._turn_msg_start = 0
         self._shutting_down = False
 
         # The observability seam already existed on Agent; the session is simply
@@ -247,6 +251,7 @@ class Session:
                 return {"ok": False, "reason": "empty", "message": "empty message"}
             self._busy = True
             self._turn_seq = self._seq
+            self._turn_msg_start = len(self.agent.messages)
         threading.Thread(target=self._turn, args=(text,), name="turn", daemon=True).start()
         return {"ok": True, "seq": self._turn_seq}
 
@@ -303,6 +308,29 @@ class Session:
             return self._idle.wait_for(lambda: not self._busy, timeout)
 
     # -- reporting ---------------------------------------------------------- #
+
+    def transcript(self) -> dict:
+        """The conversation, plus the sequence number a client resumes from.
+
+        The replay ring only keeps the recent past, so a long conversation
+        cannot be rebuilt from events alone; this hands over the messages
+        themselves. While a turn is running they stop short of it, because the
+        turn is replayed from `since` instead — once as events, not twice.
+        """
+        with self._lock:
+            if self._busy:
+                source = self.agent.messages[: self._turn_msg_start]
+                since = self._turn_seq
+            else:
+                source = self.agent.messages
+                since = self._seq
+            messages = [
+                {"role": message.get("role"), "content": message.get("content") or ""}
+                for message in source
+                if message.get("role") != "system"
+            ]
+            return {"messages": messages, "since": since, "busy": self._busy,
+                    "seq": self._seq}
 
     def begin_shutdown(self) -> None:
         with self._lock:

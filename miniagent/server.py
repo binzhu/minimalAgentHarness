@@ -14,9 +14,11 @@ Two shapes of endpoint:
 
 Auth is a bearer token minted at startup and written to `.miniagent/server.json`.
 It covers the whole surface, `run_python` included: the tools execute arbitrary
-code in this workspace, so the token is not decoration. There is no TLS; do not
-bind this to a public interface. Use a tunnel or WireGuard for anything that
-leaves the machine.
+code in this workspace, so the token is not decoration. `--no-auth` drops the
+token for the browser UI and replaces it with two weaker rules: bind one LAN
+address (never a wildcard), and answer only to `Host` names the server issued.
+Neither is a security boundary — it is a trust-the-network switch. There is no
+TLS; use a tunnel or WireGuard for anything that leaves the machine.
 """
 
 from __future__ import annotations
@@ -25,8 +27,10 @@ import argparse
 import fcntl
 import json
 import os
+import re
 import secrets
 import signal
+import socket
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -46,6 +50,7 @@ from .session import Session
 from .tools import build_toolbox
 
 RUNTIME_DIR = PROJECT_ROOT / ".miniagent"
+WEB_INDEX = Path(__file__).resolve().parent / "web" / "index.html"
 HEARTBEAT = 15.0  # SSE comment interval; also how fast a dead peer is noticed
 OLLAMA_BASE_URL = os.environ.get("MINIAGENT_BASE_URL", "http://10.20.30.99:11434/v1")
 OLLAMA_MODEL = os.environ.get("MINIAGENT_MODEL", "gemma4:12b")
@@ -104,6 +109,8 @@ class _Server(ThreadingHTTPServer):
     session: Session
     token: str
     verbose: bool
+    no_auth: bool = False
+    allowed_hosts: set[str] | None = None
 
     def stop(self, now: bool = False) -> None:
         # Graceful by default: a turn in flight is allowed to finish, because
@@ -140,9 +147,17 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    def _authorized(self) -> bool:
+    def _bearer(self) -> bool:
+        """The operator credential. Always required for `/shutdown`, even
+        with `--no-auth`: anyone who can load the page can use the agent, but
+        only someone holding the file can take the server down."""
         header = self.headers.get("Authorization") or ""
         return secrets.compare_digest(header, f"Bearer {self.server.token}")  # type: ignore[attr-defined]
+
+    def _authorized(self) -> bool:
+        if getattr(self.server, "no_auth", False):
+            return True
+        return self._bearer()
 
     def _body(self) -> dict | None:
         """Read a JSON object body; `None` means the client sent junk."""
@@ -177,12 +192,54 @@ class Handler(BaseHTTPRequestHandler):
             "message": "another client controls this session",
         })
 
+    def _host_allowed(self) -> bool:
+        """The DNS-rebinding guard: answer only to names we issued.
+
+        A foreign page can make a victim's browser send requests to
+        `http://192.168.x.x:8765`, and with no token that would be enough to
+        drive the agent. It cannot, however, make the browser send a `Host`
+        header other than its own origin — so a rebinding attack shows up as an
+        unexpected `Host` and is refused here, before any route runs.
+        """
+        allowed = getattr(self.server, "allowed_hosts", None)
+        if not allowed:
+            return True
+        return (self.headers.get("Host") or "").strip().lower() in allowed
+
+    def _index(self) -> None:
+        """The page itself, read from disk per request so editing it needs no restart."""
+        try:
+            body = WEB_INDEX.read_bytes()
+        except OSError:
+            return self._json(500, {"error": "web_ui_missing", "path": str(WEB_INDEX)})
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        # The page renders model and tool output, and that output can contain
+        # anything. No remote script, no inline event handlers, and no
+        # navigation: a fetch to somewhere else is the only way out.
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+            "connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'",
+        )
+        self.end_headers()
+        self.wfile.write(body)
+
     # -- GET ---------------------------------------------------------------- #
 
     def do_GET(self) -> None:  # noqa: N802 - http.server naming
+        if not self._host_allowed():
+            return self._json(403, {"error": "forbidden_host"})
         if not self._authorized():
             return self._json(401, {"error": "unauthorized"})
         url = urlsplit(self.path)
+        if url.path in {"/", "/index.html"}:
+            return self._index()
+        if url.path == "/transcript":
+            return self._json(200, self.session.transcript())
         if url.path == "/status":
             return self._json(200, self.session.status())
         if url.path == "/events":
@@ -229,6 +286,8 @@ class Handler(BaseHTTPRequestHandler):
     # -- POST --------------------------------------------------------------- #
 
     def do_POST(self) -> None:  # noqa: N802
+        if not self._host_allowed():
+            return self._json(403, {"error": "forbidden_host"})
         if not self._authorized():
             return self._json(401, {"error": "unauthorized"})
 
@@ -258,18 +317,25 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True, "busy": self.session.busy})
 
         if route == "/turn":
-            if not self.session.verify(lease):
+            # With no token there is no lease to check: the turn itself is the
+            # lock (`start_turn` refuses while one is running), and a browser
+            # tab that reloads must not have to take anything over.
+            if not self.server.no_auth and not self.session.verify(lease):
                 return self._lease_lost()
             return self._result(self.session.start_turn(str(body.get("text") or "")))
 
         if route == "/reset":
-            if not self.session.verify(lease):
+            if not self.server.no_auth and not self.session.verify(lease):
                 return self._lease_lost()
             return self._result(self.session.reset())
 
         if route == "/shutdown":
             # Token-only on purpose: operator commands must not depend on a
-            # lease that may be orphaned by a client that went to sleep.
+            # lease that may be orphaned by a client that went to sleep, and
+            # must not be reachable from the no-auth page.
+            if not self._bearer():
+                return self._json(401, {"error": "unauthorized",
+                                        "message": "shutdown needs the bearer token"})
             now = parse_qs(url.query).get("now", ["0"])[0] not in {"", "0", "false"}
             self.session.begin_shutdown()
             self._json(202, {
@@ -291,12 +357,37 @@ def make_server(
     port: int = 8765,
     token: str | None = None,
     verbose: bool = False,
+    no_auth: bool = False,
 ) -> _Server:
     httpd = _Server((host, port), Handler)
     httpd.session = session
     httpd.token = token or secrets.token_urlsafe(32)
     httpd.verbose = verbose
+    httpd.no_auth = no_auth
     return httpd
+
+
+_PORT_SUFFIX = re.compile(r":\d+$")
+
+
+def _host_entry(name: str, port: int) -> str:
+    """`host:port`, bracketing IPv6 literals, and leaving an explicit port alone.
+
+    `::1` looks like it already has a port (`:1`), so an unbracketed name with
+    more than one colon is a literal, not `host:port`.
+    """
+    name = name.strip().lower()
+    if name.startswith("[") and name.endswith("]"):
+        return f"{name}:{port}"
+    if name.count(":") == 1 and _PORT_SUFFIX.search(name):
+        return name
+    return f"[{name}]:{port}" if ":" in name else f"{name}:{port}"
+
+
+def _allowed_hosts(host: str, port: int, extra: list[str]) -> set[str]:
+    """Every `Host` this server answers to: what it bound, plus how you reach it."""
+    names = [host, "localhost", "127.0.0.1", "::1", socket.gethostname()]
+    return {_host_entry(name, port) for name in names + list(extra) if name}
 
 
 # --------------------------------------------------------------------------- #
@@ -353,7 +444,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--system-prompt", default=None)
     parser.add_argument("--tools", default=None)
     parser.add_argument("--verbose", action="store_true", help="Log every request")
+    parser.add_argument("--no-auth", action="store_true",
+                        help="Serve the web UI with no token (trusted network only; "
+                             "refuses to bind a wildcard address)")
+    parser.add_argument("--allow-host", action="append", default=[], metavar="NAME[:PORT]",
+                        help="Extra Host header to accept in no-auth mode (repeatable)")
     args = parser.parse_args(argv)
+
+    if args.no_auth and args.host in {"0.0.0.0", "::", "[::]", ""}:
+        print("error: --no-auth will not bind every interface; pass the address "
+              "the UI should be reachable on", file=sys.stderr)
+        return 2
+    if args.no_auth:
+        print("warning: --no-auth: anything that can reach this port can run tools "
+              "in this workspace", file=sys.stderr)
 
     runtime = Runtime(args.runtime_dir or RUNTIME_DIR)
     try:
@@ -371,13 +475,17 @@ def main(argv: list[str] | None = None) -> int:
 
     session = Session(agent)
     try:
-        httpd = make_server(session, args.host, args.port, verbose=args.verbose)
+        httpd = make_server(session, args.host, args.port, verbose=args.verbose,
+                            no_auth=args.no_auth)
     except OSError as exc:
         print(f"error: cannot bind {args.host}:{args.port}: {exc}", file=sys.stderr)
         lock.close()
         return 1
 
     host, port = httpd.server_address[:2]
+    if args.no_auth:
+        # Built after the bind because `--port 0` only picks a port there.
+        httpd.allowed_hosts = _allowed_hosts(host, port, args.allow_host)
     runtime.write_info(
         host=host,
         port=port,
@@ -390,7 +498,10 @@ def main(argv: list[str] | None = None) -> int:
     if host not in {"127.0.0.1", "localhost", "::1"}:
         print(f"warning: bound to {host} without TLS; only do this behind a "
               f"tunnel or a trusted network", file=sys.stderr)
-    print(f"ready: http://{host}:{port}  pid {os.getpid()}", flush=True)
+    if args.no_auth:
+        print(f"ready: http://{host}:{port}/  no auth  pid {os.getpid()}", flush=True)
+    else:
+        print(f"ready: http://{host}:{port}  pid {os.getpid()}", flush=True)
 
     stopping = {"count": 0}
 

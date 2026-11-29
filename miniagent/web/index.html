@@ -1,0 +1,635 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>miniagent</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #16181d; --panel: #1e2128; --line: #2c313a; --text: #e6e8ec;
+    --dim: #9aa2ad; --accent: #6ba4ff; --bad: #ff8a80; --ok: #5ec98f;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; display: flex; flex-direction: column; background: var(--bg); color: var(--text);
+    font: 15px/1.55 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  header {
+    display: flex; align-items: center; gap: .6rem; padding: .55rem 1rem;
+    border-bottom: 1px solid var(--line); background: var(--panel);
+  }
+  .brand { font-weight: 600; letter-spacing: .02em; }
+  .spacer { flex: 1; }
+  .pill {
+    font-size: .7rem; text-transform: uppercase; letter-spacing: .07em;
+    padding: .12rem .45rem; border-radius: 999px;
+    border: 1px solid var(--line); color: var(--dim);
+  }
+  .pill.ok { color: var(--ok); border-color: rgba(94, 201, 143, .45); }
+  .pill.busy { color: var(--accent); border-color: rgba(107, 164, 255, .45); }
+  .pill.bad { color: var(--bad); border-color: rgba(255, 138, 128, .45); }
+  #log {
+    flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: .7rem;
+    padding: 1rem max(1rem, calc((100% - 72rem) / 2));
+  }
+  .msg {
+    max-width: min(64rem, 100%); padding: .55rem .8rem; border-radius: .65rem;
+    white-space: pre-wrap; overflow-wrap: anywhere;
+  }
+  .msg.user { align-self: flex-end; background: #26303f; border: 1px solid #35435c; }
+  .msg.agent { align-self: flex-start; background: var(--panel); border: 1px solid var(--line); }
+  .msg.error { align-self: flex-start; border: 1px solid rgba(255, 138, 128, .5); color: var(--bad); }
+  .answer:empty { display: none; }
+  .reasoning { margin-bottom: .5rem; color: var(--dim); font-size: .85rem; }
+  .reasoning summary { cursor: pointer; }
+  .thinking { white-space: pre-wrap; overflow-wrap: anywhere; padding: .35rem 0 0 .55rem;
+              border-left: 2px solid var(--line); }
+  .tools { display: flex; flex-direction: column; gap: .35rem; margin-top: .45rem; }
+  .call { font-size: .82rem; color: var(--dim); }
+  .tool { font-size: .82rem; }
+  /* Shown while the model has produced nothing yet, removed on the first
+     character so it never sits under streamed text. */
+  .typing { display: flex; gap: .28rem; padding: .3rem .1rem; }
+  .typing span {
+    width: .4rem; height: .4rem; border-radius: 50%; background: var(--dim);
+    animation: dot 1.2s infinite ease-in-out;
+  }
+  .typing span:nth-child(2) { animation-delay: .16s; }
+  .typing span:nth-child(3) { animation-delay: .32s; }
+  @keyframes dot {
+    0%, 80%, 100% { opacity: .25; transform: translateY(0); }
+    40% { opacity: 1; transform: translateY(-.15rem); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .typing span { animation: none; opacity: .55; }
+  }
+  .tool summary { cursor: pointer; color: var(--dim); }
+  .tool pre, .context pre {
+    margin: .35rem 0 0; padding: .5rem; max-height: 18rem; overflow: auto;
+    background: #12141a; border: 1px solid var(--line); border-radius: .4rem;
+    font-size: .78rem; white-space: pre-wrap; overflow-wrap: anywhere;
+  }
+  .note { font-size: .8rem; color: var(--dim); }
+  form {
+    border-top: 1px solid var(--line); background: var(--panel);
+    padding: .6rem max(.8rem, calc((100% - 72rem) / 2));
+    display: flex; flex-direction: column; gap: .4rem;
+  }
+  textarea {
+    width: 100%; resize: vertical; min-height: 2.6rem; max-height: 40vh;
+    padding: .55rem .65rem; border-radius: .5rem; border: 1px solid var(--line);
+    background: var(--bg); color: inherit; font: inherit;
+  }
+  textarea:focus { outline: 2px solid rgba(107, 164, 255, .5); outline-offset: 1px; }
+  .bar { display: flex; align-items: center; justify-content: space-between; gap: .6rem; }
+  #hint { color: var(--dim); font-size: .8rem; }
+  button {
+    font: inherit; padding: .35rem .9rem; border-radius: .45rem; cursor: pointer;
+    border: 1px solid #3a5f9e; background: #2b4a80; color: #fff;
+  }
+  button:disabled { opacity: .45; cursor: default; }
+</style>
+</head>
+<body>
+<header>
+  <span class="brand">miniagent</span>
+  <span id="state" class="pill">connecting</span>
+  <span class="spacer"></span>
+  <span class="note">the conversation lives on the server — open as many windows as you like</span>
+</header>
+<main id="log"></main>
+<form id="compose" autocomplete="off">
+  <textarea id="text" rows="2" placeholder="message — Enter to send, Shift+Enter for a newline"></textarea>
+  <div class="bar">
+    <span id="hint"></span>
+    <button id="send" type="submit">send</button>
+  </div>
+</form>
+<script>
+(() => {
+  "use strict";
+
+  const log = document.getElementById("log");
+  const stateEl = document.getElementById("state");
+  const form = document.getElementById("compose");
+  const textEl = document.getElementById("text");
+  const hintEl = document.getElementById("hint");
+  const sendBtn = document.getElementById("send");
+
+  // Every window is a viewer of one server-side conversation. Nothing here is
+  // authoritative: the page draws what the event stream says and asks the
+  // server again whenever it loses the thread of it.
+  const EVENTS = ["start", "delta", "assistant", "final", "tool_result",
+                  "tool_skipped", "stop", "error", "turn_end", "reset", "gap", "shutdown"];
+
+  let lastSeq = 0;      // highest sequence number already drawn
+  let busy = false;     // is a turn running (in any window, not just this one)
+  let turn = null;      // the turn being drawn, if any
+  let stream = null;    // the current EventSource
+  let closing = false;  // the server told us it is going away
+  let resyncing = false;
+  let resyncTimer = null;
+
+  // -- dom ---------------------------------------------------------------- //
+
+  // textContent only, everywhere. Model and tool output is same-origin text
+  // that could POST to /turn with run_python: rendering it as HTML would turn
+  // a chat message into code execution.
+  function el(tag, cls, text) {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+
+  function nearBottom() {
+    return log.scrollHeight - log.scrollTop - log.clientHeight < 120;
+  }
+
+  function append(node) {
+    const bottom = nearBottom();
+    log.append(node);
+    if (bottom) log.scrollTop = log.scrollHeight;
+    return node;
+  }
+
+  function addText(node, text) {
+    if (!text) return;
+    const bottom = nearBottom();
+    node.append(document.createTextNode(String(text)));
+    if (bottom) log.scrollTop = log.scrollHeight;
+  }
+
+  function setState(text, cls) {
+    stateEl.textContent = text;
+    stateEl.className = "pill " + (cls || "");
+  }
+
+  function setBusy(value) {
+    busy = !!value;
+    sendBtn.disabled = busy;
+    hintEl.textContent = busy ? "one turn at a time — every window shows the same answer" : "";
+  }
+
+  function hint(text) {
+    hintEl.textContent = text;
+  }
+
+  // -- drawing ------------------------------------------------------------ //
+
+  function beginTurn(task) {
+    if (task) append(el("div", "msg user", task));
+    const box = el("div", "msg agent");
+    const answer = el("div", "answer");
+    box.append(answer);
+    append(box);
+    turn = {
+      box, answer, tools: el("div", "tools"), typing: null,
+      reasoning: null, reasoningBody: null,
+      stepStreamed: false, stepReasoned: false, sawContent: false,
+      lastAssistant: "",
+    };
+    box.append(turn.tools);
+    startTyping();
+  }
+
+  function startTyping() {
+    if (!turn || turn.typing) return;
+    const dots = el("div", "typing");
+    dots.append(el("span"), el("span"), el("span"));
+    turn.typing = dots;
+    turn.box.append(dots);
+  }
+
+  // Called on the first character of the turn — content or reasoning, streamed
+  // or buffered. A step that ends in tool calls keeps the dots up, because the
+  // model is still working and the box would otherwise be blank.
+  function stopTyping() {
+    if (!turn || !turn.typing) return;
+    turn.typing.remove();
+    turn.typing = null;
+  }
+
+  function ensureReasoning() {
+    if (turn.reasoning) return;
+    const details = el("details", "reasoning");
+    details.append(el("summary", null, "thinking"));
+    turn.reasoningBody = el("div", "thinking");
+    details.append(turn.reasoningBody);
+    turn.box.insertBefore(details, turn.box.firstChild);
+    turn.reasoning = details;
+  }
+
+  function renderTranscript(messages) {
+    log.replaceChildren();
+    for (const message of messages) {
+      if (message.role === "user") {
+        append(el("div", "msg user", message.content));
+      } else if (message.role === "assistant") {
+        if (!message.content) continue;
+        const box = el("div", "msg agent");
+        box.append(el("div", "answer", message.content));
+        append(box);
+      } else if (message.role === "tool") {
+        const details = el("details", "tool");
+        details.append(el("summary", null, "tool result"));
+        details.append(el("pre", null, message.content));
+        append(details);
+      }
+    }
+  }
+
+  // -- events ------------------------------------------------------------- //
+
+  const handlers = {
+    start(ev) {
+      beginTurn(ev.task || "");
+      setBusy(true);
+      setState("working", "busy");
+    },
+
+    delta(ev) {
+      if (!turn) beginTurn("");
+      stopTyping();
+      if (ev.kind === "reasoning") {
+        ensureReasoning();
+        addText(turn.reasoningBody, ev.text);
+        turn.stepReasoned = true;
+      } else {
+        addText(turn.answer, ev.text);
+        turn.stepStreamed = true;
+        turn.sawContent = true;
+      }
+    },
+
+    assistant(ev) {
+      if (!turn) beginTurn("");
+      // Streamed text already landed via deltas; only the buffered provider
+      // has to be drawn here.
+      let drew = false;
+      if (!turn.stepStreamed && ev.content) {
+        addText(turn.answer, ev.content);
+        drew = true;
+      }
+      if (!turn.stepReasoned && ev.reasoning) {
+        ensureReasoning();
+        addText(turn.reasoningBody, ev.reasoning);
+        drew = true;
+      }
+      if (drew) stopTyping();
+      turn.lastAssistant = ev.content || "";
+      for (const name of ev.tool_calls || []) {
+        turn.tools.append(el("div", "call", "→ " + name));
+      }
+      // Step boundary: the next step streams into its own answer fragment.
+      turn.stepStreamed = false;
+      turn.stepReasoned = false;
+    },
+
+    tool_result(ev) {
+      if (!turn) beginTurn("");
+      const details = el("details", "tool");
+      details.append(el("summary", null, (ev.name || "tool") + " · result"));
+      details.append(el("pre", null, ev.result));
+      turn.tools.append(details);
+    },
+
+    tool_skipped(ev) {
+      if (!turn) beginTurn("");
+      turn.tools.append(el("div", "call", "↺ " + ev.name + " · duplicate call, already in context"));
+    },
+
+    final(ev) {
+      if (!turn) beginTurn("");
+      const text = ev.content || "";
+      // `final` repeats the last step's content, which was already drawn either
+      // as deltas or by `assistant`. Draw it only when neither happened.
+      if (!turn.sawContent && text && text !== turn.lastAssistant) {
+        addText(turn.answer, text);
+        stopTyping();
+      }
+    },
+
+    stop(ev) {
+      append(el("div", "note", "stopped after " + ev.steps + " steps (" + ev.reason + ")"));
+    },
+
+    error(ev) {
+      append(el("div", "msg error", ev.message || "error"));
+    },
+
+    turn_end(ev) {
+      setBusy(false);
+      setState("ready", "ok");
+      stopTyping();  // a turn that produced no text must not leave dots behind
+      turn = null;
+      // A failed turn is rolled back on the server, so what is on screen is no
+      // longer what the transcript holds; re-read rather than patch it up.
+      if (!ev.ok) resync();
+    },
+
+    reset() {
+      log.replaceChildren();
+      turn = null;
+      closing = false;
+      setBusy(false);
+    },
+
+    gap() {
+      resync();
+    },
+
+    shutdown(ev) {
+      closing = true;
+      closeStream();
+      setBusy(false);
+      setState("stopped", "bad");
+      append(el("div", "note", ev.message || "server stopped"));
+    },
+  };
+
+  // -- stream ------------------------------------------------------------- //
+
+  function closeStream() {
+    if (stream) {
+      stream.close();
+      stream = null;
+    }
+  }
+
+  function openStream(since) {
+    closeStream();
+    lastSeq = since;
+    const source = new EventSource("/events?since=" + encodeURIComponent(since));
+    stream = source;
+    for (const name of EVENTS) {
+      source.addEventListener(name, (message) => {
+        if (stream !== source) return;
+        let record;
+        try {
+          record = JSON.parse(message.data);
+        } catch (err) {
+          return;
+        }
+        // A reconnect replays from the same `since`, and a gap replays from
+        // further back, so sequence numbers are what keep this idempotent.
+        if (typeof record.seq === "number") {
+          if (record.event !== "gap" && record.seq <= lastSeq) return;
+          if (record.seq > lastSeq) lastSeq = record.seq;
+        }
+        const handler = handlers[record.event];
+        if (handler) handler(record);
+      });
+    }
+    source.onopen = () => {
+      if (stream !== source) return;
+      setState(busy ? "working" : "ready", busy ? "busy" : "ok");
+    };
+    source.onerror = () => {
+      if (stream !== source || closing) return;
+      setState("reconnecting", "bad");
+      scheduleResync();
+    };
+  }
+
+  function scheduleResync() {
+    if (resyncTimer || closing) return;
+    resyncTimer = setTimeout(() => {
+      resyncTimer = null;
+      resync();
+    }, 2000);
+  }
+
+  // The only way back to the server's state: read the transcript, then listen
+  // from where it says to start. Used on load, after a gap, after a rolled-back
+  // turn, and when the stream drops (a restarted server reuses sequence numbers).
+  async function resync() {
+    if (resyncing || closing) return;
+    resyncing = true;
+    setState("loading", "busy");
+    try {
+      const response = await fetch("/transcript", { cache: "no-store" });
+      if (!response.ok) throw new Error(response.status + " " + response.statusText);
+      const data = await response.json();
+      renderTranscript(data.messages || []);
+      turn = null;
+      setBusy(!!data.busy);
+      setState(data.busy ? "working" : "ready", data.busy ? "busy" : "ok");
+      log.scrollTop = log.scrollHeight;
+      // While a turn runs, `since` is the start of that turn and the transcript
+      // stops short of it — so the turn arrives once, from the stream.
+      openStream(Number(data.since) || 0);
+    } catch (err) {
+      setState("offline", "bad");
+      scheduleResync();
+    } finally {
+      resyncing = false;
+    }
+  }
+
+  // -- local commands ----------------------------------------------------- //
+
+  const num = (value) => Number(value || 0).toLocaleString();
+
+  function contextReport(data) {
+    const context = data.context || { chars: 0, tokens: 0, sections: [] };
+    const rows = context.sections || [];
+    const width = Math.max(5, ...rows.map((row) => String(row.label).length));
+    const lines = [
+      "context  " + data.messages + " messages, " + num(context.chars) +
+        " chars ~ " + num(context.tokens) + " tokens (estimate)",
+      "",
+    ];
+    for (const row of rows) {
+      lines.push(
+        "  " + String(row.label).padEnd(width) +
+        "  " + String(row.count).padStart(4) +
+        "  " + num(row.chars).padStart(8) + " chars" +
+        "  ~" + num(row.tokens).padStart(6) + " tok"
+      );
+    }
+    lines.push(
+      "  " + "total".padEnd(width) + "  " + " ".repeat(4) +
+      "  " + num(context.chars).padStart(8) + " chars" +
+      "  ~" + num(context.tokens).padStart(6) + " tok",
+      "",
+      "estimate is chars / 4; JSON framing and chat-template tokens are not counted"
+    );
+    return lines.join("\n");
+  }
+
+  function note(title, text, footer) {
+    const box = el("div", "msg agent context");
+    box.append(el("div", "note",
+                   title + " · " + (footer || "answered locally, not sent to the model")));
+    box.append(el("pre", null, text));
+    append(box);
+  }
+
+  function duration(seconds) {
+    const total = Math.max(0, Math.round(Number(seconds) || 0));
+    const hours = Math.floor(total / 3600);
+    const minutes = Math.floor((total % 3600) / 60);
+    if (hours) return hours + "h " + String(minutes).padStart(2, "0") + "m";
+    if (minutes) return minutes + "m " + String(total % 60).padStart(2, "0") + "s";
+    return total + "s";
+  }
+
+  async function fetchStatus() {
+    const response = await fetch("/status", { cache: "no-store" });
+    if (!response.ok) throw new Error(response.status + " " + response.statusText);
+    return response.json();
+  }
+
+  // Both /status and /context are questions about the transcript, not to the
+  // model — the same reason the CLI answers them locally: a turn would cost a
+  // request and grow the context it is reporting on. They work while another
+  // window's turn is running, since neither touches the turn lock.
+  async function showContext() {
+    try {
+      note("/context", contextReport(await fetchStatus()));
+    } catch (err) {
+      append(el("div", "msg error", "/context failed: " + err.message));
+    }
+  }
+
+  async function showStatus() {
+    try {
+      const data = await fetchStatus();
+      const context = data.context || {};
+      // No "owner" line: this page never holds a lease. What matters here is
+      // whether a turn is running, which is shared by every window.
+      note("/status", [
+        "status   " + (data.state || "?") + ", up " + duration(data.uptime) +
+          (data.busy ? " · a turn is running" : " · idle"),
+        "  model     " + (data.model || "?"),
+        "  context   " + (data.messages || 0) + " messages, " +
+          num(context.chars) + " chars ~" + num(context.tokens) + " tokens (estimate)",
+      ].join("\n"));
+    } catch (err) {
+      append(el("div", "msg error", "/status failed: " + err.message));
+    }
+  }
+
+  async function resetConversation() {
+    try {
+      const response = await fetch("/reset", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      // 202 clears every window through the `reset` event, so there is nothing
+      // to draw here — drawing a note would be wiped by that same event.
+      if (response.ok) return;
+      if (response.status === 409) {
+        hint("a turn is running — /reset once it finishes");
+      } else if (response.status === 503) {
+        hint("server is shutting down");
+      } else {
+        hint("/reset refused (" + response.status + ")");
+      }
+    } catch (err) {
+      hint("server unreachable");
+    }
+  }
+
+  const COMMAND_HELP = [
+    "  /status    session state, model, and how big the context is",
+    "  /context   context broken down by section",
+    "  /reset     discard the conversation (refused while a turn runs)",
+    "  /help      this",
+    "",
+    "Anything else is sent to the model. Closing the tab is this page's /detach;",
+    "the conversation stays in the server either way.",
+  ].join("\n");
+
+  // Mirrors agentctl's prompt, minus what a tab cannot do: it holds no lease to
+  // detach, and /shutdown needs the bearer token this page does not have.
+  function runCommand(text) {
+    const name = text.split(/\s+/)[0].toLowerCase();
+    if (name === "/help" || name === "/?") {
+      note("/help", COMMAND_HELP);
+    } else if (name === "/context") {
+      showContext();
+    } else if (name === "/status") {
+      showStatus();
+    } else if (name === "/reset") {
+      resetConversation();
+    } else if (name === "/shutdown") {
+      note("/shutdown", "stop the server from the machine it runs on:\n" +
+        "  python3 agentctl.py stop        (or Ctrl-C in its terminal)\n\n" +
+        "/shutdown needs the bearer token, which this page deliberately has no way to hold.",
+        "handled locally");
+    } else if (name === "/detach" || name === "/exit" || name === "/quit") {
+      note(name, "nothing to detach: this page holds no lease. Close the tab —\n" +
+        "the conversation keeps running in the server and comes back when you reopen it.",
+        "handled locally");
+    } else {
+      return false;  // unknown slash text goes to the model, same as the CLI
+    }
+    return true;
+  }
+
+  // -- sending ------------------------------------------------------------ //
+
+  async function send(text) {
+    setBusy(true);
+    hint("sending…");
+    try {
+      const response = await fetch("/turn", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text }),
+      });
+      if (response.ok) {
+        textEl.value = "";   // the user message itself arrives as a `start` event
+        hint("");
+        return;
+      }
+      setBusy(false);
+      // 409 is the lock, not an error: another window's turn is running.
+      // Nothing was cancelled and nothing was lost, so keep the text.
+      if (response.status === 409) {
+        hint("another window is responding — send again when it finishes");
+      } else if (response.status === 503) {
+        hint("server is shutting down");
+      } else {
+        hint("rejected (" + response.status + ")");
+      }
+    } catch (err) {
+      setBusy(false);
+      hint("server unreachable");
+    }
+  }
+
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const text = textEl.value.trim();
+    if (!text) return;
+    if (text.startsWith("/")) {
+      if (runCommand(text)) {
+        textEl.value = "";
+        return;
+      }
+    }
+    if (busy) {
+      hint("another window is responding — wait for it to finish");
+      return;
+    }
+    send(text);
+  });
+
+  textEl.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      form.requestSubmit();
+    }
+  });
+
+  resync();
+})();
+</script>
+</body>
+</html>

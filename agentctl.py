@@ -416,6 +416,10 @@ def _server_argv(args) -> list[str]:
                         ("--tools", args.tools)):
         if value:
             argv += [flag, value]
+    if args.no_auth:
+        argv.append("--no-auth")
+    for name in args.allow_host:
+        argv += ["--allow-host", name]
     if args.no_stream:
         argv.append("--no-stream")
     if args.verbose:
@@ -576,6 +580,10 @@ def _add_server_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--max-steps", type=int, default=12)
     parser.add_argument("--workspace", default=".")
     parser.add_argument("--no-stream", action="store_true")
+    parser.add_argument("--no-auth", action="store_true",
+                        help="Serve the browser UI with no token (trusted network only)")
+    parser.add_argument("--allow-host", action="append", default=[], metavar="NAME[:PORT]",
+                        help="Extra Host header to accept in no-auth mode (repeatable)")
     parser.add_argument("--system-prompt", default=None)
     parser.add_argument("--tools", default=None)
     parser.add_argument("--verbose", action="store_true")
