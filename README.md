@@ -10,6 +10,7 @@ miniagent/
 ├── providers.py   # the only code that talks to a model (OpenAI-compatible)
 ├── tools.py       # the agent's hands: Python implementations + dispatch
 ├── harness.py     # the loop, the message history, the guards
+├── clock.py       # today's date, the one prompt line that moves on its own
 ├── config.py      # loads prompts and tool schemas from files
 config/
 ├── system_prompt.md   # the policy text sent as the system message
@@ -113,6 +114,38 @@ export OPENAI_API_KEY=sk-...
 python3 main.py "write a prime checker in check.py and test it with 97"
 ```
 
+### The server: start and stop without attaching
+
+A conversation you want to keep lives in a server process, not in the terminal.
+`agentctl.py` starts it in the background, then stops it — neither command
+attaches, so both return as soon as they are done:
+
+```bash
+python3 agentctl.py start                 # background, logs to .miniagent/server.log
+python3 agentctl.py status                # state, owner, context size
+python3 agentctl.py restart               # stop, then start again
+python3 agentctl.py stop                  # graceful; waits for a running turn
+python3 agentctl.py stop --now            # don't wait
+```
+
+`restart` relaunches the server with the flags it was started with, so a
+server on a LAN address stays there; any flag you pass overrides the remembered
+one (`restart --now --port 9000`). Pass a flag only to change it — restarting
+with no arguments is the same server, not `start`'s defaults.
+
+Attaching is a separate, explicit command — closing that terminal leaves the
+session running:
+
+```bash
+python3 agentctl.py attach                # connect this terminal
+python3 agentctl.py serve                 # start if needed, then attach
+```
+
+`start` accepts the same flags as `main.py`, plus the web UI options
+(`--host 10.20.30.170 --no-auth`, see below). Running
+`python3 -m miniagent.server` directly is the foreground form: it blocks the
+terminal, and is meant for debugging the server itself.
+
 ### Checking the context budget
 
 Every turn resends the whole transcript, so it grows, while the model's window
@@ -204,6 +237,21 @@ capability (what the model *can* do), `system_prompt.md` is policy (what it
 moment of choosing, which is why they often steer behavior more than the system
 message does.
 
+The harness appends one line of its own to the prompt it sends:
+
+```
+Current date: 2026-11-30 (Monday, local time).
+```
+
+The model has no clock, so without this every date question costs a tool call.
+It is re-stamped before **every turn**, not once per process: the server session
+is meant to outlive the terminal and therefore crosses midnight, and a
+conversation that spans two days should not keep insisting on the first one.
+Recomputing is a clock read, so there is no scheduler and nothing to repair —
+which is also why `config/system_prompt.md` is never edited at runtime. The date
+comes from `miniagent/clock.py`; pass `Agent(..., date_line=lambda: "...")` to
+override it.
+
 ---
 
 ## 4. Add a tool
@@ -233,6 +281,7 @@ return {
     "read_file": read_file,
     "write_file": write_file,
     "run_python": run_python,
+    "run_terminal_command": run_terminal_command,
     "word_count": word_count,      # <- the name is the join key
 }
 ```

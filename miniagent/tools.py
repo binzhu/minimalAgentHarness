@@ -15,10 +15,12 @@ model (it is unreachable, so keeping one around is pointless but harmless).
 Descriptions matter: they are read at the moment the model chooses. A vague
 description is a bug in how the model behaves, not in the model.
 
-Safety note: every tool below is scoped to the workspace directory it is given,
-and every failure is returned to the model as an "ERROR: ..." string instead of
-raising. Errors are data in an agent loop — the model can often recover if it
-can see what went wrong.
+Safety note: the file and Python tools below are scoped to the workspace
+directory they are given, while `run_terminal_command` runs a shell whose cwd is
+that directory — isolation of convenience, not a sandbox. Every failure is
+returned to the model as an "ERROR: ..." string instead of raising. Errors are
+data in an agent loop — the model can often recover if it can see what went
+wrong.
 """
 
 from __future__ import annotations
@@ -160,11 +162,27 @@ def _implementations(box: Toolbox) -> dict[str, Callable[..., str]]:
         output = (proc.stdout or "") + (("\n[stderr]\n" + proc.stderr) if proc.stderr else "")
         return f"exit code {proc.returncode}\n{output.strip() or '(no output)'}"
 
+    def run_terminal_command(command: str, timeout_seconds: int = 30) -> str:
+        try:
+            proc = subprocess.run(
+                command,
+                shell=True,
+                cwd=box.workspace,
+                capture_output=True,
+                text=True,
+                timeout=min(max(1, int(timeout_seconds)), 120),
+            )
+        except subprocess.TimeoutExpired:
+            raise ToolError(f"command timed out after {timeout_seconds}s") from None
+        output = (proc.stdout or "") + (("\n[stderr]\n" + proc.stderr) if proc.stderr else "")
+        return f"exit code {proc.returncode}\n{output.strip() or '(no output)'}"
+
     return {
         "list_dir": list_dir,
         "read_file": read_file,
         "write_file": write_file,
         "run_python": run_python,
+        "run_terminal_command": run_terminal_command,
     }
 
 

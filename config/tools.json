@@ -66,6 +66,24 @@
         },
         "required": ["code"]
       }
+    },
+    {
+      "name": "run_terminal_command",
+      "description": "Run a shell command in the workspace and return its exit code, stdout and stderr.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "command": {
+            "type": "string",
+            "description": "Shell command to execute, e.g. 'ls -la' or 'pytest -q'."
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "description": "Default 30, max 120."
+          }
+        },
+        "required": ["command"]
+      }
     }
   ]
 }

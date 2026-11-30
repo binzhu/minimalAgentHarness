@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from math import ceil
 from typing import Any, Callable
 
+from .clock import today_line
 from .providers import AssistantMessage, Provider, ProviderError
 from .tools import Toolbox
 
@@ -80,11 +81,44 @@ class Agent:
     # No default on purpose: the prompt is configuration (config/system_prompt.md),
     # and a built-in copy would silently drift from the file you actually edit.
     system_prompt: str
+    # Today's date, stamped into the system message on every turn. A callable
+    # rather than a string so a test (or a caller with a different notion of
+    # "now") can supply its own; the default reads this machine's clock.
+    date_line: Callable[[], str] = today_line
     max_steps: int = 12
     on_event: Callable[[str, dict[str, Any]], None] | None = None
     # The transcript. It is deliberately *not* reset between run() calls — that
     # is what makes run() one turn of a conversation rather than all of it.
     messages: list[dict] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        # The prompt file is what a human edits; the date is appended to a copy
+        # of it, so re-stamping a turn can never pile up copies of the date.
+        self._base_prompt = self.system_prompt
+        self._date_text = ""
+
+    def _refresh_system_prompt(self) -> None:
+        """Put today's date into the system message.
+
+        Called before every turn, not once per process. The server's session
+        deliberately outlives the terminal, so it also outlives midnight: a
+        conversation that crosses into a new day must not keep asserting the
+        old one. Recomputing costs a clock read, which is why there is no cron
+        job and no state to repair — the date is derived, never stored.
+
+        The message is rewritten only when the date actually changes, so an
+        ordinary turn leaves the prompt prefix byte-identical and the model
+        server's cached prefix stays valid.
+        """
+        line = self.date_line()
+        if line == self._date_text and self.messages:
+            return
+        self._date_text = line
+        self.system_prompt = f"{self._base_prompt.rstrip()}\n\n{line}"
+        # The transcript keeps its own copy (it is the actual system message),
+        # so update it in place rather than re-seeding and losing history.
+        if self.messages and self.messages[0].get("role") == "system":
+            self.messages[0]["content"] = self.system_prompt
 
     # -- observability ------------------------------------------------------ #
 
@@ -110,6 +144,8 @@ class Agent:
         built on top of them is the estimate. Empty sections stay in the report:
         after a long session, "tool results: 0" is part of the answer.
         """
+        # Report the prompt the *next* request would carry, date included.
+        self._refresh_system_prompt()
         sizes = {"system": 0, "user": 0, "assistant": 0, "tool_calls": 0, "tool": 0}
         counts = dict.fromkeys(sizes, 0)
 
@@ -149,6 +185,7 @@ class Agent:
         # The conversation *is* the agent's memory: the whole list goes to the
         # provider on every turn, so the model can stay stateless. Calling run()
         # again continues this transcript instead of starting over.
+        self._refresh_system_prompt()
         if not self.messages:
             self.messages = [{"role": "system", "content": self.system_prompt}]
         self.messages.append({"role": "user", "content": task})

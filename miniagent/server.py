@@ -493,6 +493,9 @@ def main(argv: list[str] | None = None) -> int:
         pid=os.getpid(),
         model=getattr(agent.provider, "model", None),
         started_at=session.started_at,
+        # How this server was launched, so `agentctl restart` can relaunch it
+        # the same way instead of falling back to `start`'s defaults.
+        flags=sys.argv[1:],
         version=1,
     )
     if host not in {"127.0.0.1", "localhost", "::1"}:

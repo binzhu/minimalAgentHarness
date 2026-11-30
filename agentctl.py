@@ -9,6 +9,7 @@ the whole point — closing your terminal must not close the session.
     python3 agentctl.py serve                 # start if needed, then attach
     python3 agentctl.py serve "summarise this repo"
     python3 agentctl.py status                # state, owner, context size
+    python3 agentctl.py restart               # stop, then start again, same flags
     python3 agentctl.py stop                  # graceful: waits for the turn
     python3 agentctl.py stop --now            # don't wait
 
@@ -547,6 +548,44 @@ def _stop(args) -> int:
     return _die("still running; try: agentctl stop --now")
 
 
+def _recorded_flags(info: dict) -> list[str]:
+    """The flags the running server was launched with. Servers started before
+    the flags were recorded fall back to what `server.json` does hold, and
+    `/status` without a token says whether auth is off."""
+    flags = list(info.get("flags") or [])
+    if flags:
+        return flags
+    flags = ["--host", info["host"], "--port", str(info["port"])]
+    try:
+        code, _ = _request(_base(info), "", "GET", "/status", timeout=2)
+    except Unreachable:
+        return flags
+    return flags + (["--no-auth"] if code == 200 else [])
+
+
+def _merge_flags(args, recorded: list[str]) -> argparse.Namespace:
+    """The old server's flags, with whatever was given on this command line
+    applied on top. `recorded` may hold flags this version no longer knows, so
+    parsing is lenient and unknown ones are dropped rather than fatal."""
+    parser = argparse.ArgumentParser(add_help=False)
+    _add_server_args(parser)
+    merged = parser.parse_known_args(recorded)[0]
+    for name, value in vars(args).items():
+        if name not in {"command", "now"}:  # restart's own options
+            setattr(merged, name, value)
+    return merged
+
+
+def _restart(args) -> dict:
+    info = _runtime()
+    recorded = _recorded_flags(info) if info else []
+    if info:
+        code = _stop(argparse.Namespace(now=args.now))
+        if code != 0 and _runtime():
+            raise SystemExit(code)  # still up; starting again would be a lie
+    return _start(_merge_flags(args, recorded))
+
+
 def _status(args) -> int:  # noqa: ARG001
     info = _runtime()
     if not info:
@@ -567,26 +606,35 @@ def _status(args) -> int:  # noqa: ARG001
 # --------------------------------------------------------------------------- #
 
 
-def _add_server_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--host", default="127.0.0.1",
+def _add_server_args(parser: argparse.ArgumentParser,
+                     explicit_only: bool = False) -> None:
+    """`explicit_only` leaves every flag unset unless it was given, so the
+    caller can tell "not mentioned" from "set to the default value"."""
+    def default(value):
+        return argparse.SUPPRESS if explicit_only else value
+
+    parser.add_argument("--host", default=default("127.0.0.1"),
                         help="Bind address for a new server (no TLS: keep it local)")
-    parser.add_argument("--port", type=int, default=8765)
-    parser.add_argument("--provider", choices=["ollama", "openai"], default="ollama")
-    parser.add_argument("--model", default=os.environ.get("MINIAGENT_MODEL"))
-    parser.add_argument("--base-url", default=os.environ.get("MINIAGENT_BASE_URL"))
+    parser.add_argument("--port", type=int, default=default(8765))
+    parser.add_argument("--provider", choices=["ollama", "openai"],
+                        default=default("ollama"))
+    parser.add_argument("--model", default=default(os.environ.get("MINIAGENT_MODEL")))
+    parser.add_argument("--base-url",
+                        default=default(os.environ.get("MINIAGENT_BASE_URL")))
     parser.add_argument("--api-key",
-                        default=os.environ.get("MINIAGENT_API_KEY")
-                        or os.environ.get("OPENAI_API_KEY"))
-    parser.add_argument("--max-steps", type=int, default=12)
-    parser.add_argument("--workspace", default=".")
-    parser.add_argument("--no-stream", action="store_true")
-    parser.add_argument("--no-auth", action="store_true",
+                        default=default(os.environ.get("MINIAGENT_API_KEY")
+                                        or os.environ.get("OPENAI_API_KEY")))
+    parser.add_argument("--max-steps", type=int, default=default(12))
+    parser.add_argument("--workspace", default=default("."))
+    parser.add_argument("--no-stream", action="store_true", default=default(False))
+    parser.add_argument("--no-auth", action="store_true", default=default(False),
                         help="Serve the browser UI with no token (trusted network only)")
-    parser.add_argument("--allow-host", action="append", default=[], metavar="NAME[:PORT]",
+    parser.add_argument("--allow-host", action="append", default=default([]),
+                        metavar="NAME[:PORT]",
                         help="Extra Host header to accept in no-auth mode (repeatable)")
-    parser.add_argument("--system-prompt", default=None)
-    parser.add_argument("--tools", default=None)
-    parser.add_argument("--verbose", action="store_true")
+    parser.add_argument("--system-prompt", default=default(None))
+    parser.add_argument("--tools", default=default(None))
+    parser.add_argument("--verbose", action="store_true", default=default(False))
 
 
 def main() -> int:
@@ -607,6 +655,12 @@ def main() -> int:
                         help="Take the session without asking (fails if a turn is running)")
     attach.add_argument("task", nargs="?", help="First message")
 
+    restart = sub.add_parser(
+        "restart", help="Stop the server, then start it again with the same flags")
+    _add_server_args(restart, explicit_only=True)
+    restart.add_argument("--now", action="store_true",
+                         help="Do not wait for a running turn before stopping")
+
     stop = sub.add_parser("stop", help="Stop the server")
     stop.add_argument("--now", action="store_true", help="Do not wait for a running turn")
 
@@ -621,6 +675,9 @@ def main() -> int:
             return _attach(args, _start(args))
         if args.command == "attach":
             return _attach(args)
+        if args.command == "restart":
+            _restart(args)
+            return 0
         if args.command == "stop":
             return _stop(args)
         return _status(args)
