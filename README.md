@@ -7,16 +7,42 @@ Python, with streaming over plain `http.client` and no SDKs.
 
 ```
 miniagent/
-├── providers.py   # the only code that talks to a model (OpenAI-compatible)
-├── tools.py       # the agent's hands: Python implementations + dispatch
-├── harness.py     # the loop, the message history, the guards
-├── clock.py       # today's date, the one prompt line that moves on its own
-├── config.py      # loads prompts and tool schemas from files
+├── providers.py     # the only code that talks to a model (OpenAI-compatible)
+├── tools.py         # the agent's hands: Python implementations + dispatch
+├── harness.py       # the loop, the message history, the guards
+├── clock.py         # today's date, the one prompt line that moves on its own
+├── config.py        # loads prompts and tool schemas from files
+├── app.py           # flags → a runnable agent, shared by the CLI and the server
+├── conversation.py  # a transcript and where it is kept (the persistence seam)
+├── events.py        # sequence numbers, replay ring, subscribers
+├── lease.py         # who is allowed to drive a conversation
+├── session.py       # the long-lived form of the pieces above
+├── server.py        # HTTP: commands, SSE, the web UI
+├── attachments/     # what a turn may carry besides text
+│   ├── protocol.py  #   what a format is
+│   ├── limits.py    #   byte, page and per-turn caps
+│   ├── paged.py     #   the PDF/Office “text or pixels, per page” machine
+│   ├── registry.py  #   the format table, and /capabilities
+│   ├── store.py     #   ids, paths, caches — knows no format
+│   └── formats/     #   one module per kind; dropping one in registers it
+├── web/             # index.html (markup + CSS) and app.js
 config/
 ├── system_prompt.md   # the policy text sent as the system message
 ├── tools.json         # the schemas the model reads to choose a tool
-main.py            # CLI: a conversation with the agent
+main.py              # CLI: a conversation with the agent
+agentctl.py          # start, stop and attach to the server
 ```
+
+**Adding a file format is one file.** Create
+`miniagent/attachments/formats/<kind>.py` exporting a `FORMATS` tuple; the
+upload route, the store, `/file/<id>`, and the browser's picker, hints and
+limits all read that table. There is no second list to update.
+
+**Persistence and multiple chats have seams, not implementations.** A
+`TranscriptStore` (see `conversation.py`) is loaded at startup and saved after
+each turn; the default keeps nothing, so today's behaviour is unchanged. An
+event bus and a lease are already separate objects, so a chat registry can give
+each conversation its own `Session` later.
 
 ---
 

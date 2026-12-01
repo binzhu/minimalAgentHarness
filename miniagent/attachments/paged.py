@@ -18,6 +18,10 @@ better than a pure-Python parser would. Word, Excel and PowerPoint files take
 the same road — LibreOffice renders them to PDF once, then the per-page loop
 does not care where the pages came from.
 
+This module is the *paged* machine: PDF and every Office format share it. A
+format that is not pages (an archive, a text file) does not come through here
+at all — it is its own module in `formats/`, with its own `Media`.
+
 The cap is `MAX_PAGES`. It is not about disk or memory: every page costs the
 model tokens, a scanned page about a thousand of them, and a 200-page report
 attached by accident is a bill nobody asked for.
@@ -25,13 +29,18 @@ attached by accident is a bill nobody asked for.
 
 from __future__ import annotations
 
+import base64
 import io
 import shutil
 import subprocess
 import tempfile
 import zipfile
-from dataclasses import dataclass, field
+from collections import OrderedDict
+from dataclasses import dataclass
 from pathlib import Path
+
+from .limits import DOC_MODES
+from .protocol import AttachmentError, Media
 
 # --------------------------------------------------------------------------- #
 # Limits and knobs
@@ -59,29 +68,10 @@ TEXT_TIMEOUT = 60
 RASTER_TIMEOUT = 120
 CONVERT_TIMEOUT = 180  # LibreOffice's first start unpacks its profile
 
-PDF_MIME = "application/pdf"
-_DOC = "application/msword"  # legacy Word 97-2003
-_XLS = "application/vnd.ms-excel"  # legacy Excel 97-2003
-_PPT = "application/vnd.ms-powerpoint"  # legacy PowerPoint 97-2003
-_DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-_PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
-
-# What the browser may send and the upload route may store.
-DOCUMENT_TYPES = {
-    PDF_MIME: "pdf",
-    _DOC: "doc",
-    _XLS: "xls",
-    _PPT: "ppt",
-    _DOCX: "docx",
-    _XLSX: "xlsx",
-    _PPTX: "pptx",
-}
-MIME_FOR_KIND = {kind: mime for mime, kind in DOCUMENT_TYPES.items()}
-
-
-class DocumentError(ValueError):
-    """The bytes cannot be read as a document this server will attach."""
+# Rendered pages are the expensive ones: each is a 120 dpi PNG of a whole page,
+# so only a few are worth holding, and a turn only ever needs the pages of the
+# documents it is currently sending.
+_PAGE_CACHE_SIZE = 8
 
 
 @dataclass
@@ -93,15 +83,16 @@ class Page:
     chars: int
 
 
-@dataclass
-class Document:
+class PagedMedia(Media):
     """A stored document, classified once when it was uploaded."""
 
-    name: str
-    kind: str  # "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx"
-    pdf: Path  # the PDF that pdftotext and pdftoppm read
-    pages: list[Page] = field(default_factory=list)
-    text: list[str] = field(default_factory=list)  # per page; "" when unusable
+    def __init__(self, name: str, kind: str, pdf: Path) -> None:
+        super().__init__(name)
+        self.kind = kind
+        self.pdf = pdf  # the PDF that pdftotext and pdftoppm read
+        self.pages: list[Page] = []
+        self.text: list[str] = []  # per page; "" when unusable
+        self._cache: OrderedDict[int, str] = OrderedDict()
 
     @property
     def count(self) -> int:
@@ -135,33 +126,138 @@ class Document:
         return (f"{pages} · {len(self.raster_pages)} without a text layer, "
                 f"sent as images")
 
+    def modes(self) -> tuple[str, ...]:
+        return DOC_MODES
+
+    # -- what the client and the model receive ------------------------------ #
+
+    def upload(self, attachment_id: str) -> dict:
+        """The `/upload` payload: enough for the chip, nothing that costs tokens."""
+        return {
+            "kind": "document",
+            "id": attachment_id,
+            "url": f"/file/{attachment_id}",
+            "name": self.name,
+            "ext": self.kind,
+            "pages": self.count,
+            "mode": self.mode,
+            "summary": self.summary(),
+        }
+
+    def transcript_part(self, attachment_id: str,
+                        mode: str = "auto") -> dict | None:
+        """The transcript part: what it is, and what it costs.
+
+        `chars` and `raster` are carried in the part itself so the context
+        report can charge the turn correctly without re-reading the file — the
+        part is all the harness has to go on once the turn is running.
+        """
+        if mode not in DOC_MODES:
+            return None
+        raster, textual = plan(self, mode)
+        return {
+            "type": "file",
+            "id": attachment_id,
+            "name": self.name,
+            "kind": self.kind,
+            "pages": self.count,
+            "mode": mode,
+            # `mode` is the choice, `read` is what it turned out to be: a chip
+            # saying "8 pages · mixed" is worth more than one saying "auto".
+            "read": self.mode if mode == "auto" else mode,
+            "chars": sum(len(self.text[number - 1]) for number in textual),
+            "raster": len(raster),
+        }
+
+    def wire_parts(self, attachment_id: str, part: dict) -> list[dict]:
+        """Expand one file part into the wire parts a provider understands.
+
+        Pages that have text become text; pages that do not become a PNG each,
+        with a one-line label so the model knows which page it is looking at.
+        Order is preserved, because "see the table above" only means something
+        if the pages arrive the way the document reads.
+        """
+        mode = str(part.get("mode") or "auto")
+        if mode not in DOC_MODES:
+            mode = "auto"
+        raster, textual = plan(self, mode)
+        out: list[dict] = []
+        note = ""
+        if raster:
+            listed = ", ".join(str(number) for number in raster)
+            note = (f" Pages {listed} have no usable text layer and are"
+                    f" attached as images.")
+        out.append({
+            "type": "text",
+            "text": (f'Attached document "{self.name}": {self.count} '
+                     f"pages ({self.kind.upper()}).{note}"),
+        })
+        for number in range(1, self.count + 1):
+            if number in raster:
+                data = self._page_data_url(number)
+                label = f"— page {number} of {self.count}, as an image:"
+                if data is None:
+                    out.append({"type": "text",
+                                "text": label + " (could not be rendered)"})
+                else:
+                    out.append({"type": "text", "text": label})
+                    out.append({"type": "image_url",
+                                "image_url": {"url": data}})
+            else:
+                body = self.text[number - 1].strip()
+                if not body:
+                    # Forced "text" on a page with none: say so rather than
+                    # sending an empty label the model has to interpret.
+                    body = "(this page has no extractable text)"
+                out.append({
+                    "type": "text",
+                    "text": f"— page {number} of {self.count}:\n{body}",
+                })
+        return out
+
+    def _page_data_url(self, number: int) -> str | None:
+        """One rendered page, base64'd and cached: rendering is the slow part."""
+        cached = self._cache.get(number)
+        if cached is not None:
+            self._cache.move_to_end(number)
+            return cached
+        try:
+            png = raster(self.pdf, number)
+        except AttachmentError:
+            return None
+        url = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+        self._cache[number] = url
+        self._cache.move_to_end(number)
+        while len(self._cache) > _PAGE_CACHE_SIZE:
+            self._cache.popitem(last=False)
+        return url
+
 
 # --------------------------------------------------------------------------- #
 # Sniffing
 # --------------------------------------------------------------------------- #
 
 
-def sniff(data: bytes) -> str | None:
-    """The document kind behind these bytes, or `None` if they are not one.
-
-    The label the client attached is not consulted: browsers disagree about
-    `.docx` (some say `application/octet-stream`) and a mislabelled file that
-    reaches a parser by its extension is how you get one format parsed as
-    another.
-    """
-    if data.startswith(b"%PDF-"):
-        return "pdf"
-    if data.startswith(b"PK\x03\x04"):
-        return _ooxml_kind(data)
-    if data.startswith(_OLE2_MAGIC):
-        return _ole_kind(data)
+def ooxml_kind(data: bytes) -> str | None:
+    """An OOXML file is a zip whose entries name the application that wrote it."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            names = set(archive.namelist())
+    except (zipfile.BadZipFile, OSError):
+        return None
+    if "word/document.xml" in names:
+        return "docx"
+    if "xl/workbook.xml" in names:
+        return "xlsx"
+    if "ppt/presentation.xml" in names:
+        return "pptx"
     return None
 
 
 # A pre-OOXML Office file is an OLE2 compound document; its streams are named
 # in the file's directory, stored as UTF-16 little endian. The main stream names
 # the application, which is enough to tell Word from Excel from PowerPoint.
-_OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 _OLE2_KINDS = (
     ("WordDocument", "doc"),
     ("PowerPoint Document", "ppt"),
@@ -170,7 +266,7 @@ _OLE2_KINDS = (
 )
 
 
-def _ole_kind(data: bytes) -> str | None:
+def ole_kind(data: bytes) -> str | None:
     """Which legacy Office format this OLE2 container holds, if any."""
     for stream, kind in _OLE2_KINDS:
         if _has_stream(data, stream):
@@ -188,28 +284,12 @@ def _has_stream(data: bytes, name: str) -> bool:
     return name.encode("utf-16-le") + b"\x00\x00" in data
 
 
-def _ooxml_kind(data: bytes) -> str | None:
-    """An OOXML file is a zip whose entries name the application that wrote it."""
-    try:
-        with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            names = set(archive.namelist())
-    except (zipfile.BadZipFile, OSError):
-        return None
-    if "word/document.xml" in names:
-        return "docx"
-    if "xl/workbook.xml" in names:
-        return "xlsx"
-    if "ppt/presentation.xml" in names:
-        return "pptx"
-    return None
-
-
 # --------------------------------------------------------------------------- #
 # Classification
 # --------------------------------------------------------------------------- #
 
 
-def classify(path: Path, name: str, kind: str) -> Document:
+def classify(path: Path, name: str, kind: str) -> PagedMedia:
     """Read every page once and decide, page by page, text or pixels.
 
     The text is kept, not re-extracted later: the classification pass already
@@ -219,33 +299,34 @@ def classify(path: Path, name: str, kind: str) -> Document:
     pdf = path if kind == "pdf" else to_pdf(path)
     count = page_count(pdf)
     if count == 0:
-        raise DocumentError("document has no pages")
+        raise AttachmentError("document has no pages")
     if count > MAX_PAGES:
-        raise DocumentError(
+        raise AttachmentError(
             f"document has {count} pages; attach up to {MAX_PAGES}"
         )
-    pages: list[Page] = []
-    texts: list[str] = []
+    document = PagedMedia(name=name, kind=kind, pdf=pdf)
     for number in range(1, count + 1):
         body = page_text(pdf, number)
         usable = is_text(body)
-        pages.append(Page(number, "text" if usable else "image", len(body)))
-        texts.append(body if usable else "")
-    return Document(name=name, kind=kind, pdf=pdf, pages=pages, text=texts)
+        document.pages.append(
+            Page(number, "text" if usable else "image", len(body))
+        )
+        document.text.append(body if usable else "")
+    return document
 
 
 def page_count(pdf: Path) -> int:
     """How many pages, straight from `pdfinfo`'s header block."""
     code, out, err = _run(["pdfinfo", str(pdf)], TEXT_TIMEOUT, "pdfinfo")
     if code != 0:
-        raise DocumentError(_reason("cannot read this PDF", err))
+        raise AttachmentError(_reason("cannot read this PDF", err))
     for line in out.decode("utf-8", "replace").splitlines():
         if line.startswith("Pages:"):
             try:
                 return int(line.split(":", 1)[1].strip())
             except ValueError:
                 break
-    raise DocumentError("cannot read this PDF: it reports no page count")
+    raise AttachmentError("cannot read this PDF: it reports no page count")
 
 
 def page_text(pdf: Path, number: int) -> str:
@@ -256,7 +337,7 @@ def page_text(pdf: Path, number: int) -> str:
         TEXT_TIMEOUT, "pdftotext",
     )
     if code != 0:
-        raise DocumentError(_reason(f"cannot read page {number}", err))
+        raise AttachmentError(_reason(f"cannot read page {number}", err))
     return out.decode("utf-8", "replace")
 
 
@@ -288,7 +369,7 @@ def raster(pdf: Path, number: int, dpi: int = SCAN_DPI) -> bytes:
         )
         target = stem.with_suffix(".png")
         if code != 0 or not target.is_file():
-            raise DocumentError(_reason(f"cannot render page {number}", err))
+            raise AttachmentError(_reason(f"cannot render page {number}", err))
         return target.read_bytes()
 
 
@@ -302,7 +383,7 @@ def to_pdf(path: Path) -> Path:
     """
     binary = shutil.which("soffice") or shutil.which("libreoffice")
     if binary is None:
-        raise DocumentError(
+        raise AttachmentError(
             "this server cannot open Word, Excel or PowerPoint files: "
             "LibreOffice (soffice) is not installed"
         )
@@ -318,8 +399,21 @@ def to_pdf(path: Path) -> Path:
             CONVERT_TIMEOUT, "soffice",
         )
     if not target.is_file():
-        raise DocumentError(_reason("cannot convert this file to PDF", err))
+        raise AttachmentError(_reason("cannot convert this file to PDF", err))
     return target
+
+
+def plan(document: PagedMedia, mode: str) -> tuple[list[int], list[int]]:
+    """Which pages go as pixels and which as text, for one attachment."""
+    if mode == "image":
+        raster = list(range(1, document.count + 1))
+    elif mode == "text":
+        raster = []
+    else:
+        raster = document.raster_pages
+    textual = [number for number in range(1, document.count + 1)
+               if number not in raster]
+    return raster, textual
 
 
 # --------------------------------------------------------------------------- #
@@ -339,9 +433,9 @@ def _run(command: list[str], timeout: int, name: str) -> tuple[int, bytes, str]:
             stdin=subprocess.DEVNULL,
         )
     except FileNotFoundError:
-        raise DocumentError(f"{name} is not installed on this server") from None
+        raise AttachmentError(f"{name} is not installed on this server") from None
     except subprocess.TimeoutExpired:
-        raise DocumentError(f"{name} took longer than {timeout}s") from None
+        raise AttachmentError(f"{name} took longer than {timeout}s") from None
     return completed.returncode, completed.stdout, \
         completed.stderr.decode("utf-8", "replace").strip()
 

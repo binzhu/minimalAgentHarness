@@ -1,0 +1,23 @@
+"""The caps that keep an attachment from becoming a bill.
+
+Policy, not logic: a page costs the model tokens, and a 200-page report attached
+by accident is money nobody agreed to spend. Kept apart from the formats so a
+limit can change without editing a handler, and so `/capabilities` can hand the
+browser the same numbers it enforces.
+"""
+
+# Bytes on disk. Images and documents are capped separately because a phone
+# photo and a scanned contract are not the same kind of large.
+MAX_IMAGE_BYTES = 8 * 1024 * 1024
+MAX_DOC_BYTES = 8 * 1024 * 1024
+
+# Attachments per turn. A turn is one question; four images or three documents
+# is already a lot of context to answer it with.
+MAX_TURN_IMAGES = 4
+MAX_TURN_FILES = 3
+
+# How a document's pages reach the model. "auto" is the per-page verdict from
+# classification; the other two are the one-click override, for the case where
+# a page has a text layer that is technically readable and practically useless
+# (a table of numbers, a column order `pdftotext` mangles).
+DOC_MODES = ("auto", "text", "image")

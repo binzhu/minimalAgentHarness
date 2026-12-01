@@ -1,0 +1,898 @@
+(() => {
+  "use strict";
+
+  const log = document.getElementById("log");
+  const stateEl = document.getElementById("state");
+  const form = document.getElementById("compose");
+  const textEl = document.getElementById("text");
+  const hintEl = document.getElementById("hint");
+  const sendBtn = document.getElementById("send");
+  const thumbsEl = document.getElementById("thumbs");
+  const attachBtn = document.getElementById("attach");
+  const cameraBtn = document.getElementById("camera");
+  const fileInput = document.getElementById("file");
+  const shotInput = document.getElementById("shot");
+  const modeBtn = document.getElementById("mode");
+
+  // Every window is a viewer of one server-side conversation. Nothing here is
+  // authoritative: the page draws what the event stream says and asks the
+  // server again whenever it loses the thread of it.
+  const EVENTS = ["start", "delta", "assistant", "final", "tool_result",
+                  "tool_skipped", "stop", "error", "turn_end", "reset", "gap", "shutdown"];
+
+  let lastSeq = 0;      // highest sequence number already drawn
+  let busy = false;     // is a turn running (in any window, not just this one)
+  let turn = null;      // the turn being drawn, if any
+  let stream = null;    // the current EventSource
+  let closing = false;  // the server told us it is going away
+  let resyncing = false;
+  let resyncTimer = null;
+
+  // Images chosen for the next message. They stay in the page until the turn
+  // is accepted: uploading is worth doing only once there is a turn to attach
+  // them to, and a refused turn keeps them on screen instead of losing them.
+  const LONG_EDGE = 1568;  // bigger costs tokens without adding detail
+
+  // What the server can read and what it calls those kinds. The page used to
+  // keep its own copy of this list — one that silently drifted every time the
+  // server learned a format. Now `/capabilities` is the only source; the
+  // fallback below matches the built-in set and is used only until it answers
+  // (or if it cannot), so the picker still works against an older server.
+  const DEFAULT_CAPABILITIES = {
+    images: {
+      mimes: ["image/png", "image/jpeg", "image/gif", "image/webp"],
+      extensions: [".png", ".jpg", ".gif", ".webp"],
+    },
+    documents: [
+      { kind: "pdf", mime: "application/pdf", label: "PDF", extensions: [".pdf"], modes: ["auto", "text", "image"] },
+      { kind: "doc", mime: "application/msword", label: "Word", extensions: [".doc"], modes: ["auto", "text", "image"] },
+      { kind: "docx", mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", label: "Word", extensions: [".docx"], modes: ["auto", "text", "image"] },
+      { kind: "xls", mime: "application/vnd.ms-excel", label: "Excel", extensions: [".xls"], modes: ["auto", "text", "image"] },
+      { kind: "xlsx", mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", label: "Excel", extensions: [".xlsx"], modes: ["auto", "text", "image"] },
+      { kind: "ppt", mime: "application/vnd.ms-powerpoint", label: "PowerPoint", extensions: [".ppt"], modes: ["auto", "text", "image"] },
+      { kind: "pptx", mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation", label: "PowerPoint", extensions: [".pptx"], modes: ["auto", "text", "image"] },
+    ],
+    limits: {
+      max_image_bytes: 8 * 1024 * 1024,
+      max_document_bytes: 8 * 1024 * 1024,
+      max_turn_images: 4,
+      max_turn_files: 3,
+    },
+  };
+
+  let MAX_IMAGES = 4;
+  let MAX_FILES = 3;
+  let MAX_DOC_BYTES = 8 * 1024 * 1024;
+  let DOC_EXTS = [".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx"];
+  let DOC_MIMES = new Set();
+  let docLabels = [];
+  let hasDocModes = true;
+  // [{\u00a0kind: "image"|"document", data: <data URL>, name: <label> }]
+  let pending = [];
+  // How documents are read: auto = per-page detection, text = never rasterise,
+  // image = always rasterise (for a text layer `pdftotext` mangles, like a
+  // table of numbers). One choice for the message being composed.
+  let docMode = "auto";
+
+  // -- capabilities ------------------------------------------------------- //
+
+  function joinWords(items) {
+    if (!items.length) return "";
+    if (items.length === 1) return items[0];
+    return items.slice(0, -1).join(", ") + " or " + items[items.length - 1];
+  }
+
+  function unique(values) {
+    return values.filter((value, index) => value && values.indexOf(value) === index);
+  }
+
+  function describeFormats() {
+    return joinWords(["an image"].concat(docLabels));
+  }
+
+  // Take one capabilities payload — the picker's filter, the label a person
+  // reads, and every limit — so no line below has to know a format by name.
+  function applyCapabilities(next) {
+    const source = next || DEFAULT_CAPABILITIES;
+    const docs = Array.isArray(source.documents) ? source.documents : [];
+    const images = source.images || {};
+    const exts = unique([].concat(images.extensions || [],
+      ...docs.map((doc) => doc.extensions || [])));
+    if (exts.length) {
+      DOC_EXTS = exts;
+      fileInput.accept = "image/*," + exts.join(",");
+    }
+    DOC_MIMES = new Set(docs.map((doc) => doc.mime).filter(Boolean));
+    docLabels = unique(docs.map((doc) => doc.label));
+    hasDocModes = docs.some((doc) => (doc.modes || []).length > 1);
+    const limits = source.limits || {};
+    if (limits.max_turn_images) MAX_IMAGES = limits.max_turn_images;
+    if (limits.max_turn_files) MAX_FILES = limits.max_turn_files;
+    if (limits.max_document_bytes) MAX_DOC_BYTES = limits.max_document_bytes;
+    attachBtn.title = "attach a file — " +
+      joinWords(["image"].concat(docLabels));
+    renderThumbs();
+  }
+
+  async function loadCapabilities() {
+    try {
+      const response = await fetch("/capabilities", { cache: "no-store" });
+      if (response.ok) applyCapabilities(await response.json());
+    } catch (err) {
+      // Keep the built-in fallback: an older server, or a page loaded offline.
+    }
+  }
+
+  // -- dom ---------------------------------------------------------------- //
+
+  // textContent only, everywhere. Model and tool output is same-origin text
+  // that could POST to /turn with run_python: rendering it as HTML would turn
+  // a chat message into code execution.
+  function el(tag, cls, text) {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+
+  function nearBottom() {
+    return log.scrollHeight - log.scrollTop - log.clientHeight < 120;
+  }
+
+  function append(node) {
+    const bottom = nearBottom();
+    log.append(node);
+    if (bottom) log.scrollTop = log.scrollHeight;
+    return node;
+  }
+
+  function addText(node, text) {
+    if (!text) return;
+    const bottom = nearBottom();
+    node.append(document.createTextNode(String(text)));
+    if (bottom) log.scrollTop = log.scrollHeight;
+  }
+
+  function setState(text, cls) {
+    stateEl.textContent = text;
+    stateEl.className = "pill " + (cls || "");
+  }
+
+  function setBusy(value) {
+    busy = !!value;
+    sendBtn.disabled = busy;
+    attachBtn.disabled = busy;
+    cameraBtn.disabled = busy;
+    modeBtn.disabled = busy;
+    hintEl.textContent = busy ? "one turn at a time — every window shows the same answer" : "";
+  }
+
+  function hint(text) {
+    hintEl.textContent = text;
+  }
+
+  // -- drawing ------------------------------------------------------------ //
+
+  // A transcript image is a reference — the bytes live on the server — so the
+  // page asks for them by URL like any other file.
+  function imageUrl(id) {
+    return "/image/" + encodeURIComponent(String(id));
+  }
+
+  function shots(ids) {
+    const row = el("div", "shots");
+    for (const id of ids) {
+      const img = el("img");
+      img.src = imageUrl(id);
+      img.alt = "attached image";
+      img.loading = "lazy";
+      row.append(img);
+    }
+    return row;
+  }
+
+  // A document part carries its own label (name, pages, how it was read), so
+  // the chip needs nothing from the server beyond the id it links to.
+  function documents(files) {
+    const row = el("div", "shots");
+    for (const file of files) {
+      const link = el("a", "doc");
+      link.href = "/file/" + encodeURIComponent(String(file.id));
+      link.target = "_blank";
+      link.rel = "noopener";
+      link.append(el("span", "doc-name", file.name || "document"));
+      if (file.pages) {
+        const how = file.read || file.mode || "auto";
+        const pages = file.pages + (file.pages === 1 ? " page" : " pages");
+        link.append(el("span", "doc-mode", pages + " \u00b7 " + how));
+      }
+      row.append(link);
+    }
+    return row;
+  }
+
+  // Content is a plain string in a message with no attachments, and a list of
+  // parts in one that has them. Both shapes arrive here, from the transcript
+  // and from the `start` event.
+  function partsOf(content) {
+    const out = { text: "", images: [], files: [] };
+    if (typeof content === "string") {
+      out.text = content;
+      return out;
+    }
+    if (!Array.isArray(content)) return out;
+    const texts = [];
+    for (const part of content) {
+      if (!part) continue;
+      if (part.type === "text") texts.push(String(part.text || ""));
+      else if (part.type === "image" && part.id) out.images.push(String(part.id));
+      else if (part.type === "file" && part.id) out.files.push(part);
+    }
+    out.text = texts.join("\n");
+    return out;
+  }
+
+  function beginTurn(task, images, files) {
+    const attachments = images || [];
+    const attachedDocs = files || [];
+    if (task || attachments.length || attachedDocs.length) {
+      const box = el("div", "msg user");
+      if (task) box.append(document.createTextNode(task));
+      if (attachments.length) box.append(shots(attachments));
+      if (attachedDocs.length) box.append(documents(attachedDocs));
+      append(box);
+    }
+    const box = el("div", "msg agent");
+    const answer = el("div", "answer");
+    box.append(answer);
+    append(box);
+    turn = {
+      box, answer, tools: el("div", "tools"), typing: null,
+      reasoning: null, reasoningBody: null,
+      stepStreamed: false, stepReasoned: false, sawContent: false,
+      lastAssistant: "",
+    };
+    box.append(turn.tools);
+    startTyping();
+  }
+
+  function startTyping() {
+    if (!turn || turn.typing) return;
+    const dots = el("div", "typing");
+    dots.append(el("span"), el("span"), el("span"));
+    turn.typing = dots;
+    turn.box.append(dots);
+  }
+
+  // Called on the first character of the turn — content or reasoning, streamed
+  // or buffered. A step that ends in tool calls keeps the dots up, because the
+  // model is still working and the box would otherwise be blank.
+  function stopTyping() {
+    if (!turn || !turn.typing) return;
+    turn.typing.remove();
+    turn.typing = null;
+  }
+
+  function ensureReasoning() {
+    if (turn.reasoning) return;
+    const details = el("details", "reasoning");
+    details.append(el("summary", null, "thinking"));
+    turn.reasoningBody = el("div", "thinking");
+    details.append(turn.reasoningBody);
+    turn.box.insertBefore(details, turn.box.firstChild);
+    turn.reasoning = details;
+  }
+
+  function renderTranscript(messages) {
+    log.replaceChildren();
+    for (const message of messages) {
+      if (message.role === "user") {
+        const parts = partsOf(message.content);
+        const box = el("div", "msg user");
+        if (parts.text) box.append(document.createTextNode(parts.text));
+        if (parts.images.length) box.append(shots(parts.images));
+        if (parts.files.length) box.append(documents(parts.files));
+        append(box);
+      } else if (message.role === "assistant") {
+        if (!message.content) continue;
+        const box = el("div", "msg agent");
+        box.append(el("div", "answer", message.content));
+        append(box);
+      } else if (message.role === "tool") {
+        const details = el("details", "tool");
+        details.append(el("summary", null, "tool result"));
+        details.append(el("pre", null, message.content));
+        append(details);
+      }
+    }
+  }
+
+  // -- events ------------------------------------------------------------- //
+
+  const handlers = {
+    start(ev) {
+      beginTurn(ev.task || "", ev.images || [], ev.files || []);
+      setBusy(true);
+      setState("working", "busy");
+    },
+
+    delta(ev) {
+      if (!turn) beginTurn("");
+      stopTyping();
+      if (ev.kind === "reasoning") {
+        ensureReasoning();
+        addText(turn.reasoningBody, ev.text);
+        turn.stepReasoned = true;
+      } else {
+        addText(turn.answer, ev.text);
+        turn.stepStreamed = true;
+        turn.sawContent = true;
+      }
+    },
+
+    assistant(ev) {
+      if (!turn) beginTurn("");
+      // Streamed text already landed via deltas; only the buffered provider
+      // has to be drawn here.
+      let drew = false;
+      if (!turn.stepStreamed && ev.content) {
+        addText(turn.answer, ev.content);
+        drew = true;
+      }
+      if (!turn.stepReasoned && ev.reasoning) {
+        ensureReasoning();
+        addText(turn.reasoningBody, ev.reasoning);
+        drew = true;
+      }
+      if (drew) stopTyping();
+      turn.lastAssistant = ev.content || "";
+      for (const name of ev.tool_calls || []) {
+        turn.tools.append(el("div", "call", "→ " + name));
+      }
+      // Step boundary: the next step streams into its own answer fragment.
+      turn.stepStreamed = false;
+      turn.stepReasoned = false;
+    },
+
+    tool_result(ev) {
+      if (!turn) beginTurn("");
+      const details = el("details", "tool");
+      details.append(el("summary", null, (ev.name || "tool") + " · result"));
+      details.append(el("pre", null, ev.result));
+      turn.tools.append(details);
+    },
+
+    tool_skipped(ev) {
+      if (!turn) beginTurn("");
+      turn.tools.append(el("div", "call", "↺ " + ev.name + " · duplicate call, already in context"));
+    },
+
+    final(ev) {
+      if (!turn) beginTurn("");
+      const text = ev.content || "";
+      // `final` repeats the last step's content, which was already drawn either
+      // as deltas or by `assistant`. Draw it only when neither happened.
+      if (!turn.sawContent && text && text !== turn.lastAssistant) {
+        addText(turn.answer, text);
+        stopTyping();
+      }
+    },
+
+    stop(ev) {
+      append(el("div", "note", "stopped after " + ev.steps + " steps (" + ev.reason + ")"));
+    },
+
+    error(ev) {
+      append(el("div", "msg error", ev.message || "error"));
+    },
+
+    turn_end(ev) {
+      setBusy(false);
+      setState("ready", "ok");
+      stopTyping();  // a turn that produced no text must not leave dots behind
+      turn = null;
+      // A failed turn is rolled back on the server, so what is on screen is no
+      // longer what the transcript holds; re-read rather than patch it up.
+      if (!ev.ok) resync();
+    },
+
+    reset() {
+      log.replaceChildren();
+      turn = null;
+      closing = false;
+      setBusy(false);
+    },
+
+    gap() {
+      resync();
+    },
+
+    shutdown(ev) {
+      closing = true;
+      closeStream();
+      setBusy(false);
+      setState("stopped", "bad");
+      append(el("div", "note", ev.message || "server stopped"));
+    },
+  };
+
+  // -- stream ------------------------------------------------------------- //
+
+  function closeStream() {
+    if (stream) {
+      stream.close();
+      stream = null;
+    }
+  }
+
+  function openStream(since) {
+    closeStream();
+    lastSeq = since;
+    const source = new EventSource("/events?since=" + encodeURIComponent(since));
+    stream = source;
+    for (const name of EVENTS) {
+      source.addEventListener(name, (message) => {
+        if (stream !== source) return;
+        let record;
+        try {
+          record = JSON.parse(message.data);
+        } catch (err) {
+          return;
+        }
+        // A reconnect replays from the same `since`, and a gap replays from
+        // further back, so sequence numbers are what keep this idempotent.
+        if (typeof record.seq === "number") {
+          if (record.event !== "gap" && record.seq <= lastSeq) return;
+          if (record.seq > lastSeq) lastSeq = record.seq;
+        }
+        const handler = handlers[record.event];
+        if (handler) handler(record);
+      });
+    }
+    source.onopen = () => {
+      if (stream !== source) return;
+      setState(busy ? "working" : "ready", busy ? "busy" : "ok");
+    };
+    source.onerror = () => {
+      if (stream !== source || closing) return;
+      setState("reconnecting", "bad");
+      scheduleResync();
+    };
+  }
+
+  function scheduleResync() {
+    if (resyncTimer || closing) return;
+    resyncTimer = setTimeout(() => {
+      resyncTimer = null;
+      resync();
+    }, 2000);
+  }
+
+  // The only way back to the server's state: read the transcript, then listen
+  // from where it says to start. Used on load, after a gap, after a rolled-back
+  // turn, and when the stream drops (a restarted server reuses sequence numbers).
+  async function resync() {
+    if (resyncing || closing) return;
+    resyncing = true;
+    setState("loading", "busy");
+    try {
+      const response = await fetch("/transcript", { cache: "no-store" });
+      if (!response.ok) throw new Error(response.status + " " + response.statusText);
+      const data = await response.json();
+      renderTranscript(data.messages || []);
+      turn = null;
+      setBusy(!!data.busy);
+      setState(data.busy ? "working" : "ready", data.busy ? "busy" : "ok");
+      log.scrollTop = log.scrollHeight;
+      // While a turn runs, `since` is the start of that turn and the transcript
+      // stops short of it — so the turn arrives once, from the stream.
+      openStream(Number(data.since) || 0);
+    } catch (err) {
+      setState("offline", "bad");
+      scheduleResync();
+    } finally {
+      resyncing = false;
+    }
+  }
+
+  // -- local commands ----------------------------------------------------- //
+
+  const num = (value) => Number(value || 0).toLocaleString();
+
+  function contextReport(data) {
+    const context = data.context || { chars: 0, tokens: 0, sections: [] };
+    const rows = context.sections || [];
+    const width = Math.max(5, ...rows.map((row) => String(row.label).length));
+    const lines = [
+      "context  " + data.messages + " messages, " + num(context.chars) +
+        " chars ~ " + num(context.tokens) + " tokens (estimate)",
+      "",
+    ];
+    for (const row of rows) {
+      lines.push(
+        "  " + String(row.label).padEnd(width) +
+        "  " + String(row.count).padStart(4) +
+        "  " + num(row.chars).padStart(8) + " chars" +
+        "  ~" + num(row.tokens).padStart(6) + " tok"
+      );
+    }
+    lines.push(
+      "  " + "total".padEnd(width) + "  " + " ".repeat(4) +
+      "  " + num(context.chars).padStart(8) + " chars" +
+      "  ~" + num(context.tokens).padStart(6) + " tok",
+      "",
+      "estimate is chars / 4; JSON framing and chat-template tokens are not counted"
+    );
+    return lines.join("\n");
+  }
+
+  function note(title, text, footer) {
+    const box = el("div", "msg agent context");
+    box.append(el("div", "note",
+                   title + " · " + (footer || "answered locally, not sent to the model")));
+    box.append(el("pre", null, text));
+    append(box);
+  }
+
+  function duration(seconds) {
+    const total = Math.max(0, Math.round(Number(seconds) || 0));
+    const hours = Math.floor(total / 3600);
+    const minutes = Math.floor((total % 3600) / 60);
+    if (hours) return hours + "h " + String(minutes).padStart(2, "0") + "m";
+    if (minutes) return minutes + "m " + String(total % 60).padStart(2, "0") + "s";
+    return total + "s";
+  }
+
+  async function fetchStatus() {
+    const response = await fetch("/status", { cache: "no-store" });
+    if (!response.ok) throw new Error(response.status + " " + response.statusText);
+    return response.json();
+  }
+
+  // Both /status and /context are questions about the transcript, not to the
+  // model — the same reason the CLI answers them locally: a turn would cost a
+  // request and grow the context it is reporting on. They work while another
+  // window's turn is running, since neither touches the turn lock.
+  async function showContext() {
+    try {
+      note("/context", contextReport(await fetchStatus()));
+    } catch (err) {
+      append(el("div", "msg error", "/context failed: " + err.message));
+    }
+  }
+
+  async function showStatus() {
+    try {
+      const data = await fetchStatus();
+      const context = data.context || {};
+      // No "owner" line: this page never holds a lease. What matters here is
+      // whether a turn is running, which is shared by every window.
+      note("/status", [
+        "status   " + (data.state || "?") + ", up " + duration(data.uptime) +
+          (data.busy ? " · a turn is running" : " · idle"),
+        "  model     " + (data.model || "?"),
+        "  context   " + (data.messages || 0) + " messages, " +
+          num(context.chars) + " chars ~" + num(context.tokens) + " tokens (estimate)",
+      ].join("\n"));
+    } catch (err) {
+      append(el("div", "msg error", "/status failed: " + err.message));
+    }
+  }
+
+  async function resetConversation() {
+    try {
+      const response = await fetch("/reset", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      // 202 clears every window through the `reset` event, so there is nothing
+      // to draw here — drawing a note would be wiped by that same event.
+      if (response.ok) return;
+      if (response.status === 409) {
+        hint("a turn is running — /reset once it finishes");
+      } else if (response.status === 503) {
+        hint("server is shutting down");
+      } else {
+        hint("/reset refused (" + response.status + ")");
+      }
+    } catch (err) {
+      hint("server unreachable");
+    }
+  }
+
+  const COMMAND_HELP = [
+    "  /status    session state, model, and how big the context is",
+    "  /context   context broken down by section",
+    "  /reset     discard the conversation (refused while a turn runs)",
+    "  /help      this",
+    "",
+    "Anything else is sent to the model. Closing the tab is this page's /detach;",
+    "the conversation stays in the server either way.",
+  ].join("\n");
+
+  // Mirrors agentctl's prompt, minus what a tab cannot do: it holds no lease to
+  // detach, and /shutdown needs the bearer token this page does not have.
+  function runCommand(text) {
+    const name = text.split(/\s+/)[0].toLowerCase();
+    if (name === "/help" || name === "/?") {
+      note("/help", COMMAND_HELP);
+    } else if (name === "/context") {
+      showContext();
+    } else if (name === "/status") {
+      showStatus();
+    } else if (name === "/reset") {
+      resetConversation();
+    } else if (name === "/shutdown") {
+      note("/shutdown", "stop the server from the machine it runs on:\n" +
+        "  python3 agentctl.py stop        (or Ctrl-C in its terminal)\n\n" +
+        "/shutdown needs the bearer token, which this page deliberately has no way to hold.",
+        "handled locally");
+    } else if (name === "/detach" || name === "/exit" || name === "/quit") {
+      note(name, "nothing to detach: this page holds no lease. Close the tab —\n" +
+        "the conversation keeps running in the server and comes back when you reopen it.",
+        "handled locally");
+    } else {
+      return false;  // unknown slash text goes to the model, same as the CLI
+    }
+    return true;
+  }
+
+  // -- sending ------------------------------------------------------------ //
+
+  // A canvas round trip does three jobs: it decodes whatever the phone or the
+  // clipboard handed us (including formats the model server cannot read), it
+  // bounds the size, and it produces one predictable type — JPEG — so the
+  // upload path never has to guess or sniff.
+  function shrink(file) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const image = new Image();
+      image.onload = () => {
+        URL.revokeObjectURL(url);
+        const scale = Math.min(1, LONG_EDGE / Math.max(image.width, image.height));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(image.width * scale));
+        canvas.height = Math.max(1, Math.round(image.height * scale));
+        canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+        resolve({ data: canvas.toDataURL("image/jpeg", 0.85), name: file.name || "image" });
+      };
+      image.onerror = () => {
+        URL.revokeObjectURL(url);
+        reject(new Error("unsupported format"));
+      };
+      image.src = url;
+    });
+  }
+
+  // A document goes up byte for byte: no canvas, no re-encode, because the
+  // server has to see the real file to classify its pages.
+  function readDocument(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(new Error("could not read that file"));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function hasDocumentExtension(name) {
+    const lower = String(name || "").toLowerCase();
+    return DOC_EXTS.some((ext) => lower.endsWith(ext.toLowerCase()));
+  }
+
+  function isDocument(file) {
+    return DOC_MIMES.has(file.type || "") || hasDocumentExtension(file.name);
+  }
+
+  async function addAttachments(files) {
+    const chosen = [...files];
+    const docs = chosen.filter(isDocument);
+    const images = chosen.filter((file) => !isDocument(file) &&
+      (file.type || "").startsWith("image/"));
+    const unsupported = chosen.filter((file) => !isDocument(file) &&
+      !(file.type || "").startsWith("image/"));
+    if (unsupported.length) {
+      hint("cannot attach " + (unsupported[0].name || "that file") +
+        " — use " + describeFormats() + " file");
+    }
+    const imagesRoom = MAX_IMAGES - pending.filter((item) => item.kind === "image").length;
+    const docsRoom = MAX_FILES - pending.filter((item) => item.kind === "document").length;
+    if (images.length && imagesRoom <= 0) hint("up to " + MAX_IMAGES + " images per message");
+    if (docs.length && docsRoom <= 0) hint("up to " + MAX_FILES + " documents per message");
+    for (const file of images.slice(0, Math.max(0, imagesRoom))) {
+      try {
+        pending.push({ ...(await shrink(file)), kind: "image" });
+      } catch (err) {
+        hint("could not read that image: " + err.message);
+      }
+    }
+    for (const file of docs.slice(0, Math.max(0, docsRoom))) {
+      if (file.size > MAX_DOC_BYTES) {
+        hint(file.name + " is larger than " +
+          Math.round(MAX_DOC_BYTES / (1024 * 1024)) + " MB");
+        continue;
+      }
+      try {
+        pending.push({ kind: "document", data: await readDocument(file),
+                       name: file.name || "document.pdf" });
+      } catch (err) {
+        hint("could not read that file: " + err.message);
+      }
+    }
+    renderThumbs();
+  }
+
+  function renderThumbs() {
+    thumbsEl.replaceChildren();
+    thumbsEl.hidden = pending.length === 0;
+    pending.forEach((item, index) => {
+      const holder = el("div", "thumb");
+      if (item.kind === "document") {
+        const chip = el("div", "doc");
+        chip.append(el("span", "doc-name", item.name));
+        chip.append(el("span", "doc-mode", docMode === "auto" ? "auto" : docMode));
+        holder.append(chip);
+      } else {
+        const img = el("img");
+        img.src = item.data;
+        img.alt = item.name;
+        holder.append(img);
+      }
+      const remove = el("button", "remove", "×");
+      remove.type = "button";
+      remove.title = "remove attachment";
+      remove.addEventListener("click", () => {
+        pending.splice(index, 1);
+        renderThumbs();
+      });
+      holder.append(remove);
+      thumbsEl.append(holder);
+    });
+    // The mode only means something while a document is attached — and only
+    // if the server says some document kind has modes to choose from.
+    const hasDoc = hasDocModes &&
+      pending.some((item) => item.kind === "document");
+    modeBtn.hidden = !hasDoc;
+    modeBtn.textContent = "docs: " + docMode;
+  }
+
+  function clearImages() {
+    pending = [];
+    renderThumbs();
+  }
+
+  // The bytes go up once; from then on the transcript, the event stream, and
+  // every other open window only ever see a short id. The server decides which
+  // is which by sniffing the bytes, not by what this page calls them.
+  async function uploadAttachments() {
+    const images = [];
+    const files = [];
+    for (const item of pending) {
+      const response = await fetch("/upload", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ data: item.data, name: item.name }),
+      });
+      if (!response.ok) {
+        // The server says why in words worth showing: "document has 32 pages;
+        // attach up to 20" is the difference between a fix and a guess.
+        const detail = await response.json().catch(() => null);
+        throw new Error((detail && detail.message) ||
+          ("upload rejected (" + response.status + ")"));
+      }
+      const result = await response.json();
+      const attachment = result.attachment;
+      if (attachment.kind === "document") files.push(attachment.id);
+      else images.push(attachment.id);
+    }
+    return { images, files };
+  }
+
+  async function send(text) {
+    setBusy(true);
+    hint(pending.length ? "uploading…" : "sending…");
+    let images = [];
+    let files = [];
+    if (pending.length) {
+      try {
+        ({ images, files } = await uploadAttachments());
+      } catch (err) {
+        setBusy(false);
+        hint(err.message + " — the message was not sent");
+        return;
+      }
+      hint("sending…");
+    }
+    try {
+      const response = await fetch("/turn", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text,
+          images,
+          files: files.map((id) => ({ id, mode: docMode })),
+        }),
+      });
+      if (response.ok) {
+        textEl.value = "";   // the user message itself arrives as a `start` event
+        clearImages();
+        hint("");
+        return;
+      }
+      setBusy(false);
+      // 409 is the lock, not an error: another window's turn is running.
+      // Nothing was cancelled and nothing was lost, so keep the text.
+      if (response.status === 409) {
+        hint("another window is responding — send again when it finishes");
+      } else if (response.status === 503) {
+        hint("server is shutting down");
+      } else {
+        hint("rejected (" + response.status + ")");
+      }
+    } catch (err) {
+      setBusy(false);
+      hint("server unreachable");
+    }
+  }
+
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const text = textEl.value.trim();
+    if (!text && !pending.length) return;
+    // Slash commands are local and take no attachments; with an image in the
+    // composer the text is just part of the message.
+    if (!pending.length && text.startsWith("/")) {
+      if (runCommand(text)) {
+        textEl.value = "";
+        return;
+      }
+    }
+    if (busy) {
+      hint("another window is responding — wait for it to finish");
+      return;
+    }
+    send(text);
+  });
+
+  attachBtn.addEventListener("click", () => fileInput.click());
+  cameraBtn.addEventListener("click", () => shotInput.click());
+
+  for (const input of [fileInput, shotInput]) {
+    input.addEventListener("change", () => {
+      const chosen = [...input.files];
+      input.value = "";   // picking the same file twice must still fire
+      addAttachments(chosen);
+    });
+  }
+
+  // A screenshot is on the clipboard as a file, not as text, so the textarea
+  // never sees the bytes — but the paste event still fires on it. A PDF copied
+  // from a file manager arrives the same way.
+  textEl.addEventListener("paste", (event) => {
+    const files = [...((event.clipboardData && event.clipboardData.files) || [])];
+    if (!files.some((file) => isDocument(file) ||
+      (file.type || "").startsWith("image/"))) return;
+    event.preventDefault();
+    addAttachments(files);
+  });
+
+  // auto \u2192 text \u2192 image \u2192 auto: the server's per-page verdict, or the
+  // override for the page where it guesses wrong.
+  modeBtn.addEventListener("click", () => {
+    const order = ["auto", "text", "image"];
+    docMode = order[(order.indexOf(docMode) + 1) % order.length];
+    renderThumbs();
+  });
+
+  textEl.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      form.requestSubmit();
+    }
+  });
+
+  // Usable immediately with the fallback, then reconciled with the server.
+  applyCapabilities(DEFAULT_CAPABILITIES);
+  loadCapabilities().finally(resync);
+})();

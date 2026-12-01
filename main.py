@@ -22,24 +22,11 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from pathlib import Path
 
-from miniagent import (
-    DEFAULT_PROMPT_PATH,
-    DEFAULT_TOOLS_PATH,
-    Agent,
-    ConfigError,
-    OpenAICompatibleProvider,
-    build_toolbox,
-    load_text,
-)
+from miniagent import DEFAULT_PROMPT_PATH, DEFAULT_TOOLS_PATH, Agent, ConfigError
+from miniagent.app import build_agent
 
 BOLD, DIM, RESET = "\033[1m", "\033[2m", "\033[0m"
-
-# Ollama serves an OpenAI-compatible API under /v1. Model capabilities are
-# reported by `GET /api/tags`; gemma4:12b lists "tools", which this harness needs.
-OLLAMA_BASE_URL = os.environ.get("MINIAGENT_BASE_URL", "http://10.20.30.99:11434/v1")
-OLLAMA_MODEL = os.environ.get("MINIAGENT_MODEL", "gemma4:12b")
 
 # Rendering state: which channel is currently being written inline, and whether
 # the turn that just ended was already streamed to the screen.
@@ -155,42 +142,28 @@ def main() -> int:
 
     # Configuration is read from files, and failing to find it is an error —
     # never a silent fall back to a built-in default.
-    prompt_path = Path(args.system_prompt) if args.system_prompt else DEFAULT_PROMPT_PATH
-    tools_path = Path(args.tools) if args.tools else DEFAULT_TOOLS_PATH
     try:
-        system_prompt = load_text(prompt_path)
-        toolbox = build_toolbox(Path(args.workspace), tools_path)
+        built = build_agent(
+            provider=args.provider,
+            model=args.model,
+            base_url=args.base_url,
+            api_key=args.api_key,
+            max_steps=args.max_steps,
+            workspace=args.workspace,
+            system_prompt=args.system_prompt,
+            tools=args.tools,
+            stream=not args.no_stream,
+            on_event=render,
+        )
     except ConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
-    if args.provider == "ollama":
-        base_url = args.base_url or OLLAMA_BASE_URL
-        model = args.model or OLLAMA_MODEL
-        # Ollama ignores the key, but the Authorization header must be present.
-        api_key = args.api_key or "ollama"
-    else:
-        base_url = args.base_url or "https://api.openai.com/v1"
-        model = args.model or "gpt-4o-mini"
-        api_key = args.api_key
-        if not api_key:
-            print("error: no API key. Set OPENAI_API_KEY or pass --api-key.", file=sys.stderr)
-            return 2
+    agent = built.agent
     mode = "buffered" if args.no_stream else "streaming"
-    print(f"{DIM}{model} @ {base_url} ({mode}){RESET}")
-    print(f"{DIM}prompt {prompt_path}{RESET}")
-    print(f"{DIM}tools  {tools_path}{RESET}\n")
-    provider = OpenAICompatibleProvider(
-        model=model, api_key=api_key, base_url=base_url, stream=not args.no_stream
-    )
-
-    agent = Agent(
-        provider=provider,
-        toolbox=toolbox,
-        system_prompt=system_prompt,
-        max_steps=args.max_steps,
-        on_event=render,
-    )
+    print(f"{DIM}{built.model} @ {built.base_url} ({mode}){RESET}")
+    print(f"{DIM}prompt {built.prompt_path}{RESET}")
+    print(f"{DIM}tools  {built.tools_path}{RESET}\n")
     exit_code = 0
 
     def turn(text: str) -> None:

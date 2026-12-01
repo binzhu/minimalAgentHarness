@@ -37,26 +37,27 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from .config import (
-    DEFAULT_PROMPT_PATH,
-    DEFAULT_TOOLS_PATH,
-    PROJECT_ROOT,
-    ConfigError,
-    load_text,
+from .app import build_agent
+from .attachments import (
+    DOC_MODES,
+    MAX_TURN_FILES,
+    MAX_TURN_IMAGES,
+    AttachmentError,
+    UploadStore,
+    capabilities,
 )
-from .harness import Agent
-from .providers import OpenAICompatibleProvider
+from .config import PROJECT_ROOT, ConfigError
 from .session import Session
-from .tools import build_toolbox
-from .documents import DocumentError
-from .uploads import (DOC_MODES, MAX_TURN_FILES, MAX_TURN_IMAGES, ImageError,
-                      UploadStore)
 
 RUNTIME_DIR = PROJECT_ROOT / ".miniagent"
-WEB_INDEX = Path(__file__).resolve().parent / "web" / "index.html"
+WEB_DIR = Path(__file__).resolve().parent / "web"
+WEB_INDEX = WEB_DIR / "index.html"
+# Static files the page is allowed to ask for. An allowlist, not a directory
+# walk: there is no path from a request to a file it does not name here.
+WEB_ASSETS = {
+    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+}
 HEARTBEAT = 15.0  # SSE comment interval; also how fast a dead peer is noticed
-OLLAMA_BASE_URL = os.environ.get("MINIAGENT_BASE_URL", "http://10.20.30.99:11434/v1")
-OLLAMA_MODEL = os.environ.get("MINIAGENT_MODEL", "gemma4:12b")
 
 # Body caps. A turn carries text and image ids; an upload is the one request
 # that carries bytes, and base64 costs about a third more than the file itself.
@@ -243,7 +244,7 @@ class Handler(BaseHTTPRequestHandler):
         # navigation: a fetch to somewhere else is the only way out.
         self.send_header(
             "Content-Security-Policy",
-            "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+            "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; "
             "connect-src 'self'; img-src 'self' data: blob:; base-uri 'none'; "
             "form-action 'none'",
             # `data:` and `blob:` are for the composer's own thumbnails; the
@@ -262,6 +263,12 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         if url.path in {"/", "/index.html"}:
             return self._index()
+        if url.path in WEB_ASSETS:
+            return self._asset(url.path)
+        if url.path == "/capabilities":
+            # The page's format list and limits come from here, so it never
+            # keeps a second copy of what the server can read.
+            return self._json(200, capabilities())
         if url.path == "/transcript":
             return self._json(200, self.session.transcript())
         if url.path == "/status":
@@ -274,6 +281,21 @@ class Handler(BaseHTTPRequestHandler):
             return self._file(url.path[len("/file/"):])
         self._json(404, {"error": "not_found", "path": url.path})
 
+    def _asset(self, route: str) -> None:
+        """One static file from the allowlist above."""
+        name, mime = WEB_ASSETS[route]
+        try:
+            body = (WEB_DIR / name).read_bytes()
+        except OSError:
+            return self._json(404, {"error": "asset_missing", "path": name})
+        self.send_response(200)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(body)
+
     def _image(self, image_id: str) -> None:
         """One stored image, addressed by the id a transcript holds."""
         entry = self.uploads.lookup(image_id)
@@ -284,9 +306,9 @@ class Handler(BaseHTTPRequestHandler):
     def _file(self, doc_id: str) -> None:
         """The document itself, so an attachment stays openable from the log.
 
-        The bytes reach the store only if they sniffed as one of the four
-        formats, and the type is sent exactly and with `nosniff`, so a crafted
-        file cannot come back as something the browser will execute.
+        The bytes reach the store only if a registered format claimed them,
+        and the type is sent exactly and with `nosniff`, so a crafted file
+        cannot come back as something the browser will execute.
         """
         entry = self.uploads.file(doc_id)
         if entry is None:
@@ -380,7 +402,7 @@ class Handler(BaseHTTPRequestHandler):
                 attachment = self.uploads.save_data_url(
                     data, name if isinstance(name, str) else None
                 )
-            except (ImageError, DocumentError) as exc:
+            except AttachmentError as exc:
                 return self._json(400, {"error": "bad_upload", "message": str(exc)})
             return self._json(201, {"ok": True, "attachment": attachment})
 
@@ -532,34 +554,6 @@ def _allowed_hosts(host: str, port: int, extra: list[str]) -> set[str]:
 # --------------------------------------------------------------------------- #
 
 
-def build_agent(args) -> object:
-    """Assemble the agent from files, the same way main.py does."""
-    prompt_path = Path(args.system_prompt) if args.system_prompt else DEFAULT_PROMPT_PATH
-    tools_path = Path(args.tools) if args.tools else DEFAULT_TOOLS_PATH
-    system_prompt = load_text(prompt_path)
-    toolbox = build_toolbox(Path(args.workspace), tools_path)
-
-    if args.provider == "ollama":
-        base_url = args.base_url or OLLAMA_BASE_URL
-        model = args.model or OLLAMA_MODEL
-        api_key = args.api_key or "ollama"
-    else:
-        base_url = args.base_url or "https://api.openai.com/v1"
-        model = args.model or "gpt-4o-mini"
-        api_key = args.api_key
-        if not api_key:
-            raise ConfigError("no API key: set OPENAI_API_KEY or pass --api-key")
-
-    return Agent(
-        provider=OpenAICompatibleProvider(
-            model=model, api_key=api_key, base_url=base_url, stream=not args.no_stream
-        ),
-        toolbox=toolbox,
-        system_prompt=system_prompt,
-        max_steps=args.max_steps,
-    )
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m miniagent.server",
@@ -604,12 +598,23 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     try:
-        agent = build_agent(args)
+        built = build_agent(
+            provider=args.provider,
+            model=args.model,
+            base_url=args.base_url,
+            api_key=args.api_key,
+            max_steps=args.max_steps,
+            workspace=args.workspace,
+            system_prompt=args.system_prompt,
+            tools=args.tools,
+            stream=not args.no_stream,
+        )
     except ConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
         lock.close()
         return 2
 
+    agent = built.agent
     uploads = UploadStore(runtime.dir / "uploads")
     # No transcript survives this process, so files left by a previous run are
     # unreachable by definition — clear them instead of letting the directory
@@ -637,7 +642,7 @@ def main(argv: list[str] | None = None) -> int:
         port=port,
         token=httpd.token,
         pid=os.getpid(),
-        model=getattr(agent.provider, "model", None),
+        model=built.model,
         started_at=session.started_at,
         # How this server was launched, so `agentctl restart` can relaunch it
         # the same way instead of falling back to `start`'s defaults.
