@@ -48,7 +48,9 @@ from .harness import Agent
 from .providers import OpenAICompatibleProvider
 from .session import Session
 from .tools import build_toolbox
-from .uploads import MAX_TURN_IMAGES, ImageError, ImageStore
+from .documents import DocumentError
+from .uploads import (DOC_MODES, MAX_TURN_FILES, MAX_TURN_IMAGES, ImageError,
+                      UploadStore)
 
 RUNTIME_DIR = PROJECT_ROOT / ".miniagent"
 WEB_INDEX = Path(__file__).resolve().parent / "web" / "index.html"
@@ -117,7 +119,7 @@ class _Server(ThreadingHTTPServer):
     allow_reuse_address = True
 
     session: Session
-    images: ImageStore
+    uploads: UploadStore
     token: str
     verbose: bool
     no_auth: bool = False
@@ -146,8 +148,8 @@ class Handler(BaseHTTPRequestHandler):
         return self.server.session  # type: ignore[attr-defined]
 
     @property
-    def images(self) -> ImageStore:
-        return self.server.images  # type: ignore[attr-defined]
+    def uploads(self) -> UploadStore:
+        return self.server.uploads  # type: ignore[attr-defined]
 
     def _json(self, code: int, payload: dict) -> None:
         body = json.dumps(payload).encode("utf-8")
@@ -268,25 +270,44 @@ class Handler(BaseHTTPRequestHandler):
             return self._events(url.query)
         if url.path.startswith("/image/"):
             return self._image(url.path[len("/image/"):])
+        if url.path.startswith("/file/"):
+            return self._file(url.path[len("/file/"):])
         self._json(404, {"error": "not_found", "path": url.path})
 
     def _image(self, image_id: str) -> None:
-        """One stored attachment, addressed by the id a transcript holds."""
-        entry = self.images.lookup(image_id)
+        """One stored image, addressed by the id a transcript holds."""
+        entry = self.uploads.lookup(image_id)
         if entry is None:
             return self._json(404, {"error": "not_found", "path": "/image"})
+        self._stored(entry, "/image")
+
+    def _file(self, doc_id: str) -> None:
+        """The document itself, so an attachment stays openable from the log.
+
+        The bytes reach the store only if they sniffed as one of the four
+        formats, and the type is sent exactly and with `nosniff`, so a crafted
+        file cannot come back as something the browser will execute.
+        """
+        entry = self.uploads.file(doc_id)
+        if entry is None:
+            return self._json(404, {"error": "not_found", "path": "/file"})
+        self._stored(entry, "/file")
+
+    def _stored(self, entry: tuple[Path, str], route: str) -> None:
+        """Send one stored file's bytes, or the 404 its route reports."""
         path, mime = entry
         try:
             body = path.read_bytes()
         except OSError:
-            return self._json(404, {"error": "not_found", "path": "/image"})
+            return self._json(404, {"error": "not_found", "path": route})
         self.send_response(200)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(body)))
-        # An id names these bytes for good: a stored image is never rewritten,
+        # An id names these bytes for good: a stored file is never rewritten,
         # so a window may keep it instead of refetching on every resync.
         self.send_header("Cache-Control", "private, max-age=31536000, immutable")
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Disposition", f'inline; filename="{path.name}"')
         self.end_headers()
         self.wfile.write(body)
 
@@ -349,13 +370,19 @@ class Handler(BaseHTTPRequestHandler):
             # a refused turn leaves nothing to clean up and nothing to undo.
             data = body.get("data")
             if not isinstance(data, str) or not data:
-                return self._json(400, {"error": "bad_image",
+                return self._json(400, {"error": "bad_upload",
                                         "message": "expected a base64 data URL"})
+            name = body.get("name")
             try:
-                image = self.images.save_data_url(data)
-            except ImageError as exc:
-                return self._json(400, {"error": "bad_image", "message": str(exc)})
-            return self._json(201, {"ok": True, "image": image})
+                # The store sniffs the bytes: an image is stored as is, a PDF
+                # or Office file is classified page by page on the way in, so
+                # the page can label it and the turn knows what it costs.
+                attachment = self.uploads.save_data_url(
+                    data, name if isinstance(name, str) else None
+                )
+            except (ImageError, DocumentError) as exc:
+                return self._json(400, {"error": "bad_upload", "message": str(exc)})
+            return self._json(201, {"ok": True, "attachment": attachment})
 
         if route in {"/attach", "/takeover"}:
             client = str(body.get("client") or "unknown")[:120]
@@ -393,12 +420,38 @@ class Handler(BaseHTTPRequestHandler):
                 })
             images = []
             for value in raw:
-                if not isinstance(value, str) or not self.images.lookup(value):
+                if not isinstance(value, str) or not self.uploads.lookup(value):
                     return self._json(400, {"error": "bad_image",
                                             "message": f"unknown image: {value!r}"})
                 images.append(value)
+            raw_files = body.get("files") or []
+            if not isinstance(raw_files, list):
+                return self._json(400, {"error": "bad_files",
+                                        "message": "files must be a list of {id, mode}"})
+            if len(raw_files) > MAX_TURN_FILES:
+                return self._json(400, {
+                    "error": "bad_files",
+                    "message": f"at most {MAX_TURN_FILES} documents per message",
+                })
+            files = []
+            for entry in raw_files:
+                # A bare id means "classify it the way the server did".
+                if not isinstance(entry, dict):
+                    entry = {"id": entry}
+                mode = str(entry.get("mode") or "auto")
+                if mode not in DOC_MODES:
+                    return self._json(400, {
+                        "error": "bad_files",
+                        "message": "mode must be auto, text or image",
+                    })
+                part = self.uploads.describe(str(entry.get("id") or ""), mode)
+                if part is None:
+                    return self._json(400, {"error": "bad_file",
+                                            "message": "unknown document: "
+                                                       f"{entry.get('id')!r}"})
+                files.append(part)
             return self._result(self.session.start_turn(
-                str(body.get("text") or ""), images
+                str(body.get("text") or ""), images, files
             ))
 
         if route == "/reset":
@@ -408,7 +461,7 @@ class Handler(BaseHTTPRequestHandler):
             if result.get("ok"):
                 # No transcript references the files now, so this is the moment
                 # to hand the disk back instead of leaking it.
-                self.images.purge()
+                self.uploads.purge()
             return self._result(result)
 
         if route == "/shutdown":
@@ -440,11 +493,11 @@ def make_server(
     token: str | None = None,
     verbose: bool = False,
     no_auth: bool = False,
-    images: ImageStore | None = None,
+    uploads: UploadStore | None = None,
 ) -> _Server:
     httpd = _Server((host, port), Handler)
     httpd.session = session
-    httpd.images = images or ImageStore(RUNTIME_DIR / "uploads")
+    httpd.uploads = uploads or UploadStore(RUNTIME_DIR / "uploads")
     httpd.token = token or secrets.token_urlsafe(32)
     httpd.verbose = verbose
     httpd.no_auth = no_auth
@@ -557,18 +610,19 @@ def main(argv: list[str] | None = None) -> int:
         lock.close()
         return 2
 
-    images = ImageStore(runtime.dir / "uploads")
+    uploads = UploadStore(runtime.dir / "uploads")
     # No transcript survives this process, so files left by a previous run are
     # unreachable by definition — clear them instead of letting the directory
     # grow one session at a time.
-    images.purge()
+    uploads.purge()
     # The transcript holds references; the harness asks the store for bytes only
     # while building a request, which is the one place base64 is unavoidable.
-    agent.image_data = images.data_url
+    agent.image_data = uploads.data_url
+    agent.document_parts = uploads.document_parts
     session = Session(agent)
     try:
         httpd = make_server(session, args.host, args.port, verbose=args.verbose,
-                            no_auth=args.no_auth, images=images)
+                            no_auth=args.no_auth, uploads=uploads)
     except OSError as exc:
         print(f"error: cannot bind {args.host}:{args.port}: {exc}", file=sys.stderr)
         lock.close()

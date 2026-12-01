@@ -56,6 +56,11 @@ def content_chars(content: Any) -> int:
             total += len(str(part.get("text") or ""))
         elif part.get("type") == "image":
             total += IMAGE_CHARS
+        elif part.get("type") == "file":
+            # A document was measured when it was uploaded: its text pages cost
+            # their characters, its raster pages cost what an image costs.
+            total += int(part.get("chars") or 0)
+            total += int(part.get("raster") or 0) * IMAGE_CHARS
     return total
 
 
@@ -116,6 +121,11 @@ class Agent:
     # image reference without it degrades to a placeholder rather than leaking
     # a filesystem id into the prompt.
     image_data: Callable[[str], str | None] | None = None
+    # Expands one document reference into wire parts: text for the pages that
+    # have a text layer, `image_url` parts for the pages that do not. The
+    # decision was made per page at upload time, so it happens here, once, on
+    # the way out, rather than being decided by whoever attached the file.
+    document_parts: Callable[[dict], list[dict]] | None = None
     # The transcript. It is deliberately *not* reset between run() calls — that
     # is what makes run() one turn of a conversation rather than all of it.
     messages: list[dict] = field(default_factory=list)
@@ -226,6 +236,14 @@ class Agent:
                 continue
             parts: list[dict] = []
             for part in content:
+                if isinstance(part, dict) and part.get("type") == "file":
+                    if self.document_parts:
+                        parts.extend(self.document_parts(part))
+                    else:
+                        parts.append({"type": "text",
+                                      "text": "[an attached document is no longer "
+                                              "available]"})
+                    continue
                 if isinstance(part, dict) and part.get("type") == "image":
                     data = None
                     if self.image_data:
@@ -240,25 +258,31 @@ class Agent:
             wire.append({**message, "content": parts})
         return wire
 
-    def run(self, task: str, images: list[str] | None = None) -> AgentResult:
+    def run(self, task: str, images: list[str] | None = None,
+            files: list[dict] | None = None) -> AgentResult:
         # The conversation *is* the agent's memory: the whole list goes to the
         # provider on every turn, so the model can stay stateless. Calling run()
         # again continues this transcript instead of starting over.
         self._refresh_system_prompt()
         if not self.messages:
             self.messages = [{"role": "system", "content": self.system_prompt}]
-        if images:
+        if images or files:
             # A reference, not the bytes: the upload store owns those. The text
             # part is omitted rather than left empty, so an image-only message
-            # is simply an image.
-            content = [{"type": "image", "id": image_id} for image_id in images]
+            # is simply an image. A file part arrives already described (name,
+            # pages, mode) because only the server knows how it was classified.
+            content: list[dict] = []
             if task.strip():
-                content.insert(0, {"type": "text", "text": task})
+                content.append({"type": "text", "text": task})
+            content.extend({"type": "image", "id": image_id}
+                           for image_id in images or [])
+            content.extend(files or [])
             self.messages.append({"role": "user", "content": content})
         else:
             self.messages.append({"role": "user", "content": task})
         tools = self.toolbox.schemas()
-        self._emit("start", task=task, images=list(images or []), tools=self.toolbox.names)
+        self._emit("start", task=task, images=list(images or []),
+                   files=list(files or []), tools=self.toolbox.names)
 
         # Loop hygiene: models (especially small local ones) often repeat the
         # exact call they just made instead of reading the result. Remembering

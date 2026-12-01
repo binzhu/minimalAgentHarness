@@ -46,6 +46,15 @@
     display: block; max-width: 14rem; max-height: 14rem;
     border-radius: .45rem; border: 1px solid var(--line);
   }
+  /* An attachment chip: the document stays on the server, so the log links to
+     it by id rather than carrying it. */
+  .doc {
+    display: flex; flex-direction: column; gap: .05rem; padding: .4rem .55rem;
+    border-radius: .45rem; border: 1px solid var(--line); background: #12141a;
+    color: var(--text); text-decoration: none;
+  }
+  .doc-name { overflow-wrap: anywhere; }
+  .doc-mode { font-size: .75rem; color: var(--dim); }
   .answer:empty { display: none; }
   .reasoning { margin-bottom: .5rem; color: var(--dim); font-size: .85rem; }
   .reasoning summary { cursor: pointer; }
@@ -95,6 +104,8 @@
     display: block; width: 4.5rem; height: 4.5rem; object-fit: cover;
     border-radius: .45rem; border: 1px solid var(--line);
   }
+  .thumb .doc { width: 6.5rem; max-height: 4.5rem; overflow: hidden; }
+  .thumb .doc-name { font-size: .8rem; }
   .thumb .remove {
     position: absolute; top: -.4rem; right: -.4rem; padding: 0; width: 1.2rem;
     height: 1.2rem; line-height: 1; border-radius: 50%; font-size: .8rem;
@@ -119,7 +130,7 @@
   <span class="brand">miniagent</span>
   <span id="state" class="pill">connecting</span>
   <span class="spacer"></span>
-  <span class="note">the conversation lives on the server — open as many windows as you like</span>
+  <span class="note">the conversation lives on the server</span>
 </header>
 <main id="log"></main>
 <form id="compose" autocomplete="off">
@@ -133,11 +144,15 @@
            the rear camera, on a desktop it is just another picker. Ask before
            getUserMedia — this needs no permission and works over plain http. -->
       <button id="camera" class="ghost" type="button" title="take a photo">📷</button>
-      <button id="attach" class="ghost" type="button" title="attach an image">📎</button>
+      <button id="mode" class="ghost" type="button" hidden
+              title="how a PDF or Office file is read">docs: auto</button>
+      <button id="attach" class="ghost" type="button"
+              title="attach a file — image, PDF, Word, Excel or PowerPoint">📎</button>
       <button id="send" type="submit">send</button>
     </span>
   </div>
-  <input id="file" type="file" accept="image/*" multiple hidden>
+  <input id="file" type="file" multiple hidden
+         accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx">
   <input id="shot" type="file" accept="image/*" capture="environment" hidden>
 </form>
 <script>
@@ -155,6 +170,7 @@
   const cameraBtn = document.getElementById("camera");
   const fileInput = document.getElementById("file");
   const shotInput = document.getElementById("shot");
+  const modeBtn = document.getElementById("mode");
 
   // Every window is a viewer of one server-side conversation. Nothing here is
   // authoritative: the page draws what the event stream says and asks the
@@ -174,8 +190,16 @@
   // is accepted: uploading is worth doing only once there is a turn to attach
   // them to, and a refused turn keeps them on screen instead of losing them.
   const MAX_IMAGES = 4;
+  const MAX_FILES = 3;
+  const MAX_DOC_BYTES = 8 * 1024 * 1024;  // the server refuses past this too
   const LONG_EDGE = 1568;  // bigger costs tokens without adding detail
-  let pending = [];        // [{data: <data URL>, name: <label>}]
+  const DOC_EXT = /\.(pdf|doc|docx|xls|xlsx|ppt|pptx)$/i;
+  // [{\u00a0kind: "image"|"document", data: <data URL>, name: <label> }]
+  let pending = [];
+  // How documents are read: auto = per-page detection, text = never rasterise,
+  // image = always rasterise (for a text layer `pdftotext` mangles, like a
+  // table of numbers). One choice for the message being composed.
+  let docMode = "auto";
 
   // -- dom ---------------------------------------------------------------- //
 
@@ -217,6 +241,7 @@
     sendBtn.disabled = busy;
     attachBtn.disabled = busy;
     cameraBtn.disabled = busy;
+    modeBtn.disabled = busy;
     hintEl.textContent = busy ? "one turn at a time — every window shows the same answer" : "";
   }
 
@@ -244,11 +269,31 @@
     return row;
   }
 
-  // Content is a plain string in a message with no images, and a list of parts
-  // in one that has them. Both shapes arrive here, from the transcript and
-  // from the `start` event.
+  // A document part carries its own label (name, pages, how it was read), so
+  // the chip needs nothing from the server beyond the id it links to.
+  function documents(files) {
+    const row = el("div", "shots");
+    for (const file of files) {
+      const link = el("a", "doc");
+      link.href = "/file/" + encodeURIComponent(String(file.id));
+      link.target = "_blank";
+      link.rel = "noopener";
+      link.append(el("span", "doc-name", file.name || "document"));
+      if (file.pages) {
+        const how = file.read || file.mode || "auto";
+        const pages = file.pages + (file.pages === 1 ? " page" : " pages");
+        link.append(el("span", "doc-mode", pages + " \u00b7 " + how));
+      }
+      row.append(link);
+    }
+    return row;
+  }
+
+  // Content is a plain string in a message with no attachments, and a list of
+  // parts in one that has them. Both shapes arrive here, from the transcript
+  // and from the `start` event.
   function partsOf(content) {
-    const out = { text: "", images: [] };
+    const out = { text: "", images: [], files: [] };
     if (typeof content === "string") {
       out.text = content;
       return out;
@@ -259,17 +304,20 @@
       if (!part) continue;
       if (part.type === "text") texts.push(String(part.text || ""));
       else if (part.type === "image" && part.id) out.images.push(String(part.id));
+      else if (part.type === "file" && part.id) out.files.push(part);
     }
     out.text = texts.join("\n");
     return out;
   }
 
-  function beginTurn(task, images) {
+  function beginTurn(task, images, files) {
     const attachments = images || [];
-    if (task || attachments.length) {
+    const attachedDocs = files || [];
+    if (task || attachments.length || attachedDocs.length) {
       const box = el("div", "msg user");
       if (task) box.append(document.createTextNode(task));
       if (attachments.length) box.append(shots(attachments));
+      if (attachedDocs.length) box.append(documents(attachedDocs));
       append(box);
     }
     const box = el("div", "msg agent");
@@ -321,6 +369,7 @@
         const box = el("div", "msg user");
         if (parts.text) box.append(document.createTextNode(parts.text));
         if (parts.images.length) box.append(shots(parts.images));
+        if (parts.files.length) box.append(documents(parts.files));
         append(box);
       } else if (message.role === "assistant") {
         if (!message.content) continue;
@@ -340,7 +389,7 @@
 
   const handlers = {
     start(ev) {
-      beginTurn(ev.task || "", ev.images || []);
+      beginTurn(ev.task || "", ev.images || [], ev.files || []);
       setBusy(true);
       setState("working", "busy");
     },
@@ -694,20 +743,59 @@
     });
   }
 
-  async function addImages(files) {
-    const images = [...files].filter((file) => (file.type || "").startsWith("image/"));
-    if (!images.length) return;
-    const room = MAX_IMAGES - pending.length;
-    if (room <= 0) {
-      hint("up to " + MAX_IMAGES + " images per message");
-      return;
+  // A document goes up byte for byte: no canvas, no re-encode, because the
+  // server has to see the real file to classify its pages.
+  function readDocument(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(new Error("could not read that file"));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function isDocument(file) {
+    const type = file.type || "";
+    if (type === "application/pdf") return true;
+    if (type === "application/msword") return true;
+    if (type === "application/vnd.ms-excel") return true;
+    if (type === "application/vnd.ms-powerpoint") return true;
+    if (type.startsWith("application/vnd.openxmlformats-officedocument")) return true;
+    return DOC_EXT.test(file.name || "");
+  }
+
+  async function addAttachments(files) {
+    const chosen = [...files];
+    const docs = chosen.filter(isDocument);
+    const images = chosen.filter((file) => !isDocument(file) &&
+      (file.type || "").startsWith("image/"));
+    const unsupported = chosen.filter((file) => !isDocument(file) &&
+      !(file.type || "").startsWith("image/"));
+    if (unsupported.length) {
+      hint("cannot attach " + (unsupported[0].name || "that file") +
+        " — use an image, PDF, Word, Excel or PowerPoint file");
     }
-    if (images.length > room) hint("only the first " + room + " images were added");
-    for (const file of images.slice(0, room)) {
+    const imagesRoom = MAX_IMAGES - pending.filter((item) => item.kind === "image").length;
+    const docsRoom = MAX_FILES - pending.filter((item) => item.kind === "document").length;
+    if (images.length && imagesRoom <= 0) hint("up to " + MAX_IMAGES + " images per message");
+    if (docs.length && docsRoom <= 0) hint("up to " + MAX_FILES + " documents per message");
+    for (const file of images.slice(0, Math.max(0, imagesRoom))) {
       try {
-        pending.push(await shrink(file));
+        pending.push({ ...(await shrink(file)), kind: "image" });
       } catch (err) {
         hint("could not read that image: " + err.message);
+      }
+    }
+    for (const file of docs.slice(0, Math.max(0, docsRoom))) {
+      if (file.size > MAX_DOC_BYTES) {
+        hint(file.name + " is larger than 8 MB");
+        continue;
+      }
+      try {
+        pending.push({ kind: "document", data: await readDocument(file),
+                       name: file.name || "document.pdf" });
+      } catch (err) {
+        hint("could not read that file: " + err.message);
       }
     }
     renderThumbs();
@@ -718,13 +806,20 @@
     thumbsEl.hidden = pending.length === 0;
     pending.forEach((item, index) => {
       const holder = el("div", "thumb");
-      const img = el("img");
-      img.src = item.data;
-      img.alt = item.name;
-      holder.append(img);
+      if (item.kind === "document") {
+        const chip = el("div", "doc");
+        chip.append(el("span", "doc-name", item.name));
+        chip.append(el("span", "doc-mode", docMode === "auto" ? "auto" : docMode));
+        holder.append(chip);
+      } else {
+        const img = el("img");
+        img.src = item.data;
+        img.alt = item.name;
+        holder.append(img);
+      }
       const remove = el("button", "remove", "×");
       remove.type = "button";
-      remove.title = "remove image";
+      remove.title = "remove attachment";
       remove.addEventListener("click", () => {
         pending.splice(index, 1);
         renderThumbs();
@@ -732,6 +827,10 @@
       holder.append(remove);
       thumbsEl.append(holder);
     });
+    // The mode only means something while a document is attached.
+    const hasDoc = pending.some((item) => item.kind === "document");
+    modeBtn.hidden = !hasDoc;
+    modeBtn.textContent = "docs: " + docMode;
   }
 
   function clearImages() {
@@ -740,29 +839,40 @@
   }
 
   // The bytes go up once; from then on the transcript, the event stream, and
-  // every other open window only ever see a short id.
-  async function uploadImages() {
-    const ids = [];
+  // every other open window only ever see a short id. The server decides which
+  // is which by sniffing the bytes, not by what this page calls them.
+  async function uploadAttachments() {
+    const images = [];
+    const files = [];
     for (const item of pending) {
       const response = await fetch("/upload", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ data: item.data }),
+        body: JSON.stringify({ data: item.data, name: item.name }),
       });
-      if (!response.ok) throw new Error("upload rejected (" + response.status + ")");
+      if (!response.ok) {
+        // The server says why in words worth showing: "document has 32 pages;
+        // attach up to 20" is the difference between a fix and a guess.
+        const detail = await response.json().catch(() => null);
+        throw new Error((detail && detail.message) ||
+          ("upload rejected (" + response.status + ")"));
+      }
       const result = await response.json();
-      ids.push(result.image.id);
+      const attachment = result.attachment;
+      if (attachment.kind === "document") files.push(attachment.id);
+      else images.push(attachment.id);
     }
-    return ids;
+    return { images, files };
   }
 
-  async function send(text, images) {
+  async function send(text) {
     setBusy(true);
-    hint(images.length ? "uploading…" : "sending…");
-    let ids = [];
-    if (images.length) {
+    hint(pending.length ? "uploading…" : "sending…");
+    let images = [];
+    let files = [];
+    if (pending.length) {
       try {
-        ids = await uploadImages();
+        ({ images, files } = await uploadAttachments());
       } catch (err) {
         setBusy(false);
         hint(err.message + " — the message was not sent");
@@ -774,7 +884,11 @@
       const response = await fetch("/turn", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text, images: ids }),
+        body: JSON.stringify({
+          text,
+          images,
+          files: files.map((id) => ({ id, mode: docMode })),
+        }),
       });
       if (response.ok) {
         textEl.value = "";   // the user message itself arrives as a `start` event
@@ -814,7 +928,7 @@
       hint("another window is responding — wait for it to finish");
       return;
     }
-    send(text, pending.slice());
+    send(text);
   });
 
   attachBtn.addEventListener("click", () => fileInput.click());
@@ -824,17 +938,27 @@
     input.addEventListener("change", () => {
       const chosen = [...input.files];
       input.value = "";   // picking the same file twice must still fire
-      addImages(chosen);
+      addAttachments(chosen);
     });
   }
 
   // A screenshot is on the clipboard as a file, not as text, so the textarea
-  // never sees the bytes — but the paste event still fires on it.
+  // never sees the bytes — but the paste event still fires on it. A PDF copied
+  // from a file manager arrives the same way.
   textEl.addEventListener("paste", (event) => {
     const files = [...((event.clipboardData && event.clipboardData.files) || [])];
-    if (!files.some((file) => (file.type || "").startsWith("image/"))) return;
+    if (!files.some((file) => isDocument(file) ||
+      (file.type || "").startsWith("image/"))) return;
     event.preventDefault();
-    addImages(files);
+    addAttachments(files);
+  });
+
+  // auto \u2192 text \u2192 image \u2192 auto: the server's per-page verdict, or the
+  // override for the page where it guesses wrong.
+  modeBtn.addEventListener("click", () => {
+    const order = ["auto", "text", "image"];
+    docMode = order[(order.indexOf(docMode) + 1) % order.length];
+    renderThumbs();
   });
 
   textEl.addEventListener("keydown", (event) => {

@@ -242,32 +242,34 @@ class Session:
         with self._lock:
             return self._busy
 
-    def start_turn(self, text: str, images: list[str] | None = None) -> dict:
-        """Begin one turn. `images` are ids in the upload store, not bytes."""
+    def start_turn(self, text: str, images: list[str] | None = None,
+                   files: list[dict] | None = None) -> dict:
+        """Begin one turn. Attachments are store references, not bytes."""
         images = list(images or [])
+        files = list(files or [])
         with self._lock:
             if self._busy:
                 return {"ok": False, "reason": "busy",
                         "message": "turn in progress, please wait"}
-            # An image on its own is a complete question ("what is this?"), so
-            # emptiness is about having nothing at all to say.
-            if not text.strip() and not images:
+            # An attachment on its own is a complete question ("what is
+            # this?"), so emptiness is about having nothing at all to say.
+            if not text.strip() and not images and not files:
                 return {"ok": False, "reason": "empty", "message": "empty message"}
             self._busy = True
             self._turn_seq = self._seq
             self._turn_msg_start = len(self.agent.messages)
-        threading.Thread(target=self._turn, args=(text, images), name="turn",
-                         daemon=True).start()
+        threading.Thread(target=self._turn, args=(text, images, files),
+                         name="turn", daemon=True).start()
         return {"ok": True, "seq": self._turn_seq}
 
-    def _turn(self, text: str, images: list[str]) -> None:
+    def _turn(self, text: str, images: list[str], files: list[dict]) -> None:
         turn_start = len(self.agent.messages)
         ok = True
         stop_reason = "final_answer"
         steps = 0
         error: str | None = None
         try:
-            result = self.agent.run(text, images=images)
+            result = self.agent.run(text, images=images, files=files)
             steps = result.steps
             stop_reason = result.stop_reason
             ok = result.stop_reason == "final_answer"
