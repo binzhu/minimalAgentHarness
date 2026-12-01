@@ -18,7 +18,8 @@
   // authoritative: the page draws what the event stream says and asks the
   // server again whenever it loses the thread of it.
   const EVENTS = ["start", "delta", "assistant", "final", "tool_result",
-                  "tool_skipped", "stop", "error", "turn_end", "reset", "gap", "shutdown"];
+                  "tool_skipped", "stop", "error", "turn_end", "compact",
+                  "reset", "gap", "shutdown"];
 
   let lastSeq = 0;      // highest sequence number already drawn
   let busy = false;     // is a turn running (in any window, not just this one)
@@ -403,6 +404,13 @@
       setBusy(false);
     },
 
+    compact() {
+      // The server replaced older messages with a summary, so what is on
+      // screen no longer exists in the transcript. Re-read it; the summary
+      // arrives as the message the model will actually see.
+      resync();
+    },
+
     gap() {
       resync();
     },
@@ -519,7 +527,19 @@
     lines.push(
       "  " + "total".padEnd(width) + "  " + " ".repeat(4) +
       "  " + num(context.chars).padStart(8) + " chars" +
-      "  ~" + num(context.tokens).padStart(6) + " tok",
+      "  ~" + num(context.tokens).padStart(6) + " tok"
+    );
+    if (context.limit_tokens > 0) {
+      // How close this conversation is to being summarised, since it is the
+      // one number here that changes what happens next.
+      lines.push(
+        "",
+        "compacted at " + num(context.compact_at) + " of " +
+          num(context.limit_tokens) + " tokens (" +
+          Math.round((context.compact_at / context.limit_tokens) * 100) + "%)"
+      );
+    }
+    lines.push(
       "",
       "estimate is chars / 4; JSON framing and chat-template tokens are not counted"
     );

@@ -24,6 +24,7 @@ import binascii
 import re
 import secrets
 from collections import OrderedDict
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -113,15 +114,34 @@ class UploadStore:
 
     def purge(self) -> None:
         """Forget every stored file: a reset transcript references none."""
+        self.retain(())
+
+    def retain(self, keep: Iterable[str]) -> int:
+        """Keep the files these ids name and delete the rest.
+
+        Called at startup with the ids of a restored transcript: a previous
+        process may have left files that nothing refers to any more, and those
+        are unreachable by definition. Returns how many files went.
+        """
+        wanted = set(keep)
         self._cache.clear()
-        self._entries.clear()
+        self._entries = {
+            attachment_id: entry for attachment_id, entry in self._entries.items()
+            if attachment_id in wanted
+        }
         try:
             entries = list(self.dir.iterdir())
         except OSError:
-            return
+            return 0
+        removed = 0
         for path in entries:
-            if path.suffix.lstrip(".") in SUFFIXES and path.is_file():
-                path.unlink(missing_ok=True)
+            if not path.is_file() or path.suffix.lstrip(".") not in SUFFIXES:
+                continue
+            if path.stem in wanted:
+                continue
+            path.unlink(missing_ok=True)
+            removed += 1
+        return removed
 
     # -- reading ------------------------------------------------------------ #
 
@@ -196,7 +216,42 @@ class UploadStore:
     def _entry(self, attachment_id: str) -> _Entry | None:
         if not isinstance(attachment_id, str) or not ATTACHMENT_ID.match(attachment_id):
             return None
-        return self._entries.get(attachment_id)
+        entry = self._entries.get(attachment_id)
+        if entry is not None:
+            return entry
+        return self._index(attachment_id)
+
+    def _index(self, attachment_id: str) -> _Entry | None:
+        """Rebuild one entry from disk, for a transcript that outlived us.
+
+        The messages on disk hold ids, not bytes, so after a restart the store
+        has to be able to answer for an id it never saw written. It does that
+        by sniffing the file again — cheap for an image, a conversion for an
+        Office document — which is why it happens on first use rather than for
+        every file at startup.
+        """
+        try:
+            paths = sorted(self.dir.glob(f"{attachment_id}.*"))
+        except OSError:
+            return None
+        for path in paths:
+            try:
+                data = path.read_bytes()
+            except OSError:
+                continue
+            fmt = find(data)
+            # `{id}.pdf` beside `{id}.docx` is the converted copy, not the
+            # attachment: the original is the file whose suffix is its kind.
+            if fmt is None or path.suffix.lstrip(".") != fmt.kind:
+                continue
+            try:
+                media = fmt.load(path, path.name)
+            except AttachmentError:
+                continue
+            entry = _Entry(fmt, media, path)
+            self._entries[attachment_id] = entry
+            return entry
+        return None
 
 
 def _clean_name(name: str | None, kind: str) -> str:

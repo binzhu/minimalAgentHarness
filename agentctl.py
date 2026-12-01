@@ -35,6 +35,7 @@ import urllib.request
 from pathlib import Path
 
 from main import BOLD, DIM, RESET, render
+from miniagent.compaction import DEFAULT_CONTEXT_TOKENS
 from miniagent.config import PROJECT_ROOT
 from miniagent.server import RUNTIME_DIR
 
@@ -417,6 +418,7 @@ def _server_argv(args) -> list[str]:
                         ("--tools", args.tools)):
         if value:
             argv += [flag, value]
+    argv += ["--context-tokens", str(args.context_tokens)]
     if args.no_auth:
         argv.append("--no-auth")
     for name in args.allow_host:
@@ -625,6 +627,9 @@ def _add_server_args(parser: argparse.ArgumentParser,
                         default=default(os.environ.get("MINIAGENT_API_KEY")
                                         or os.environ.get("OPENAI_API_KEY")))
     parser.add_argument("--max-steps", type=int, default=default(12))
+    parser.add_argument("--context-tokens", type=int,
+                        default=default(DEFAULT_CONTEXT_TOKENS),
+                        help="Context window compaction plans against; 0 disables it")
     parser.add_argument("--workspace", default=default("."))
     parser.add_argument("--no-stream", action="store_true", default=default(False))
     parser.add_argument("--no-auth", action="store_true", default=default(False),

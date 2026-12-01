@@ -13,7 +13,8 @@ miniagent/
 ├── clock.py         # today's date, the one prompt line that moves on its own
 ├── config.py        # loads prompts and tool schemas from files
 ├── app.py           # flags → a runnable agent, shared by the CLI and the server
-├── conversation.py  # a transcript and where it is kept (the persistence seam)
+├── conversation.py  # a transcript and where it is kept (memory, or one JSON file)
+├── compaction.py    # summarising history once it passes 80% of the window
 ├── events.py        # sequence numbers, replay ring, subscribers
 ├── lease.py         # who is allowed to drive a conversation
 ├── session.py       # the long-lived form of the pieces above
@@ -38,11 +39,12 @@ agentctl.py          # start, stop and attach to the server
 upload route, the store, `/file/<id>`, and the browser's picker, hints and
 limits all read that table. There is no second list to update.
 
-**Persistence and multiple chats have seams, not implementations.** A
-`TranscriptStore` (see `conversation.py`) is loaded at startup and saved after
-each turn; the default keeps nothing, so today's behaviour is unchanged. An
-event bus and a lease are already separate objects, so a chat registry can give
-each conversation its own `Session` later.
+**Persistence is one file.** A `Conversation` takes a `TranscriptStore`: the
+server passes `FileTranscriptStore`, which loads the chat at startup and
+rewrites `.miniagent/transcripts/default.json` at the end of every turn.
+`NullTranscriptStore` stays the default for callers that want a conversation
+that dies with the process. An event bus and a lease are already separate
+objects, so a chat registry can give each conversation its own `Session`.
 
 ---
 
@@ -197,6 +199,78 @@ the server down. Sizes are exact character counts; the token column is
 swappable — good enough to see *which* section is eating the window, not exact.
 Tool results dominate most long sessions, so that is the row to watch.
 
+### History that survives a restart
+
+The server keeps one chat and writes it to
+`.miniagent/transcripts/default.json` at the end of every turn — a temporary
+file, then a rename, so a crash mid-write leaves the previous transcript intact
+instead of a truncated one. Starting the server again resumes it:
+
+```
+$ python3 agentctl.py restart
+resumed: 42 messages from /…/.miniagent/transcripts/default.json
+context: compacting at 6,553 of 8,192 tokens
+```
+
+`/reset` clears the chat and deletes the file. Only message text and attachment
+*ids* are stored: the bytes stay in the upload store, which re-indexes them on
+first use, so history costs kilobytes rather than megabytes of base64. Files a
+restored transcript no longer names are deleted at startup.
+
+A transcript is saved only after a turn **finished**, which is why a stored one
+is always valid to send: no assistant message is left waiting for a tool result
+that never arrived. Nothing is saved mid-turn, so a killed server loses at most
+the turn it was running.
+
+### Auto compaction
+
+Every turn resends the transcript, so it grows while the model's window does
+not. When the next request would pass 80% of the window, the older messages are
+replaced by a summary before the turn starts:
+
+```
+you      /context
+
+context   42 messages, 29,412 chars ~ 7,353 tokens (estimate)
+
+  system prompt             1     1,204 chars  ~   301 tok
+  tool schemas              4     3,905 chars  ~   977 tok
+  user messages            10       612 chars  ~   153 tok
+  assistant messages       10     1,204 chars  ~   301 tok
+  assistant tool calls      9     1,440 chars  ~   360 tok
+  tool results              9    21,047 chars  ~ 5,262 tok
+  total                          29,412 chars  ~ 7,353 tok
+
+compacted at 6,553 of 8,192 tokens (80%)
+```
+
+The summary is written by the model itself — one extra call, no tools — and
+keeps the goal, decisions, established facts (paths, commands, numbers), what
+failed and what is still open, while dropping tool output that no longer
+matters. The last few exchanges stay verbatim, the summary arrives as a
+labelled message so the model and the log can tell it from something you said,
+and the tail is cut on a user message so a tool result is never separated from
+the call that produced it. A failed summary leaves the transcript exactly as it
+was and reports the error.
+
+`--context-tokens` (or `MINIAGENT_CONTEXT_TOKENS`) is the window to plan
+against. It must not be larger than what the model server actually serves, and
+much smaller is fine — a working budget like 32k keeps every turn fast even on
+a model loaded with 256k. Ask the server what it is really running:
+
+```bash
+curl -s http://10.20.30.99:11434/api/ps | grep -o '"context_length":[0-9]*'
+```
+
+```bash
+python3 agentctl.py restart --context-tokens 32768   # plan against 32k
+python3 agentctl.py restart --context-tokens 0       # never compact
+```
+
+Compaction runs at the start of a turn, under the turn lock: nothing is
+mid-flight, the request about to be sent is the one that would have been too
+big, and a transcript restored from disk is trimmed before it is sent again.
+
 ### Default: the Ollama box on the LAN
 
 `--provider ollama` is the default and points at `http://10.20.30.99:11434/v1`
@@ -235,8 +309,9 @@ Only the URL changes for any OpenAI-compatible server:
 ```
 
 Useful flags: `--max-steps` (budget), `--workspace` (tool sandbox root),
-`--no-stream` (buffer each turn instead of streaming it), `--system-prompt` and
-`--tools` (override the config files below).
+`--no-stream` (buffer each turn instead of streaming it), `--context-tokens`
+(the window compaction plans against), `--system-prompt` and `--tools`
+(override the config files below).
 
 ### Configuration files
 
@@ -358,7 +433,8 @@ python3 main.py --no-stream "say what this project is"   # one blob at the end
 You now have the skeleton. Production harnesses add:
 
 - **Retries / backoff** around provider errors, and per-call cost accounting
-- **Context management** — summarizing or truncating history when it grows
+- **Token-accurate accounting** — the window here is estimated from characters,
+  not counted with the model's tokenizer
 - **Sub-agents** — a tool whose implementation is *another* `Agent.run(...)`
 - **Approval gates** for destructive tools (`write_file` outside a scratch dir)
 - **Real sandboxing** — `run_python` here runs in your workspace with a timeout,

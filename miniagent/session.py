@@ -1,16 +1,18 @@
 """The long-lived session: one conversation that outlives every terminal.
 
-The server process owns an `Agent`. Its `messages` list *is* the session — there
-is no persistence layer here, so "the conversation" and "the transcript in
-memory" are the same object, and it dies with the process. Clients are windows
-onto it, not owners of it.
+The server process owns an `Agent`. Its `messages` list *is* the session, and
+`Conversation` decides where a copy of it is kept — by default nowhere, with
+the server passing a JSON-file store so the conversation also outlives the
+process. Clients are windows onto it, not owners of it.
 
-Only four things live here, and three of them are delegated:
+Five things live here, and four of them are delegated:
 
 * **ownership** — a lease naming the one client allowed to drive (`lease.py`),
 * **events** — a sequence number, a replay ring, and fan-out (`events.py`),
 * **the transcript** — an agent plus where its messages are kept
   (`conversation.py`), which is the seam persistence and multi-chat grow from,
+* **the context budget** — summarise the older half before a turn that would
+  otherwise be too big (`compaction.py`),
 * **turns** — run one at a time, and roll back a turn that produced no answer.
 
 Deliberately absent: aborting a turn. A turn is seconds long and always ends
@@ -25,6 +27,7 @@ import threading
 import time
 from typing import Any
 
+from .compaction import Compactor
 from .conversation import Conversation
 from .events import EventBus
 from .harness import Agent
@@ -36,13 +39,18 @@ class Session:
 
     def __init__(self, agent: Agent, lease_ttl: float = LEASE_TTL,
                  conversation: Conversation | None = None,
-                 events: EventBus | None = None) -> None:
+                 events: EventBus | None = None,
+                 compactor: Compactor | None = None) -> None:
         self.agent = agent
         self.conversation = conversation or Conversation(agent)
         self.events = events or EventBus()
         self.lease = Lease(lease_ttl)
         self.lease_ttl = lease_ttl
         self.started_at = time.time()
+        # None means "never summarise": the transcript grows until the model
+        # refuses it, which is the right default for a caller that did not ask
+        # for a context budget.
+        self.compactor = compactor
 
         self._lock = threading.RLock()
         self._idle = threading.Condition(self._lock)
@@ -76,7 +84,8 @@ class Session:
     def close(self) -> None:
         """Tell every subscriber the process is going away, then hang up."""
         self._shutting_down = True
-        self.emit("shutdown", message="server stopped; session context discarded")
+        self.emit("shutdown",
+                  message="server stopped; reopen the page to continue")
         self.events.close_subscribers()
 
     # -- ownership ---------------------------------------------------------- #
@@ -162,7 +171,17 @@ class Session:
         return {"ok": True, "seq": self._turn_seq}
 
     def _turn(self, text: str, images: list[str], files: list[dict]) -> None:
-        turn_start = len(self.agent.messages)
+        # Before the first request, not after the turn: compacting at the start
+        # is what keeps this request from being the one the model refuses, and
+        # it also trims a transcript restored from disk before it is sent once.
+        # It also runs while _busy is held, so no second turn can start under
+        # a transcript that is being rewritten.
+        self._maybe_compact()
+        with self._lock:
+            # Compaction rewrote the transcript, so both boundaries move with it.
+            self._turn_msg_start = len(self.agent.messages)
+            self._turn_seq = self.events.seq
+        turn_start = self._turn_msg_start
         ok = True
         stop_reason = "final_answer"
         steps = 0
@@ -211,6 +230,31 @@ class Session:
         except Exception as exc:  # noqa: BLE001 - persistence is best-effort
             self.emit("error", message=f"could not persist the transcript: {exc}")
 
+    def _maybe_compact(self) -> None:
+        """Summarise the older part of the transcript when it is nearly full.
+
+        Runs at the start of a turn, while it holds the turn lock: nothing is
+        mid-flight, so rewriting the transcript cannot race a request, and no
+        client is left patching a transcript that changed under it — the
+        `compact` event tells every window to re-read it.
+        """
+        if self.compactor is None:
+            return
+        tokens = self.agent.context_report().tokens
+        if not self.compactor.needed(tokens):
+            return
+        try:
+            result = self.compactor.compact(self.agent.messages, tokens)
+        except Exception as exc:  # noqa: BLE001 - a summary is an optimisation
+            self.emit("error", message=f"could not compact the transcript: {exc}")
+            return
+        if result is None:
+            return
+        self.emit("compact", **result.as_event())
+        # A client that resyncs because of this event must resume *after* it,
+        # or it would replay the event and resync again, forever.
+        self._turn_seq = self.events.seq
+
     def reset(self) -> dict:
         with self._lock:
             if self._busy:
@@ -258,6 +302,20 @@ class Session:
     def status(self) -> dict:
         with self._lock:
             report = self.agent.context_report()
+            context: dict[str, Any] = {
+                "chars": report.chars,
+                "tokens": report.tokens,
+                "sections": [
+                    {"label": section.label, "count": section.count,
+                     "chars": section.chars, "tokens": section.tokens}
+                    for section in report.sections
+                ],
+            }
+            if self.compactor is not None and self.compactor.limit_tokens > 0:
+                # The page shows these two numbers beside /context, so the
+                # budget is visible rather than something that just happens.
+                context["limit_tokens"] = self.compactor.limit_tokens
+                context["compact_at"] = self.compactor.trigger_tokens
             return {
                 "state": "shutting_down" if self._shutting_down else "running",
                 "busy": self._busy,
@@ -265,13 +323,5 @@ class Session:
                 "messages": len(self.agent.messages),
                 "model": getattr(self.agent.provider, "model", None),
                 "holder": self._holder_info(),
-                "context": {
-                    "chars": report.chars,
-                    "tokens": report.tokens,
-                    "sections": [
-                        {"label": section.label, "count": section.count,
-                         "chars": section.chars, "tokens": section.tokens}
-                        for section in report.sections
-                    ],
-                },
+                "context": context,
             }

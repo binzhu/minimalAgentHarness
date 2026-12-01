@@ -1,6 +1,7 @@
 """HTTP transport for a Session.
 
-The server exists for one reason: the conversation should survive the terminal.
+The server exists for one reason: the conversation should survive the terminal
+— and, because it is written to disk at the end of every turn, the process too.
 Everything else follows from that split.
 
 Two shapes of endpoint:
@@ -46,7 +47,9 @@ from .attachments import (
     UploadStore,
     capabilities,
 )
+from .compaction import DEFAULT_CONTEXT_TOKENS, Compactor
 from .config import PROJECT_ROOT, ConfigError
+from .conversation import Conversation, FileTranscriptStore
 from .session import Session
 
 RUNTIME_DIR = PROJECT_ROOT / ".miniagent"
@@ -572,6 +575,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-steps", type=int, default=12)
     parser.add_argument("--workspace", default=".")
     parser.add_argument("--no-stream", action="store_true")
+    parser.add_argument("--context-tokens", type=int,
+                        default=os.environ.get("MINIAGENT_CONTEXT_TOKENS",
+                                               DEFAULT_CONTEXT_TOKENS),
+                        help="Context window to plan against; history is summarised "
+                             "at 80%% of it. 0 disables compaction.")
     parser.add_argument("--system-prompt", default=None)
     parser.add_argument("--tools", default=None)
     parser.add_argument("--verbose", action="store_true", help="Log every request")
@@ -616,15 +624,20 @@ def main(argv: list[str] | None = None) -> int:
 
     agent = built.agent
     uploads = UploadStore(runtime.dir / "uploads")
-    # No transcript survives this process, so files left by a previous run are
-    # unreachable by definition — clear them instead of letting the directory
-    # grow one session at a time.
-    uploads.purge()
     # The transcript holds references; the harness asks the store for bytes only
     # while building a request, which is the one place base64 is unavoidable.
     agent.image_data = uploads.data_url
     agent.document_parts = uploads.document_parts
-    session = Session(agent)
+    # One chat, one file: loaded here, rewritten at the end of every turn.
+    transcripts = FileTranscriptStore(runtime.dir / "transcripts")
+    conversation = Conversation(agent, "default", transcripts)
+    # Keep the bytes the restored transcript still names and drop what a
+    # previous run left behind — nothing can reach those any more.
+    uploads.retain(conversation.attachment_ids())
+    compactor = None
+    if args.context_tokens > 0:
+        compactor = Compactor(agent.provider, args.context_tokens)
+    session = Session(agent, conversation=conversation, compactor=compactor)
     try:
         httpd = make_server(session, args.host, args.port, verbose=args.verbose,
                             no_auth=args.no_auth, uploads=uploads)
@@ -649,6 +662,13 @@ def main(argv: list[str] | None = None) -> int:
         flags=sys.argv[1:],
         version=1,
     )
+    if conversation.messages:
+        where = transcripts.path("default")
+        print(f"resumed: {len(conversation.messages)} messages from {where}",
+              flush=True)
+    if compactor is not None:
+        print(f"context: compacting at {compactor.trigger_tokens:,} "
+              f"of {compactor.limit_tokens:,} tokens", flush=True)
     if host not in {"127.0.0.1", "localhost", "::1"}:
         print(f"warning: bound to {host} without TLS; only do this behind a "
               f"tunnel or a trusted network", file=sys.stderr)

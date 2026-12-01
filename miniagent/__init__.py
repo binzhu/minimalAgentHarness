@@ -13,6 +13,7 @@ The layers, from the loop outward:
 """
 
 from .app import BuiltAgent, build_agent
+from .compaction import Compaction, Compactor, DEFAULT_CONTEXT_TOKENS
 from .attachments import (
     AttachmentError,
     DOC_MODES,
@@ -30,7 +31,12 @@ from .config import (
     load_text,
     load_tool_schemas,
 )
-from .conversation import Conversation, NullTranscriptStore, TranscriptStore
+from .conversation import (
+    Conversation,
+    FileTranscriptStore,
+    NullTranscriptStore,
+    TranscriptStore,
+)
 from .events import EventBus, Subscriber
 from .harness import (
     Agent,
@@ -55,14 +61,18 @@ __all__ = [
     "AttachmentError",
     "AssistantMessage",
     "BuiltAgent",
+    "Compaction",
+    "Compactor",
     "ConfigError",
     "ContextReport",
     "ContextSection",
     "Conversation",
     "DOC_MODES",
+    "DEFAULT_CONTEXT_TOKENS",
     "DEFAULT_PROMPT_PATH",
     "DEFAULT_TOOLS_PATH",
     "EventBus",
+    "FileTranscriptStore",
     "LEASE_TTL",
     "Lease",
     "MAX_DOC_BYTES",

@@ -1,25 +1,25 @@
 """A conversation and where its transcript lives.
 
-Today the answer to "where" is "in this process's memory, and nowhere else".
-That is a deliberate property, not an oversight — but it is also the one thing
-that has to change for chat history across a restart, several chats in one
-server, or one chat per account.
-
-So the transcript gets a seam now, while it is still a no-op:
-
 * `TranscriptStore` is two methods, `load(chat_id)` and `save(chat_id, messages)`.
 * `NullTranscriptStore` is the default: load nothing, save nothing, live in RAM.
+* `FileTranscriptStore` is one JSON file per chat — the server's answer, so a
+  conversation survives a restart.
 * `Conversation` is an agent plus its id plus its store. It does not know about
-  HTTP, leases or events, so a future `ChatRegistry` can keep several of them
-  and hand each to its own `Session`.
+  HTTP, leases, events or context windows, so a `ChatRegistry` can keep several
+  of them and hand each to its own `Session`.
 
-A server that wants history across restarts passes a JSON-file store; one that
-wants accounts passes a store keyed by account. Neither needs to touch the
-harness, the server, or this file's callers.
+A server that wants accounts passes a store keyed by account instead; nothing
+else has to move, because the agent, the loop and the session only ever see
+"messages" and "the thing that keeps them".
 """
 
 from __future__ import annotations
 
+import json
+import os
+import re
+import time
+from pathlib import Path
 from typing import Any, Protocol
 
 from .harness import Agent
@@ -43,6 +43,80 @@ class NullTranscriptStore:
         return None
 
 
+class FileTranscriptStore:
+    """One JSON file per chat: a conversation that outlives the process.
+
+    Written whole, at the end of every turn, to a temporary file that is then
+    renamed into place — so a crash mid-write leaves the previous transcript
+    intact instead of a truncated one that cannot be loaded.
+
+    Because the save happens only after a turn *finished*, a stored transcript
+    is always a valid conversation: no assistant message is left waiting for a
+    tool result that never arrived. That is exactly the property a reloading
+    model server needs, and the reason the session persists per turn rather
+    than per message.
+
+    Only message dicts are stored. Attachments are ids in those dicts, and the
+    bytes stay in the upload store, so history costs kilobytes rather than
+    megabytes of base64.
+    """
+
+    VERSION = 1
+
+    def __init__(self, directory: Path | str) -> None:
+        self.dir = Path(directory)
+
+    def path(self, chat_id: str) -> Path:
+        return self.dir / f"{_slug(chat_id)}.json"
+
+    def load(self, chat_id: str) -> list[dict]:
+        """The stored messages, or nothing — an unreadable file is not fatal.
+
+        A corrupt or hand-edited file must not stop the server from starting:
+        the conversation is lost, which is bad, but refusing to boot over it is
+        worse.
+        """
+        try:
+            payload = json.loads(self.path(chat_id).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        messages = payload.get("messages") if isinstance(payload, dict) else None
+        if not isinstance(messages, list):
+            return []
+        return [
+            message for message in messages
+            if isinstance(message, dict) and isinstance(message.get("role"), str)
+        ]
+
+    def save(self, chat_id: str, messages: list[dict]) -> None:
+        path = self.path(chat_id)
+        if not messages:
+            # An empty transcript means the chat was reset: the file is now
+            # the only copy of a conversation nobody can reach, so drop it.
+            path.unlink(missing_ok=True)
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "version": self.VERSION,
+            "chat_id": chat_id,
+            "saved_at": time.time(),
+            "messages": messages,
+        }
+        temp = path.with_name(path.name + ".tmp")
+        temp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        # Atomic on POSIX: a reader sees the old file or the new one, never a
+        # half-written one.
+        os.replace(temp, path)
+
+
+# A chat id names a file, so it may not be a path: no separators, no `..`.
+_SLUG = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def _slug(chat_id: str) -> str:
+    return _SLUG.sub("-", (chat_id or "").strip())[:64] or "default"
+
+
 class Conversation:
     """One agent, one chat id, one place its messages are kept."""
 
@@ -64,6 +138,24 @@ class Conversation:
     def reset(self) -> None:
         self.agent.messages.clear()
         self.save()
+
+    def attachment_ids(self) -> list[str]:
+        """Every attachment id this transcript still refers to.
+
+        The upload store uses this to keep the bytes of a restored chat and
+        drop everything a previous process left behind.
+        """
+        ids: list[str] = []
+        for message in self.agent.messages:
+            content = message.get("content")
+            if not isinstance(content, list):
+                continue
+            for part in content:
+                if isinstance(part, dict) and part.get("type") in {"image", "file"}:
+                    value = part.get("id")
+                    if isinstance(value, str):
+                        ids.append(value)
+        return ids
 
     def save(self) -> None:
         """Persist the current transcript. Idempotent, and cheap when null."""
