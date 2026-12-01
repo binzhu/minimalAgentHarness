@@ -25,12 +25,14 @@ wrong.
 
 from __future__ import annotations
 
+import http.client
 import json
 import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import urlencode
 
 from .config import DEFAULT_TOOLS_PATH, ConfigError, load_tool_schemas
 
@@ -120,6 +122,58 @@ class Toolbox:
 
 
 # --------------------------------------------------------------------------- #
+# Network helper: one GET, JSON out, stdlib only
+# --------------------------------------------------------------------------- #
+
+USER_AGENT = "miniagent/0.1"
+
+
+def _get_json(host: str, path: str, timeout: float = 10.0) -> dict:
+    """GET `path` from `host` over HTTPS and decode the JSON body."""
+    conn = http.client.HTTPSConnection(host, timeout=timeout)
+    try:
+        conn.request("GET", path, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
+        resp = conn.getresponse()
+        status, body = resp.status, resp.read()
+    except OSError as exc:
+        raise ToolError(f"could not reach {host}: {exc}") from None
+    finally:
+        conn.close()
+    if status != 200:
+        raise ToolError(f"{host} returned HTTP {status}")
+    try:
+        return json.loads(body.decode("utf-8", "replace"))
+    except json.JSONDecodeError:
+        raise ToolError(f"{host} did not return JSON") from None
+
+
+# WMO weather interpretation codes, as used by Open-Meteo.
+_WMO = {
+    0: "clear", 1: "mostly clear", 2: "partly cloudy", 3: "overcast",
+    45: "fog", 48: "freezing fog",
+    51: "light drizzle", 53: "drizzle", 55: "heavy drizzle",
+    56: "freezing drizzle", 57: "freezing drizzle",
+    61: "light rain", 63: "rain", 65: "heavy rain",
+    66: "freezing rain", 67: "freezing rain",
+    71: "light snow", 73: "snow", 75: "heavy snow", 77: "snow grains",
+    80: "light showers", 81: "showers", 82: "violent showers",
+    85: "snow showers", 86: "heavy snow showers",
+    95: "thunderstorm", 96: "thunderstorm with hail", 99: "thunderstorm with hail",
+}
+
+
+def _wmo(code: Any) -> str:
+    return _WMO.get(code, f"code {code}")
+
+
+def _num(value: Any) -> str:
+    try:
+        return f"{round(float(value))}"
+    except (TypeError, ValueError):
+        return "?"
+
+
+# --------------------------------------------------------------------------- #
 # Implementations, keyed by the name used in config/tools.json
 # --------------------------------------------------------------------------- #
 
@@ -177,7 +231,72 @@ def _implementations(box: Toolbox) -> dict[str, Callable[..., str]]:
         output = (proc.stdout or "") + (("\n[stderr]\n" + proc.stderr) if proc.stderr else "")
         return f"exit code {proc.returncode}\n{output.strip() or '(no output)'}"
 
+    def weather(location: str, days: int = 3, units: str = "celsius") -> str:
+        """Current conditions and a short forecast, via Open-Meteo (no key).
+
+        The tool owns the units: it asks the API for the requested scale and
+        labels the output with it, so the model never has to convert anything.
+        """
+        n = min(max(1, int(days)), 7)
+        raw = str(units).strip().lower()
+        temp_unit = "fahrenheit" if raw.startswith("f") else "celsius" if raw.startswith("c") else None
+        if temp_unit is None:
+            raise ToolError(f"unknown units {units!r}; use 'celsius' or 'fahrenheit'")
+        deg = "°F" if temp_unit == "fahrenheit" else "°C"
+        q = urlencode({"name": location, "count": 1, "language": "en", "format": "json"})
+        hits = _get_json("geocoding-api.open-meteo.com", f"/v1/search?{q}").get("results") or []
+
+        if hits:
+            place = hits[0]
+        elif location.strip().isdigit():  # Open-Meteo has no postal codes; Zippopotam does (US).
+            z = _get_json("api.zippopotam.us", f"/us/{location.strip()}")
+            p = (z.get("places") or [{}])[0]
+            place = {
+                "name": p.get("place name", location),
+                "admin1": p.get("state", ""),
+                "country_code": "US",
+                "latitude": p.get("latitude"),
+                "longitude": p.get("longitude"),
+            }
+        else:
+            raise ToolError(f"no place found for {location!r}")
+
+        params = urlencode({
+            "latitude": place.get("latitude"),
+            "longitude": place.get("longitude"),
+            "current": "temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m",
+            "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
+            "timezone": "auto",
+            "forecast_days": n,
+            "temperature_unit": temp_unit,
+            "wind_speed_unit": "mph",
+        })
+        data = _get_json("api.open-meteo.com", f"/v1/forecast?{params}")
+        cur = data.get("current") or {}
+        daily = data.get("daily") or {}
+        if not cur or not daily.get("time"):
+            raise ToolError("weather service returned no forecast")
+
+        where = ", ".join(str(b) for b in (place.get("name"), place.get("admin1"), place.get("country_code")) if b)
+        lines = [f"{where} — {str(cur.get('time', '?')).replace('T', ' ')} local"]
+        lines.append(
+            f"now: {_num(cur.get('temperature_2m'))} {deg}, {_wmo(cur.get('weather_code'))}, "
+            f"feels {_num(cur.get('apparent_temperature'))} {deg}, "
+            f"humidity {_num(cur.get('relative_humidity_2m'))}%, "
+            f"wind {_num(cur.get('wind_speed_10m'))} mph"
+        )
+        pop = daily.get("precipitation_probability_max") or []
+        for i, date in enumerate(daily["time"]):
+            chance = f", {pop[i]}% precip" if i < len(pop) and pop[i] is not None else ""
+            lines.append(
+                f"{'today' if i == 0 else date}: "
+                f"{_num(daily['temperature_2m_min'][i])}-{_num(daily['temperature_2m_max'][i])} {deg}, "
+                f"{_wmo(daily['weather_code'][i])}{chance}"
+            )
+        return "\n".join(lines)
+
     return {
+        "weather": weather,
         "list_dir": list_dir,
         "read_file": read_file,
         "write_file": write_file,

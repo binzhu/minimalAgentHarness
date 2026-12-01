@@ -1,6 +1,29 @@
 {
   "tools": [
     {
+      "name": "weather",
+      "description": "Current weather and forecast for a place; use it instead of guessing.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "location": {
+            "type": "string",
+            "description": "City or US ZIP, e.g. 'Seattle' or '98101'."
+          },
+          "days": {
+            "type": "integer",
+            "description": "Forecast days, 1-7. Default 3."
+          },
+          "units": {
+            "type": "string",
+            "enum": ["celsius", "fahrenheit"],
+            "description": "Default celsius. Use fahrenheit only if the user asks for it."
+          }
+        },
+        "required": ["location"]
+      }
+    },
+    {
       "name": "list_dir",
       "description": "List files and directories at a path, relative to the workspace.",
       "parameters": {

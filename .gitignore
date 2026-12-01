@@ -1,3 +1,5 @@
 notes/*
 __pycache__
 .miniagent/
+config/system_prompt.md
+
