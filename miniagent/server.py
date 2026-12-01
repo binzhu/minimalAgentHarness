@@ -13,19 +13,24 @@ Two shapes of endpoint:
   Server-sent events are one-way, which is exactly the shape of the data: the
   agent talks, the client listens and sends commands on a separate connection.
 
-Auth is a bearer token minted at startup and written to `.miniagent/server.json`.
-It covers the whole surface, `run_python` included: the tools execute arbitrary
-code in this workspace, so the token is not decoration. `--no-auth` drops the
-token for the browser UI and replaces it with two weaker rules: bind one LAN
-address (never a wildcard), and answer only to `Host` names the server issued.
-Neither is a security boundary — it is a trust-the-network switch. There is no
-TLS; use a tunnel or WireGuard for anything that leaves the machine.
+There are two doors. The browser signs in with a cookie identifying one user,
+and that user gets a `Session` of their own and therefore a conversation of
+their own; the login page is a dummy picker until Google OAuth replaces it.
+`agentctl` uses the bearer token minted at startup and written to
+`.miniagent/server.json`, acting as the operator's `default` conversation. The
+token covers the whole surface, `run_python` included: the tools execute
+arbitrary code in this workspace, so it is not decoration. Cookies are the
+weaker credential by nature, so the server also answers only to `Host` names it
+issued (DNS-rebinding guard) and sets `SameSite=Lax` on the cookie. Neither is
+a security boundary and there is no TLS; use a tunnel or WireGuard for anything
+that leaves the machine.
 """
 
 from __future__ import annotations
 
 import argparse
 import fcntl
+import html
 import json
 import os
 import re
@@ -34,11 +39,14 @@ import signal
 import socket
 import sys
 import threading
+from dataclasses import dataclass
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Callable
 from urllib.parse import parse_qs, urlsplit
 
-from .app import build_agent
+from .app import BuiltAgent, build_agent
 from .attachments import (
     DOC_MODES,
     MAX_TURN_FILES,
@@ -51,10 +59,23 @@ from .compaction import DEFAULT_CONTEXT_TOKENS, Compactor
 from .config import PROJECT_ROOT, ConfigError
 from .conversation import Conversation, FileTranscriptStore
 from .session import Session
+from .users import COOKIE_NAME, LoginStore, SESSION_TTL, UserStore
 
 RUNTIME_DIR = PROJECT_ROOT / ".miniagent"
 WEB_DIR = Path(__file__).resolve().parent / "web"
 WEB_INDEX = WEB_DIR / "index.html"
+LOGIN_PAGE = WEB_DIR / "login.html"
+# The one copy of the product name. The UI files carry this token where they
+# show it -- tab title, header brand, login heading, install manifest -- and
+# the server fills it in, so renaming the app is a one-line change.
+APP_NAME = "Franky"
+APP_NAME_TOKEN = "{{APP_NAME}}"
+
+
+def _ui_text(name: str) -> str:
+    """A UI file with the app name substituted in."""
+    text = (WEB_DIR / name).read_text(encoding="utf-8")
+    return text.replace(APP_NAME_TOKEN, APP_NAME)
 # Static files the page is allowed to ask for. An allowlist, not a directory
 # walk: there is no path from a request to a file it does not name here.
 WEB_ASSETS = {
@@ -79,6 +100,59 @@ UPLOAD_LIMIT = 12_000_000
 
 class _TooLarge(Exception):
     """The request body is bigger than its route allows."""
+
+
+_UNSET = object()
+
+
+@dataclass
+class Chat:
+    """One user's conversation and the uploads that conversation can name."""
+
+    session: Session
+    uploads: UploadStore
+
+
+class ChatRegistry:
+    """One `Chat` per user, built the first time that user is seen.
+
+    The agent is not shared: its `messages` list *is* the conversation, and its
+    `on_event` is wired to that chat's event bus. Everything expensive (config,
+    transcript, upload index) is therefore per user, created behind this lock
+    so two tabs opening at once cannot race into two sessions.
+    """
+
+    def __init__(self, build: Callable[[str], Chat]) -> None:
+        self._build = build
+        self._lock = threading.Lock()
+        self._chats: dict[str, Chat] = {}
+
+    def add(self, chat_id: str, chat: Chat) -> None:
+        with self._lock:
+            self._chats[chat_id] = chat
+
+    def get(self, chat_id: str) -> Chat:
+        with self._lock:
+            chat = self._chats.get(chat_id)
+            if chat is None:
+                chat = self._build(chat_id)
+                self._chats[chat_id] = chat
+            return chat
+
+    def snapshot(self) -> list[Chat]:
+        with self._lock:
+            return list(self._chats.values())
+
+    def busy(self) -> bool:
+        return any(chat.session.busy for chat in self.snapshot())
+
+    def begin_shutdown(self) -> None:
+        for chat in self.snapshot():
+            chat.session.begin_shutdown()
+
+    def close(self) -> None:
+        for chat in self.snapshot():
+            chat.session.close()
 
 
 class Runtime:
@@ -131,18 +205,19 @@ class _Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    session: Session
-    uploads: UploadStore
+    chats: ChatRegistry
+    users: UserStore
+    logins: LoginStore
     token: str
     verbose: bool
-    no_auth: bool = False
     allowed_hosts: set[str] | None = None
 
     def stop(self, now: bool = False) -> None:
         # Graceful by default: a turn in flight is allowed to finish, because
         # there is nothing to abort it with and a half turn is not resumable.
         if not now:
-            self.session.wait_idle(120)
+            for chat in self.chats.snapshot():
+                chat.session.wait_idle(120)
         self.shutdown()
 
 
@@ -157,12 +232,20 @@ class Handler(BaseHTTPRequestHandler):
             super().log_message(fmt, *args)
 
     @property
+    def chat(self) -> Chat:
+        """The signed-in user's conversation; only reached after a check."""
+        who = self._identity()
+        if who is None:  # pragma: no cover - every route checks first
+            raise RuntimeError("no identity for this request")
+        return self.server.chats.get(who["id"])  # type: ignore[attr-defined]
+
+    @property
     def session(self) -> Session:
-        return self.server.session  # type: ignore[attr-defined]
+        return self.chat.session
 
     @property
     def uploads(self) -> UploadStore:
-        return self.server.uploads  # type: ignore[attr-defined]
+        return self.chat.uploads
 
     def _json(self, code: int, payload: dict) -> None:
         body = json.dumps(payload).encode("utf-8")
@@ -184,10 +267,65 @@ class Handler(BaseHTTPRequestHandler):
         header = self.headers.get("Authorization") or ""
         return secrets.compare_digest(header, f"Bearer {self.server.token}")  # type: ignore[attr-defined]
 
-    def _authorized(self) -> bool:
-        if getattr(self.server, "no_auth", False):
-            return True
-        return self._bearer()
+    def _cookie_token(self) -> str | None:
+        raw = self.headers.get("Cookie")
+        if not raw:
+            return None
+        jar = SimpleCookie()
+        try:
+            jar.load(raw)
+        except CookieError:
+            return None
+        morsel = jar.get(COOKIE_NAME)
+        return morsel.value if morsel else None
+
+    def _set_cookie(self, token: str) -> None:
+        # HttpOnly so page script cannot read it, SameSite=Lax so a cross-site
+        # POST does not carry it. No `Secure`: the server is usually plain HTTP
+        # on a LAN address; add it when TLS is in front (as OAuth will need).
+        self.send_response(303)
+        self.send_header("Set-Cookie",
+                         f"{COOKIE_NAME}={token}; Path=/; Max-Age={SESSION_TTL}; "
+                         "HttpOnly; SameSite=Lax")
+        self.send_header("Location", "/")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _clear_cookie(self) -> None:
+        self.send_response(204)
+        self.send_header("Set-Cookie",
+                         f"{COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _identity(self) -> dict | None:
+        """Who this request acts as: the operator for a bearer token, else the
+        user named by the login cookie, else nobody.
+
+        Cached on the handler because one request is one connection here
+        (`HTTP/1.0`), and every route would otherwise re-read the store.
+        """
+        cached = getattr(self, "_who", _UNSET)
+        if cached is not _UNSET:
+            return cached  # type: ignore[return-value]
+        who: dict | None = None
+        if self._bearer():
+            who = {"id": "default", "name": "operator", "kind": "operator"}
+        else:
+            token = self._cookie_token()
+            user_id = self.server.logins.user_id(token) if token else None  # type: ignore[attr-defined]
+            user = self.server.users.get(user_id) if user_id else None  # type: ignore[attr-defined]
+            if user is not None:
+                who = {**user, "kind": "user"}
+        self._who = who
+        return who
+
+    def _operator(self) -> bool:
+        who = self._identity()
+        return bool(who and who.get("kind") == "operator")
+
+    def _login_required(self) -> None:
+        self._json(401, {"error": "login_required", "login": "/login"})
 
     def _body(self, limit: int = BODY_LIMIT) -> dict | None:
         """Read a JSON object body; `None` means the client sent junk.
@@ -209,6 +347,49 @@ class Handler(BaseHTTPRequestHandler):
         except json.JSONDecodeError:
             return None
         return body if isinstance(body, dict) else None
+
+    def _form(self, limit: int = BODY_LIMIT) -> dict[str, list[str]]:
+        """Read an `application/x-www-form-urlencoded` body (the login form)."""
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return {}
+        if length <= 0:
+            return {}
+        if length > limit:
+            raise _TooLarge(f"body over {limit} bytes")
+        raw = self.rfile.read(length)
+        return parse_qs(raw.decode("utf-8", "replace"))
+
+    def _redirect(self, location: str) -> None:
+        self.send_response(303)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _login(self) -> None:
+        """The picker posted: mint a session token for that user.
+
+        A cookie naming a user no longer in the store is ignored by
+        `_identity`, so deleting a user here is also how an account is locked
+        out — no separate revocation list to keep in step.
+        """
+        try:
+            form = self._form()
+        except _TooLarge as exc:
+            return self._json(413, {"error": "too_large", "message": str(exc)})
+        wanted = (form.get("user") or [""])[0]
+        user = self.server.users.get(wanted)  # type: ignore[attr-defined]
+        if user is None:
+            return self._redirect("/login")
+        old = self._cookie_token()
+        if old:
+            self.server.logins.drop(old)  # type: ignore[attr-defined]
+        self._set_cookie(self.server.logins.create(user["id"]))  # type: ignore[attr-defined]
+
+    def _logout(self) -> None:
+        self.server.logins.drop(self._cookie_token())  # type: ignore[attr-defined]
+        self._clear_cookie()
 
     def _result(self, result: dict, ok_code: int = 202) -> None:
         if result.get("ok"):
@@ -248,10 +429,58 @@ class Handler(BaseHTTPRequestHandler):
         name = _PORT_SUFFIX.sub("", host)
         return any(name == _PORT_SUFFIX.sub("", entry) for entry in allowed)
 
+    def _login_page(self) -> None:
+        """The picker: one form per user, posting to `/login`.
+
+        Rendered here rather than fetched, because a page that needs an API
+        call to list its own buttons would have to be public anyway. The rows
+        are escaped, and the user id is the only value carried in the form.
+        """
+        if self._identity() is not None:
+            return self._redirect("/")
+        try:
+            page = _ui_text("login.html")
+        except OSError:
+            return self._json(500, {"error": "login_page_missing",
+                                    "path": str(LOGIN_PAGE)})
+        rows = []
+        for user in self.server.users.all():  # type: ignore[attr-defined]
+            user_id = html.escape(str(user.get("id") or ""), quote=True)
+            name = html.escape(str(user.get("name") or user_id))
+            detail = html.escape(str(user.get("email") or
+                                     f"{user.get('provider') or 'demo'} account"))
+            initial = html.escape((str(user.get("name") or "?").strip() or "?")[0].upper())
+            rows.append(
+                '<form method="post" action="/login">'
+                f'<input type="hidden" name="user" value="{user_id}">'
+                '<button class="user" type="submit">'
+                f'<span class="avatar">{initial}</span>'
+                f'<span class="who"><strong>{name}</strong>'
+                f'<span class="sub-line">{detail}</span></span>'
+                '</button></form>'
+            )
+        body = page.replace(
+            "{{USERS}}",
+            "".join(rows) or '<p class="empty">No users yet — add one to '
+                              'users.json.</p>',
+        ).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; "
+            "base-uri 'none'",
+        )
+        self.end_headers()
+        self.wfile.write(body)
+
     def _index(self) -> None:
         """The page itself, read from disk per request so editing it needs no restart."""
         try:
-            body = WEB_INDEX.read_bytes()
+            body = _ui_text("index.html").encode("utf-8")
         except OSError:
             return self._json(500, {"error": "web_ui_missing", "path": str(WEB_INDEX)})
         self.send_response(200)
@@ -283,13 +512,24 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802 - http.server naming
         if not self._host_allowed():
             return self._json(403, {"error": "forbidden_host"})
-        if not self._authorized():
-            return self._json(401, {"error": "unauthorized"})
         url = urlsplit(self.path)
+        if url.path == "/login":
+            return self._login_page()
+        if url.path in WEB_ASSETS:
+            # The shell and its assets name no user and carry no data, so they
+            # stay public: an installed app can still load its shell before
+            # anyone has signed in.
+            return self._asset(url.path)
+        if self._identity() is None:
+            if url.path in {"/", "/index.html"}:
+                return self._redirect("/login")
+            return self._login_required()
         if url.path in {"/", "/index.html"}:
             return self._index()
-        if url.path in WEB_ASSETS:
-            return self._asset(url.path)
+        if url.path == "/me":
+            who = self._identity() or {}
+            return self._json(200, {"user": {key: who.get(key) for key in
+                                              ("id", "name", "email", "kind")}})
         if url.path == "/capabilities":
             # The page's format list and limits come from here, so it never
             # keeps a second copy of what the server can read.
@@ -313,6 +553,9 @@ class Handler(BaseHTTPRequestHandler):
             body = (WEB_DIR / name).read_bytes()
         except OSError:
             return self._json(404, {"error": "asset_missing", "path": name})
+        # The manifest names the installed app, so it is templated too.
+        if route == "/manifest.webmanifest":
+            body = body.replace(APP_NAME_TOKEN.encode(), APP_NAME.encode())
         self.send_response(200)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(body)))
@@ -400,11 +643,18 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         if not self._host_allowed():
             return self._json(403, {"error": "forbidden_host"})
-        if not self._authorized():
-            return self._json(401, {"error": "unauthorized"})
 
         url = urlsplit(self.path)
         route = url.path
+
+        if route == "/login":
+            return self._login()
+        if route == "/logout":
+            return self._logout()
+
+        if self._identity() is None:
+            return self._login_required()
+
         try:
             body = self._body(UPLOAD_LIMIT if route == "/upload" else BODY_LIMIT)
         except _TooLarge as exc:
@@ -451,10 +701,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True, "busy": self.session.busy})
 
         if route == "/turn":
-            # With no token there is no lease to check: the turn itself is the
-            # lock (`start_turn` refuses while one is running), and a browser
-            # tab that reloads must not have to take anything over.
-            if not self.server.no_auth and not self.session.verify(lease):
+            # A cookie carries no lease: the turn itself is the lock
+            # (`start_turn` refuses while one is running), so a browser tab
+            # that reloads must not have to take anything over. The operator's
+            # bearer clients still prove ownership on every turn.
+            if self._operator() and not self.session.verify(lease):
                 return self._lease_lost()
             raw = body.get("images") or []
             if not isinstance(raw, list):
@@ -502,7 +753,7 @@ class Handler(BaseHTTPRequestHandler):
             ))
 
         if route == "/reset":
-            if not self.server.no_auth and not self.session.verify(lease):
+            if self._operator() and not self.session.verify(lease):
                 return self._lease_lost()
             result = self.session.reset()
             if result.get("ok"):
@@ -519,10 +770,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(401, {"error": "unauthorized",
                                         "message": "shutdown needs the bearer token"})
             now = parse_qs(url.query).get("now", ["0"])[0] not in {"", "0", "false"}
-            self.session.begin_shutdown()
+            self.server.chats.begin_shutdown()  # type: ignore[attr-defined]
             self._json(202, {
                 "mode": "now" if now else "graceful",
-                "turn_active": self.session.busy,
+                "turn_active": self.server.chats.busy(),  # type: ignore[attr-defined]
             })
             self.wfile.flush()
             threading.Thread(
@@ -534,24 +785,47 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def make_server(
-    session: Session,
+    chats: ChatRegistry,
     host: str = "127.0.0.1",
     port: int = 8765,
     token: str | None = None,
     verbose: bool = False,
-    no_auth: bool = False,
-    uploads: UploadStore | None = None,
+    users: UserStore | None = None,
+    logins: LoginStore | None = None,
 ) -> _Server:
     httpd = _Server((host, port), Handler)
-    httpd.session = session
-    httpd.uploads = uploads or UploadStore(RUNTIME_DIR / "uploads")
+    httpd.chats = chats
+    httpd.users = users or UserStore(RUNTIME_DIR / "users.json")
+    httpd.logins = logins or LoginStore(RUNTIME_DIR / "sessions.json")
     httpd.token = token or secrets.token_urlsafe(32)
     httpd.verbose = verbose
-    httpd.no_auth = no_auth
     return httpd
 
 
 _PORT_SUFFIX = re.compile(r":\d+$")
+
+# A stored upload: a 16-hex id and a format suffix. Used only by the one-time
+# move of pre-account uploads into the operator's directory.
+_UPLOAD_FILE = re.compile(r"^[0-9a-f]{16}\.[a-z0-9]+$")
+
+
+def _migrate_uploads(root: Path) -> None:
+    """Move uploads written before accounts existed into `default/`.
+
+    Uploads are now kept per conversation (`uploads/<chat id>/`). The operator's
+    id is `default`, so this keeps the transcript restored at `default.json`
+    able to find its images instead of leaving the bytes orphaned at the root.
+    """
+    destination = root / "default"
+    try:
+        entries = list(root.iterdir())
+    except OSError:
+        return
+    for path in entries:
+        if not path.is_file() or not _UPLOAD_FILE.match(path.name):
+            continue
+        destination.mkdir(parents=True, exist_ok=True)
+        path.replace(destination / path.name)
 
 
 def _host_entry(name: str, port: int) -> str:
@@ -606,19 +880,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tools", default=None)
     parser.add_argument("--verbose", action="store_true", help="Log every request")
     parser.add_argument("--no-auth", action="store_true",
-                        help="Serve the web UI with no token (trusted network only; "
-                             "refuses to bind a wildcard address)")
+                        help="Compatibility flag. The web UI always signs in through "
+                             "/login now; the bearer token stays required by agentctl.")
     parser.add_argument("--allow-host", action="append", default=[], metavar="NAME[:PORT]",
-                        help="Extra Host header to accept in no-auth mode (repeatable)")
+                        help="Extra Host header to accept, for a proxy in front "
+                             "(repeatable)")
     args = parser.parse_args(argv)
 
-    if args.no_auth and args.host in {"0.0.0.0", "::", "[::]", ""}:
-        print("error: --no-auth will not bind every interface; pass the address "
-              "the UI should be reachable on", file=sys.stderr)
-        return 2
-    if args.no_auth:
-        print("warning: --no-auth: anything that can reach this port can run tools "
-              "in this workspace", file=sys.stderr)
+    if args.host in {"0.0.0.0", "::", "[::]", ""}:
+        print("warning: binding every interface exposes a login page with no "
+              "passwords; anyone who can reach this port can pick a user and run "
+              "tools in this workspace", file=sys.stderr)
+    elif args.no_auth:
+        print("warning: --no-auth: the web UI still signs in through /login, which "
+              "has no passwords yet", file=sys.stderr)
 
     runtime = Runtime(args.runtime_dir or RUNTIME_DIR)
     try:
@@ -627,77 +902,97 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
+    agent_kwargs = dict(
+        provider=args.provider,
+        model=args.model,
+        base_url=args.base_url,
+        api_key=args.api_key,
+        max_steps=args.max_steps,
+        workspace=args.workspace,
+        system_prompt=args.system_prompt,
+        tools=args.tools,
+        stream=not args.no_stream,
+    )
     try:
-        built = build_agent(
-            provider=args.provider,
-            model=args.model,
-            base_url=args.base_url,
-            api_key=args.api_key,
-            max_steps=args.max_steps,
-            workspace=args.workspace,
-            system_prompt=args.system_prompt,
-            tools=args.tools,
-            stream=not args.no_stream,
-        )
+        built = build_agent(**agent_kwargs)
     except ConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
         lock.close()
         return 2
 
-    agent = built.agent
-    uploads = UploadStore(runtime.dir / "uploads")
-    # The transcript holds references; the harness asks the store for bytes only
-    # while building a request, which is the one place base64 is unavoidable.
-    agent.image_data = uploads.data_url
-    agent.document_parts = uploads.document_parts
-    # One chat, one file: loaded here, rewritten at the end of every turn.
     transcripts = FileTranscriptStore(runtime.dir / "transcripts")
-    conversation = Conversation(agent, "default", transcripts)
-    # Keep the bytes the restored transcript still names and drop what a
-    # previous run left behind — nothing can reach those any more.
-    uploads.retain(conversation.attachment_ids())
-    compactor = None
-    if args.context_tokens > 0:
-        compactor = Compactor(agent.provider, args.context_tokens)
-    session = Session(agent, conversation=conversation, compactor=compactor)
+
+    def make_chat(chat_id: str, seeded: BuiltAgent | None = None) -> Chat:
+        """Build one user's agent, conversation and uploads.
+
+        A fresh `build_agent` per user is what keeps the conversations apart:
+        `Agent.messages` is the conversation, so sharing an agent would share
+        the transcript. The operator reuses the agent built above.
+        """
+        source = seeded if seeded is not None else build_agent(**agent_kwargs)
+        agent = source.agent
+        # One uploads directory per conversation, so an id from one user is
+        # not even a filename in another's.
+        uploads = UploadStore(runtime.dir / "uploads" / chat_id)
+        # The transcript holds references; the harness asks the store for bytes
+        # only while building a request, where base64 is unavoidable.
+        agent.image_data = uploads.data_url
+        agent.document_parts = uploads.document_parts
+        conversation = Conversation(agent, chat_id, transcripts)
+        # Keep the bytes the restored transcript still names and drop what a
+        # previous run left behind — nothing can reach those any more.
+        uploads.retain(conversation.attachment_ids())
+        compactor = None
+        if args.context_tokens > 0:
+            compactor = Compactor(agent.provider, args.context_tokens)
+        session = Session(agent, conversation=conversation, compactor=compactor)
+        if conversation.messages:
+            head = "resumed" if chat_id == "default" else f"resumed {chat_id}"
+            print(f"{head}: {len(conversation.messages)} messages from "
+                  f"{transcripts.path(chat_id)}", flush=True)
+        return Chat(session, uploads)
+
+    _migrate_uploads(runtime.dir / "uploads")
+    chats = ChatRegistry(make_chat)
+    operator = make_chat("default", built)  # also validates the config files
+    chats.add("default", operator)
     try:
-        httpd = make_server(session, args.host, args.port, verbose=args.verbose,
-                            no_auth=args.no_auth, uploads=uploads)
+        httpd = make_server(chats, args.host, args.port, verbose=args.verbose,
+                            users=UserStore(runtime.dir / "users.json"),
+                            logins=LoginStore(runtime.dir / "sessions.json"))
     except OSError as exc:
         print(f"error: cannot bind {args.host}:{args.port}: {exc}", file=sys.stderr)
         lock.close()
         return 1
 
     host, port = httpd.server_address[:2]
-    if args.no_auth:
-        # Built after the bind because `--port 0` only picks a port there.
-        httpd.allowed_hosts = _allowed_hosts(host, port, args.allow_host)
+    # Built after the bind because `--port 0` only picks a port there. The guard
+    # matters now that a cookie is a credential: a rebinding page cannot make a
+    # browser present a `Host` name this server did not issue.
+    httpd.allowed_hosts = _allowed_hosts(host, port, args.allow_host)
     runtime.write_info(
         host=host,
         port=port,
         token=httpd.token,
         pid=os.getpid(),
         model=built.model,
-        started_at=session.started_at,
+        started_at=operator.session.started_at,
         # How this server was launched, so `agentctl restart` can relaunch it
         # the same way instead of falling back to `start`'s defaults.
         flags=sys.argv[1:],
         version=1,
     )
-    if conversation.messages:
-        where = transcripts.path("default")
-        print(f"resumed: {len(conversation.messages)} messages from {where}",
-              flush=True)
-    if compactor is not None:
-        print(f"context: compacting at {compactor.trigger_tokens:,} "
-              f"of {compactor.limit_tokens:,} tokens", flush=True)
+    if operator.session.compactor is not None:
+        print(f"context: compacting at "
+              f"{operator.session.compactor.trigger_tokens:,} "
+              f"of {operator.session.compactor.limit_tokens:,} tokens", flush=True)
+    print(f"users: {len(httpd.users.all())} can sign in at /login", flush=True)
     if host not in {"127.0.0.1", "localhost", "::1"}:
-        print(f"warning: bound to {host} without TLS; only do this behind a "
-              f"tunnel or a trusted network", file=sys.stderr)
-    if args.no_auth:
-        print(f"ready: http://{host}:{port}/  no auth  pid {os.getpid()}", flush=True)
-    else:
-        print(f"ready: http://{host}:{port}  pid {os.getpid()}", flush=True)
+        print(f"warning: bound to {host} without TLS; the login page has no "
+              f"password, so only do this behind a tunnel or a trusted network",
+              file=sys.stderr)
+    print(f"ready: http://{host}:{port}/  sign in at /login  pid {os.getpid()}",
+          flush=True)
 
     stopping = {"count": 0}
 
@@ -716,7 +1011,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         httpd.serve_forever(poll_interval=0.2)
     finally:
-        session.close()
+        chats.close()
         httpd.server_close()
         runtime.clear()
         lock.close()  # releases the flock, so the next start can claim it

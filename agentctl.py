@@ -42,6 +42,11 @@ from miniagent.server import RUNTIME_DIR
 PING_EVERY = 15.0  # must be well under Session.lease_ttl (60s)
 START_TIMEOUT = 20.0
 
+# Hosts the server accepts on top of what it bound. The sslip.io name is the
+# one tools/tls-dev puts in front of the plain-HTTP server; a restart that
+# forgets --allow-host makes the HTTPS URL answer 403, so carry it by default.
+DEFAULT_ALLOW_HOSTS = ["mock.10-20-30-170.sslip.io"]
+
 # Set by the event-stream and ping threads to stop the prompt loop. The reason
 # is printed by the thread that noticed it; this is only for the exit path.
 _STATE: dict = {"leaving": threading.Event(), "bail": None, "expect_reset": 0}
@@ -421,7 +426,7 @@ def _server_argv(args) -> list[str]:
     argv += ["--context-tokens", str(args.context_tokens)]
     if args.no_auth:
         argv.append("--no-auth")
-    for name in args.allow_host:
+    for name in dict.fromkeys(args.allow_host):
         argv += ["--allow-host", name]
     if args.no_stream:
         argv.append("--no-stream")
@@ -634,9 +639,11 @@ def _add_server_args(parser: argparse.ArgumentParser,
     parser.add_argument("--no-stream", action="store_true", default=default(False))
     parser.add_argument("--no-auth", action="store_true", default=default(False),
                         help="Serve the browser UI with no token (trusted network only)")
-    parser.add_argument("--allow-host", action="append", default=default([]),
+    parser.add_argument("--allow-host", action="append",
+                        default=default(list(DEFAULT_ALLOW_HOSTS)),
                         metavar="NAME[:PORT]",
-                        help="Extra Host header to accept in no-auth mode (repeatable)")
+                        help="Extra Host header to accept in no-auth mode "
+                             f"(repeatable; default: {', '.join(DEFAULT_ALLOW_HOSTS)})")
     parser.add_argument("--system-prompt", default=default(None))
     parser.add_argument("--tools", default=default(None))
     parser.add_argument("--verbose", action="store_true", default=default(False))

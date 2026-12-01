@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>miniagent</title>
+<title>{{APP_NAME}}</title>
 <!-- Installed on a phone this opens as its own app: no address bar, the
      manifest's icon on the home screen, the page's own dark title bar. -->
 <link rel="manifest" href="/manifest.webmanifest">
@@ -13,7 +13,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
-<meta name="apple-mobile-web-app-title" content="miniagent">
+<meta name="apple-mobile-web-app-title" content="{{APP_NAME}}">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <style>
   :root {
@@ -138,10 +138,11 @@
 </head>
 <body>
 <header>
-  <span class="brand">miniagent</span>
+  <span class="brand">{{APP_NAME}}</span>
   <span id="state" class="pill">connecting</span>
   <span class="spacer"></span>
-  <span class="note">the conversation lives on the server</span>
+  <span id="who" class="note"></span>
+  <button id="logout" class="ghost" type="button" title="sign out">sign out</button>
 </header>
 <main id="log"></main>
 <form id="compose" autocomplete="off">

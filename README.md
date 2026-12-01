@@ -18,7 +18,8 @@ miniagent/
 ├── events.py        # sequence numbers, replay ring, subscribers
 ├── lease.py         # who is allowed to drive a conversation
 ├── session.py       # the long-lived form of the pieces above
-├── server.py        # HTTP: commands, SSE, the web UI
+├── users.py         # the user list, and cookie logins that name one
+├── server.py        # HTTP: commands, SSE, the web UI, sign-in
 ├── attachments/     # what a turn may carry besides text
 │   ├── protocol.py  #   what a format is
 │   ├── limits.py    #   byte, page and per-turn caps
@@ -26,7 +27,7 @@ miniagent/
 │   ├── registry.py  #   the format table, and /capabilities
 │   ├── store.py     #   ids, paths, caches — knows no format
 │   └── formats/     #   one module per kind; dropping one in registers it
-├── web/             # index.html (markup + CSS), app.js, manifest, sw.js, icons/
+├── web/             # index.html, login.html, app.js, manifest, sw.js, icons/
 config/
 ├── system_prompt.md   # the policy text sent as the system message
 ├── tools.json         # the schemas the model reads to choose a tool
@@ -39,12 +40,13 @@ agentctl.py          # start, stop and attach to the server
 upload route, the store, `/file/<id>`, and the browser's picker, hints and
 limits all read that table. There is no second list to update.
 
-**Persistence is one file.** A `Conversation` takes a `TranscriptStore`: the
-server passes `FileTranscriptStore`, which loads the chat at startup and
-rewrites `.miniagent/transcripts/default.json` at the end of every turn.
+**Persistence is one file per conversation.** A `Conversation` takes a
+`TranscriptStore`: the server passes `FileTranscriptStore`, which loads the
+chat at startup and rewrites `.miniagent/transcripts/<chat>.json` at the end of
+every turn — `default.json` for the operator, `<user>.json` for everyone else.
 `NullTranscriptStore` stays the default for callers that want a conversation
 that dies with the process. An event bus and a lease are already separate
-objects, so a chat registry can give each conversation its own `Session`.
+objects, so the server's `ChatRegistry` gives each user their own `Session`.
 
 ---
 
@@ -170,7 +172,7 @@ python3 agentctl.py serve                 # start if needed, then attach
 ```
 
 `start` accepts the same flags as `main.py`, plus the web UI options
-(`--host 10.20.30.170 --no-auth`, see below). Running
+(`--host 10.20.30.170 --allow-host <name>`, see below). Running
 `python3 -m miniagent.server` directly is the foreground form: it blocks the
 terminal, and is meant for debugging the server itself.
 
@@ -236,10 +238,11 @@ Tool results dominate most long sessions, so that is the row to watch.
 
 ### History that survives a restart
 
-The server keeps one chat and writes it to
-`.miniagent/transcripts/default.json` at the end of every turn — a temporary
-file, then a rename, so a crash mid-write leaves the previous transcript intact
-instead of a truncated one. Starting the server again resumes it:
+The server keeps one chat per user and writes each to
+`.miniagent/transcripts/<user>.json` at the end of every turn (the operator's
+is `default.json`) — a temporary file, then a rename, so a crash mid-write
+leaves the previous transcript intact instead of a truncated one. Starting the
+server again resumes them:
 
 ```
 $ python3 agentctl.py restart
@@ -256,6 +259,40 @@ A transcript is saved only after a turn **finished**, which is why a stored one
 is always valid to send: no assistant message is left waiting for a tool result
 that never arrived. Nothing is saved mid-turn, so a killed server loses at most
 the turn it was running.
+
+### Users: one conversation each
+
+The web UI starts at `/login` and asks you to pick a user. There is no password
+yet — the picker is a stand-in for Google OAuth. Choosing one sets an HttpOnly
+cookie, and every request after that acts as that user:
+
+```
+.miniagent/
+├── users.json               # who may sign in (seeded with Alice and Bob)
+├── sessions.json            # cookie token → user id, mode 0600
+├── transcripts/alice.json   # one conversation per user
+└── uploads/alice/           # that conversation's files, unreachable from another
+```
+
+Each user gets their own `Agent`, `Session`, context budget and event stream,
+built the first time they are seen. The bearer token is separate on purpose:
+it is `agentctl`'s door and always acts as the operator's `default`
+conversation, so a terminal and a browser can share a session without signing
+anyone out. `agentctl status` and the CLI therefore report the operator chat,
+not whichever user the web page is signed in as.
+
+To add a user, edit `users.json` and restart the server (or call
+`UserStore.upsert` from code); delete one and their cookie stops working on the
+next request. The pieces an OAuth
+callback needs are already there: `UserStore.upsert` records a provider
+identity under a stable id, and `LoginStore.create` starts a session for it.
+Replacing the picker with Google's redirect changes the login routes, not the
+stores.
+
+`--no-auth` is kept for compatibility and no longer changes who may open the
+page — the login cookie does. There is still no TLS and no password, so an
+address other people can reach is not a boundary; `SameSite=Lax` on the cookie
+and the `Host` allowlist exist to stop other pages driving this one.
 
 ### Auto compaction
 

@@ -13,6 +13,8 @@
   const fileInput = document.getElementById("file");
   const shotInput = document.getElementById("shot");
   const modeBtn = document.getElementById("mode");
+  const whoEl = document.getElementById("who");
+  const logoutBtn = document.getElementById("logout");
 
   // Every window is a viewer of one server-side conversation. Nothing here is
   // authoritative: the page draws what the event stream says and asks the
@@ -113,6 +115,32 @@
     attachBtn.title = "attach a file — " +
       joinWords(["image"].concat(docLabels));
     renderThumbs();
+  }
+
+  // -- who ---------------------------------------------------------------- //
+
+  // The cookie identifies the user; this only puts a name in the header. A 401
+  // means the token was revoked or expired, so the only useful move is the
+  // login page — the same one the server would have redirected to.
+  function signedOut() {
+    closing = true;
+    closeStream();
+    location.replace("/login");
+  }
+
+  async function loadMe() {
+    try {
+      const response = await fetch("/me", { cache: "no-store" });
+      if (response.status === 401) return signedOut();
+      if (!response.ok) return;
+      const data = await response.json();
+      const user = data.user || {};
+      whoEl.textContent = user.name || user.id || "";
+      whoEl.title = user.email || "";
+    } catch (err) {
+      // The header name is cosmetic; the transcript fetch reports the real
+      // problem if the server is unreachable.
+    }
   }
 
   async function loadCapabilities() {
@@ -485,6 +513,7 @@
     setState("loading", "busy");
     try {
       const response = await fetch("/transcript", { cache: "no-store" });
+      if (response.status === 401) return signedOut();
       if (!response.ok) throw new Error(response.status + " " + response.statusText);
       const data = await response.json();
       renderTranscript(data.messages || []);
@@ -840,6 +869,7 @@
         hint("");
         return;
       }
+      if (response.status === 401) return signedOut();
       setBusy(false);
       // 409 is the lock, not an error: another window's turn is running.
       // Nothing was cancelled and nothing was lost, so keep the text.
@@ -878,6 +908,18 @@
   attachBtn.addEventListener("click", () => fileInput.click());
   cameraBtn.addEventListener("click", () => shotInput.click());
 
+  logoutBtn.addEventListener("click", async () => {
+    try {
+      await fetch("/logout", { method: "POST" });
+    } catch (err) {
+      // The cookie is HttpOnly, so the server is the only one who can drop it;
+      // if it cannot be reached, going to /login would not help either.
+      hint("server unreachable — could not sign out");
+      return;
+    }
+    signedOut();
+  });
+
   for (const input of [fileInput, shotInput]) {
     input.addEventListener("change", () => {
       const chosen = [...input.files];
@@ -914,6 +956,7 @@
 
   // Usable immediately with the fallback, then reconciled with the server.
   applyCapabilities(DEFAULT_CAPABILITIES);
+  loadMe();
   loadCapabilities().finally(resync);
 
   // The worker only caches the shell, so the icon opens with the composer even
