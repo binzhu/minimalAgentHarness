@@ -35,6 +35,30 @@ def estimate_tokens(chars: int) -> int:
     return ceil(chars / 4)
 
 
+# What one image is charged against the context report. An image is neither
+# prose nor code — a vision encoder turns it into a fixed grid of patches — so
+# there are no characters to count. 4096 is a nominal 1024 tokens, in the range
+# a 1568px image costs on the models this harness talks to.
+IMAGE_CHARS = 4096
+
+
+def content_chars(content: Any) -> int:
+    """Characters in a message body, whether it is text or a list of parts."""
+    if isinstance(content, str):
+        return len(content)
+    if not isinstance(content, list):
+        return 0
+    total = 0
+    for part in content:
+        if not isinstance(part, dict):
+            continue
+        if part.get("type") == "text":
+            total += len(str(part.get("text") or ""))
+        elif part.get("type") == "image":
+            total += IMAGE_CHARS
+    return total
+
+
 @dataclass
 class ContextSection:
     """One line of the `/context` report: a kind of content and how big it is."""
@@ -87,6 +111,11 @@ class Agent:
     date_line: Callable[[], str] = today_line
     max_steps: int = 12
     on_event: Callable[[str, dict[str, Any]], None] | None = None
+    # Resolves a stored image id to the data URL the model backend wants.
+    # Optional because the plain CLI has no uploads; a message that carries an
+    # image reference without it degrades to a placeholder rather than leaking
+    # a filesystem id into the prompt.
+    image_data: Callable[[str], str | None] | None = None
     # The transcript. It is deliberately *not* reset between run() calls — that
     # is what makes run() one turn of a conversation rather than all of it.
     messages: list[dict] = field(default_factory=list)
@@ -153,7 +182,7 @@ class Agent:
             role = message.get("role")
             content = message.get("content") or ""
             if role in sizes:
-                sizes[role] += len(content)
+                sizes[role] += content_chars(content)
                 counts[role] += 1
             # Tool calls are prompt too: the model needs the name and the raw
             # arguments it sent, even though they are not the message content.
@@ -181,16 +210,55 @@ class Agent:
 
     # -- the loop ----------------------------------------------------------- #
 
-    def run(self, task: str) -> AgentResult:
+    def _wire_messages(self) -> list[dict]:
+        """The transcript in the shape the provider has to receive.
+
+        Image references become data URLs here and only here. Copying the
+        messages is what keeps the transcript itself free of megabytes of
+        base64, and the store caches the encoding, so a multi-step turn does
+        not pay for it once per step.
+        """
+        wire: list[dict] = []
+        for message in self.messages:
+            content = message.get("content")
+            if not isinstance(content, list):
+                wire.append(message)
+                continue
+            parts: list[dict] = []
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "image":
+                    data = None
+                    if self.image_data:
+                        data = self.image_data(str(part.get("id") or ""))
+                    if data:
+                        parts.append({"type": "image_url", "image_url": {"url": data}})
+                    else:
+                        parts.append({"type": "text",
+                                      "text": "[an attached image is no longer available]"})
+                    continue
+                parts.append(part)
+            wire.append({**message, "content": parts})
+        return wire
+
+    def run(self, task: str, images: list[str] | None = None) -> AgentResult:
         # The conversation *is* the agent's memory: the whole list goes to the
         # provider on every turn, so the model can stay stateless. Calling run()
         # again continues this transcript instead of starting over.
         self._refresh_system_prompt()
         if not self.messages:
             self.messages = [{"role": "system", "content": self.system_prompt}]
-        self.messages.append({"role": "user", "content": task})
+        if images:
+            # A reference, not the bytes: the upload store owns those. The text
+            # part is omitted rather than left empty, so an image-only message
+            # is simply an image.
+            content = [{"type": "image", "id": image_id} for image_id in images]
+            if task.strip():
+                content.insert(0, {"type": "text", "text": task})
+            self.messages.append({"role": "user", "content": content})
+        else:
+            self.messages.append({"role": "user", "content": task})
         tools = self.toolbox.schemas()
-        self._emit("start", task=task, tools=self.toolbox.names)
+        self._emit("start", task=task, images=list(images or []), tools=self.toolbox.names)
 
         # Loop hygiene: models (especially small local ones) often repeat the
         # exact call they just made instead of reading the result. Remembering
@@ -202,7 +270,7 @@ class Agent:
             # 1. Ask the model what to do next.
             try:
                 reply: AssistantMessage = self.provider.complete(
-                    self.messages, tools, on_delta=self._on_delta
+                    self._wire_messages(), tools, on_delta=self._on_delta
                 )
             except ProviderError as exc:
                 self._emit("error", message=str(exc))

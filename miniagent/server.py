@@ -48,12 +48,22 @@ from .harness import Agent
 from .providers import OpenAICompatibleProvider
 from .session import Session
 from .tools import build_toolbox
+from .uploads import MAX_TURN_IMAGES, ImageError, ImageStore
 
 RUNTIME_DIR = PROJECT_ROOT / ".miniagent"
 WEB_INDEX = Path(__file__).resolve().parent / "web" / "index.html"
 HEARTBEAT = 15.0  # SSE comment interval; also how fast a dead peer is noticed
 OLLAMA_BASE_URL = os.environ.get("MINIAGENT_BASE_URL", "http://10.20.30.99:11434/v1")
 OLLAMA_MODEL = os.environ.get("MINIAGENT_MODEL", "gemma4:12b")
+
+# Body caps. A turn carries text and image ids; an upload is the one request
+# that carries bytes, and base64 costs about a third more than the file itself.
+BODY_LIMIT = 1_000_000
+UPLOAD_LIMIT = 12_000_000
+
+
+class _TooLarge(Exception):
+    """The request body is bigger than its route allows."""
 
 
 class Runtime:
@@ -107,6 +117,7 @@ class _Server(ThreadingHTTPServer):
     allow_reuse_address = True
 
     session: Session
+    images: ImageStore
     token: str
     verbose: bool
     no_auth: bool = False
@@ -134,6 +145,10 @@ class Handler(BaseHTTPRequestHandler):
     def session(self) -> Session:
         return self.server.session  # type: ignore[attr-defined]
 
+    @property
+    def images(self) -> ImageStore:
+        return self.server.images  # type: ignore[attr-defined]
+
     def _json(self, code: int, payload: dict) -> None:
         body = json.dumps(payload).encode("utf-8")
         self.send_response(code)
@@ -159,16 +174,20 @@ class Handler(BaseHTTPRequestHandler):
             return True
         return self._bearer()
 
-    def _body(self) -> dict | None:
-        """Read a JSON object body; `None` means the client sent junk."""
+    def _body(self, limit: int = BODY_LIMIT) -> dict | None:
+        """Read a JSON object body; `None` means the client sent junk.
+
+        Raises `_TooLarge` rather than reading an oversized body, so the caller
+        can answer 413 and the connection never buffers the whole thing.
+        """
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             return None
         if length <= 0:
             return {}
-        if length > 1_000_000:
-            return None
+        if length > limit:
+            raise _TooLarge(f"body over {limit} bytes")
         raw = self.rfile.read(length)
         try:
             body = json.loads(raw or b"{}")
@@ -223,7 +242,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header(
             "Content-Security-Policy",
             "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-            "connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'",
+            "connect-src 'self'; img-src 'self' data: blob:; base-uri 'none'; "
+            "form-action 'none'",
+            # `data:` and `blob:` are for the composer's own thumbnails; the
+            # transcript's images come from /image/<id> and are 'self'.
         )
         self.end_headers()
         self.wfile.write(body)
@@ -244,7 +266,29 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, self.session.status())
         if url.path == "/events":
             return self._events(url.query)
+        if url.path.startswith("/image/"):
+            return self._image(url.path[len("/image/"):])
         self._json(404, {"error": "not_found", "path": url.path})
+
+    def _image(self, image_id: str) -> None:
+        """One stored attachment, addressed by the id a transcript holds."""
+        entry = self.images.lookup(image_id)
+        if entry is None:
+            return self._json(404, {"error": "not_found", "path": "/image"})
+        path, mime = entry
+        try:
+            body = path.read_bytes()
+        except OSError:
+            return self._json(404, {"error": "not_found", "path": "/image"})
+        self.send_response(200)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(body)))
+        # An id names these bytes for good: a stored image is never rewritten,
+        # so a window may keep it instead of refetching on every resync.
+        self.send_header("Cache-Control", "private, max-age=31536000, immutable")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(body)
 
     def _events(self, query: str) -> None:
         try:
@@ -292,11 +336,27 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(401, {"error": "unauthorized"})
 
         url = urlsplit(self.path)
-        body = self._body()
+        route = url.path
+        try:
+            body = self._body(UPLOAD_LIMIT if route == "/upload" else BODY_LIMIT)
+        except _TooLarge as exc:
+            return self._json(413, {"error": "too_large", "message": str(exc)})
         if body is None:
             return self._json(400, {"error": "bad_json"})
 
-        route = url.path
+        if route == "/upload":
+            # Not tied to a lease: an upload is inert until a turn names it, so
+            # a refused turn leaves nothing to clean up and nothing to undo.
+            data = body.get("data")
+            if not isinstance(data, str) or not data:
+                return self._json(400, {"error": "bad_image",
+                                        "message": "expected a base64 data URL"})
+            try:
+                image = self.images.save_data_url(data)
+            except ImageError as exc:
+                return self._json(400, {"error": "bad_image", "message": str(exc)})
+            return self._json(201, {"ok": True, "image": image})
+
         if route in {"/attach", "/takeover"}:
             client = str(body.get("client") or "unknown")[:120]
             host = str(body.get("host") or "unknown")[:120]
@@ -322,12 +382,34 @@ class Handler(BaseHTTPRequestHandler):
             # tab that reloads must not have to take anything over.
             if not self.server.no_auth and not self.session.verify(lease):
                 return self._lease_lost()
-            return self._result(self.session.start_turn(str(body.get("text") or "")))
+            raw = body.get("images") or []
+            if not isinstance(raw, list):
+                return self._json(400, {"error": "bad_images",
+                                        "message": "images must be a list of ids"})
+            if len(raw) > MAX_TURN_IMAGES:
+                return self._json(400, {
+                    "error": "bad_images",
+                    "message": f"at most {MAX_TURN_IMAGES} images per message",
+                })
+            images = []
+            for value in raw:
+                if not isinstance(value, str) or not self.images.lookup(value):
+                    return self._json(400, {"error": "bad_image",
+                                            "message": f"unknown image: {value!r}"})
+                images.append(value)
+            return self._result(self.session.start_turn(
+                str(body.get("text") or ""), images
+            ))
 
         if route == "/reset":
             if not self.server.no_auth and not self.session.verify(lease):
                 return self._lease_lost()
-            return self._result(self.session.reset())
+            result = self.session.reset()
+            if result.get("ok"):
+                # No transcript references the files now, so this is the moment
+                # to hand the disk back instead of leaking it.
+                self.images.purge()
+            return self._result(result)
 
         if route == "/shutdown":
             # Token-only on purpose: operator commands must not depend on a
@@ -358,9 +440,11 @@ def make_server(
     token: str | None = None,
     verbose: bool = False,
     no_auth: bool = False,
+    images: ImageStore | None = None,
 ) -> _Server:
     httpd = _Server((host, port), Handler)
     httpd.session = session
+    httpd.images = images or ImageStore(RUNTIME_DIR / "uploads")
     httpd.token = token or secrets.token_urlsafe(32)
     httpd.verbose = verbose
     httpd.no_auth = no_auth
@@ -473,10 +557,18 @@ def main(argv: list[str] | None = None) -> int:
         lock.close()
         return 2
 
+    images = ImageStore(runtime.dir / "uploads")
+    # No transcript survives this process, so files left by a previous run are
+    # unreachable by definition — clear them instead of letting the directory
+    # grow one session at a time.
+    images.purge()
+    # The transcript holds references; the harness asks the store for bytes only
+    # while building a request, which is the one place base64 is unavoidable.
+    agent.image_data = images.data_url
     session = Session(agent)
     try:
         httpd = make_server(session, args.host, args.port, verbose=args.verbose,
-                            no_auth=args.no_auth)
+                            no_auth=args.no_auth, images=images)
     except OSError as exc:
         print(f"error: cannot bind {args.host}:{args.port}: {exc}", file=sys.stderr)
         lock.close()

@@ -41,6 +41,11 @@
   .msg.user { align-self: flex-end; background: #26303f; border: 1px solid #35435c; }
   .msg.agent { align-self: flex-start; background: var(--panel); border: 1px solid var(--line); }
   .msg.error { align-self: flex-start; border: 1px solid rgba(255, 138, 128, .5); color: var(--bad); }
+  .shots { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .4rem; }
+  .shots img {
+    display: block; max-width: 14rem; max-height: 14rem;
+    border-radius: .45rem; border: 1px solid var(--line);
+  }
   .answer:empty { display: none; }
   .reasoning { margin-bottom: .5rem; color: var(--dim); font-size: .85rem; }
   .reasoning summary { cursor: pointer; }
@@ -83,6 +88,23 @@
     background: var(--bg); color: inherit; font: inherit;
   }
   textarea:focus { outline: 2px solid rgba(107, 164, 255, .5); outline-offset: 1px; }
+  .thumbs { display: flex; flex-wrap: wrap; gap: .5rem; }
+  .thumbs[hidden] { display: none; }
+  .thumb { position: relative; }
+  .thumb img {
+    display: block; width: 4.5rem; height: 4.5rem; object-fit: cover;
+    border-radius: .45rem; border: 1px solid var(--line);
+  }
+  .thumb .remove {
+    position: absolute; top: -.4rem; right: -.4rem; padding: 0; width: 1.2rem;
+    height: 1.2rem; line-height: 1; border-radius: 50%; font-size: .8rem;
+    background: var(--panel); color: var(--dim); border: 1px solid var(--line);
+  }
+  .actions { display: flex; align-items: center; gap: .4rem; }
+  button.ghost {
+    padding: .35rem .5rem; background: transparent; color: var(--dim);
+    border: 1px solid var(--line);
+  }
   .bar { display: flex; align-items: center; justify-content: space-between; gap: .6rem; }
   #hint { color: var(--dim); font-size: .8rem; }
   button {
@@ -101,11 +123,22 @@
 </header>
 <main id="log"></main>
 <form id="compose" autocomplete="off">
-  <textarea id="text" rows="2" placeholder="message — Enter to send, Shift+Enter for a newline"></textarea>
+  <div id="thumbs" class="thumbs" hidden></div>
+  <textarea id="text" rows="2"
+            placeholder="message — Enter to send, Shift+Enter for a newline, paste an image"></textarea>
   <div class="bar">
     <span id="hint"></span>
-    <button id="send" type="submit">send</button>
+    <span class="actions">
+      <!-- The camera is the same file picker with `capture`: on a phone it opens
+           the rear camera, on a desktop it is just another picker. Ask before
+           getUserMedia — this needs no permission and works over plain http. -->
+      <button id="camera" class="ghost" type="button" title="take a photo">📷</button>
+      <button id="attach" class="ghost" type="button" title="attach an image">📎</button>
+      <button id="send" type="submit">send</button>
+    </span>
   </div>
+  <input id="file" type="file" accept="image/*" multiple hidden>
+  <input id="shot" type="file" accept="image/*" capture="environment" hidden>
 </form>
 <script>
 (() => {
@@ -117,6 +150,11 @@
   const textEl = document.getElementById("text");
   const hintEl = document.getElementById("hint");
   const sendBtn = document.getElementById("send");
+  const thumbsEl = document.getElementById("thumbs");
+  const attachBtn = document.getElementById("attach");
+  const cameraBtn = document.getElementById("camera");
+  const fileInput = document.getElementById("file");
+  const shotInput = document.getElementById("shot");
 
   // Every window is a viewer of one server-side conversation. Nothing here is
   // authoritative: the page draws what the event stream says and asks the
@@ -131,6 +169,13 @@
   let closing = false;  // the server told us it is going away
   let resyncing = false;
   let resyncTimer = null;
+
+  // Images chosen for the next message. They stay in the page until the turn
+  // is accepted: uploading is worth doing only once there is a turn to attach
+  // them to, and a refused turn keeps them on screen instead of losing them.
+  const MAX_IMAGES = 4;
+  const LONG_EDGE = 1568;  // bigger costs tokens without adding detail
+  let pending = [];        // [{data: <data URL>, name: <label>}]
 
   // -- dom ---------------------------------------------------------------- //
 
@@ -170,6 +215,8 @@
   function setBusy(value) {
     busy = !!value;
     sendBtn.disabled = busy;
+    attachBtn.disabled = busy;
+    cameraBtn.disabled = busy;
     hintEl.textContent = busy ? "one turn at a time — every window shows the same answer" : "";
   }
 
@@ -179,8 +226,52 @@
 
   // -- drawing ------------------------------------------------------------ //
 
-  function beginTurn(task) {
-    if (task) append(el("div", "msg user", task));
+  // A transcript image is a reference — the bytes live on the server — so the
+  // page asks for them by URL like any other file.
+  function imageUrl(id) {
+    return "/image/" + encodeURIComponent(String(id));
+  }
+
+  function shots(ids) {
+    const row = el("div", "shots");
+    for (const id of ids) {
+      const img = el("img");
+      img.src = imageUrl(id);
+      img.alt = "attached image";
+      img.loading = "lazy";
+      row.append(img);
+    }
+    return row;
+  }
+
+  // Content is a plain string in a message with no images, and a list of parts
+  // in one that has them. Both shapes arrive here, from the transcript and
+  // from the `start` event.
+  function partsOf(content) {
+    const out = { text: "", images: [] };
+    if (typeof content === "string") {
+      out.text = content;
+      return out;
+    }
+    if (!Array.isArray(content)) return out;
+    const texts = [];
+    for (const part of content) {
+      if (!part) continue;
+      if (part.type === "text") texts.push(String(part.text || ""));
+      else if (part.type === "image" && part.id) out.images.push(String(part.id));
+    }
+    out.text = texts.join("\n");
+    return out;
+  }
+
+  function beginTurn(task, images) {
+    const attachments = images || [];
+    if (task || attachments.length) {
+      const box = el("div", "msg user");
+      if (task) box.append(document.createTextNode(task));
+      if (attachments.length) box.append(shots(attachments));
+      append(box);
+    }
     const box = el("div", "msg agent");
     const answer = el("div", "answer");
     box.append(answer);
@@ -226,7 +317,11 @@
     log.replaceChildren();
     for (const message of messages) {
       if (message.role === "user") {
-        append(el("div", "msg user", message.content));
+        const parts = partsOf(message.content);
+        const box = el("div", "msg user");
+        if (parts.text) box.append(document.createTextNode(parts.text));
+        if (parts.images.length) box.append(shots(parts.images));
+        append(box);
       } else if (message.role === "assistant") {
         if (!message.content) continue;
         const box = el("div", "msg agent");
@@ -245,7 +340,7 @@
 
   const handlers = {
     start(ev) {
-      beginTurn(ev.task || "");
+      beginTurn(ev.task || "", ev.images || []);
       setBusy(true);
       setState("working", "busy");
     },
@@ -574,17 +669,116 @@
 
   // -- sending ------------------------------------------------------------ //
 
-  async function send(text) {
+  // A canvas round trip does three jobs: it decodes whatever the phone or the
+  // clipboard handed us (including formats the model server cannot read), it
+  // bounds the size, and it produces one predictable type — JPEG — so the
+  // upload path never has to guess or sniff.
+  function shrink(file) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const image = new Image();
+      image.onload = () => {
+        URL.revokeObjectURL(url);
+        const scale = Math.min(1, LONG_EDGE / Math.max(image.width, image.height));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(image.width * scale));
+        canvas.height = Math.max(1, Math.round(image.height * scale));
+        canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+        resolve({ data: canvas.toDataURL("image/jpeg", 0.85), name: file.name || "image" });
+      };
+      image.onerror = () => {
+        URL.revokeObjectURL(url);
+        reject(new Error("unsupported format"));
+      };
+      image.src = url;
+    });
+  }
+
+  async function addImages(files) {
+    const images = [...files].filter((file) => (file.type || "").startsWith("image/"));
+    if (!images.length) return;
+    const room = MAX_IMAGES - pending.length;
+    if (room <= 0) {
+      hint("up to " + MAX_IMAGES + " images per message");
+      return;
+    }
+    if (images.length > room) hint("only the first " + room + " images were added");
+    for (const file of images.slice(0, room)) {
+      try {
+        pending.push(await shrink(file));
+      } catch (err) {
+        hint("could not read that image: " + err.message);
+      }
+    }
+    renderThumbs();
+  }
+
+  function renderThumbs() {
+    thumbsEl.replaceChildren();
+    thumbsEl.hidden = pending.length === 0;
+    pending.forEach((item, index) => {
+      const holder = el("div", "thumb");
+      const img = el("img");
+      img.src = item.data;
+      img.alt = item.name;
+      holder.append(img);
+      const remove = el("button", "remove", "×");
+      remove.type = "button";
+      remove.title = "remove image";
+      remove.addEventListener("click", () => {
+        pending.splice(index, 1);
+        renderThumbs();
+      });
+      holder.append(remove);
+      thumbsEl.append(holder);
+    });
+  }
+
+  function clearImages() {
+    pending = [];
+    renderThumbs();
+  }
+
+  // The bytes go up once; from then on the transcript, the event stream, and
+  // every other open window only ever see a short id.
+  async function uploadImages() {
+    const ids = [];
+    for (const item of pending) {
+      const response = await fetch("/upload", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ data: item.data }),
+      });
+      if (!response.ok) throw new Error("upload rejected (" + response.status + ")");
+      const result = await response.json();
+      ids.push(result.image.id);
+    }
+    return ids;
+  }
+
+  async function send(text, images) {
     setBusy(true);
-    hint("sending…");
+    hint(images.length ? "uploading…" : "sending…");
+    let ids = [];
+    if (images.length) {
+      try {
+        ids = await uploadImages();
+      } catch (err) {
+        setBusy(false);
+        hint(err.message + " — the message was not sent");
+        return;
+      }
+      hint("sending…");
+    }
     try {
       const response = await fetch("/turn", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text }),
+        body: JSON.stringify({ text, images: ids }),
       });
       if (response.ok) {
         textEl.value = "";   // the user message itself arrives as a `start` event
+        clearImages();
         hint("");
         return;
       }
@@ -607,8 +801,10 @@
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     const text = textEl.value.trim();
-    if (!text) return;
-    if (text.startsWith("/")) {
+    if (!text && !pending.length) return;
+    // Slash commands are local and take no attachments; with an image in the
+    // composer the text is just part of the message.
+    if (!pending.length && text.startsWith("/")) {
       if (runCommand(text)) {
         textEl.value = "";
         return;
@@ -618,7 +814,27 @@
       hint("another window is responding — wait for it to finish");
       return;
     }
-    send(text);
+    send(text, pending.slice());
+  });
+
+  attachBtn.addEventListener("click", () => fileInput.click());
+  cameraBtn.addEventListener("click", () => shotInput.click());
+
+  for (const input of [fileInput, shotInput]) {
+    input.addEventListener("change", () => {
+      const chosen = [...input.files];
+      input.value = "";   // picking the same file twice must still fire
+      addImages(chosen);
+    });
+  }
+
+  // A screenshot is on the clipboard as a file, not as text, so the textarea
+  // never sees the bytes — but the paste event still fires on it.
+  textEl.addEventListener("paste", (event) => {
+    const files = [...((event.clipboardData && event.clipboardData.files) || [])];
+    if (!files.some((file) => (file.type || "").startsWith("image/"))) return;
+    event.preventDefault();
+    addImages(files);
   });
 
   textEl.addEventListener("keydown", (event) => {
