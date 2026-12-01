@@ -26,7 +26,7 @@ miniagent/
 │   ├── registry.py  #   the format table, and /capabilities
 │   ├── store.py     #   ids, paths, caches — knows no format
 │   └── formats/     #   one module per kind; dropping one in registers it
-├── web/             # index.html (markup + CSS) and app.js
+├── web/             # index.html (markup + CSS), app.js, manifest, sw.js, icons/
 config/
 ├── system_prompt.md   # the policy text sent as the system message
 ├── tools.json         # the schemas the model reads to choose a tool
@@ -173,6 +173,18 @@ python3 agentctl.py serve                 # start if needed, then attach
 (`--host 10.20.30.170 --no-auth`, see below). Running
 `python3 -m miniagent.server` directly is the foreground form: it blocks the
 terminal, and is meant for debugging the server itself.
+
+### The icon on your phone
+
+The page is a PWA: `web/manifest.webmanifest` plus `web/sw.js` and
+`web/icons/` make it installable, and installed it opens without an address
+bar. **iPhone/iPad:** open the URL in Safari, Share → *Add to Home Screen*.
+**Android:** Chrome needs a secure context to offer *Install app*, so plain
+`http://<lan-ip>:8765` will not do — put HTTPS in front of the server (a
+Tailscale `serve` name, an SSH tunnel ending in TLS, or a reverse proxy with a
+real certificate) and start the server with `--allow-host <that name>` so its
+`Host` check accepts what the proxy forwards. The service worker caches only the shell, so
+an installed app still needs the server running to talk to the agent.
 
 ### Checking the context budget
 

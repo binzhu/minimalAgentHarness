@@ -59,6 +59,15 @@ WEB_INDEX = WEB_DIR / "index.html"
 # walk: there is no path from a request to a file it does not name here.
 WEB_ASSETS = {
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    # The installed-app trio. The manifest and icons are what make the page
+    # installable; `sw.js` is served from the root so its scope is the whole
+    # site (a worker under `/icons/` would only control that folder).
+    "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
+    "/sw.js": ("sw.js", "text/javascript; charset=utf-8"),
+    "/icons/icon-192.png": ("icons/icon-192.png", "image/png"),
+    "/icons/icon-512.png": ("icons/icon-512.png", "image/png"),
+    "/icons/icon-maskable-512.png": ("icons/icon-maskable-512.png", "image/png"),
+    "/apple-touch-icon.png": ("apple-touch-icon.png", "image/png"),
 }
 HEARTBEAT = 15.0  # SSE comment interval; also how fast a dead peer is noticed
 
@@ -229,7 +238,15 @@ class Handler(BaseHTTPRequestHandler):
         allowed = getattr(self.server, "allowed_hosts", None)
         if not allowed:
             return True
-        return (self.headers.get("Host") or "").strip().lower() in allowed
+        host = (self.headers.get("Host") or "").strip().lower()
+        if host in allowed:
+            return True
+        # Behind a TLS proxy the `Host` usually arrives without the port this
+        # server bound — 443 is implied, and the proxy preserves the name — so
+        # compare the names too. The name is the part the guard is about: a
+        # rebinding attack can only ever present a name of its own.
+        name = _PORT_SUFFIX.sub("", host)
+        return any(name == _PORT_SUFFIX.sub("", entry) for entry in allowed)
 
     def _index(self) -> None:
         """The page itself, read from disk per request so editing it needs no restart."""
@@ -249,9 +266,14 @@ class Handler(BaseHTTPRequestHandler):
             "Content-Security-Policy",
             "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; "
             "connect-src 'self'; img-src 'self' data: blob:; base-uri 'none'; "
-            "form-action 'none'",
+            "form-action 'none'; manifest-src 'self'",
             # `data:` and `blob:` are for the composer's own thumbnails; the
             # transcript's images come from /image/<id> and are 'self'.
+            # `manifest-src` is spelled out because it does not fall back to
+            # `script-src`: with `default-src 'none'` the browser would block
+            # the manifest, and Chrome does not offer an install without it.
+            # Service-worker registration needs no rule of its own — CSP falls
+            # back through `child-src` to `script-src`, which is already 'self'.
         )
         self.end_headers()
         self.wfile.write(body)

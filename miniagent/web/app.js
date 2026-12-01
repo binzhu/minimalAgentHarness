@@ -915,4 +915,16 @@
   // Usable immediately with the fallback, then reconciled with the server.
   applyCapabilities(DEFAULT_CAPABILITIES);
   loadCapabilities().finally(resync);
+
+  // The worker only caches the shell, so the icon opens with the composer even
+  // when the server is down. Registration is silent when the browser refuses:
+  // service workers need a secure context, and this page is usually opened
+  // over plain http on a LAN address, where there is nothing to register.
+  if ("serviceWorker" in navigator) {
+    window.addEventListener("load", () => {
+      navigator.serviceWorker.register("/sw.js").catch((err) => {
+        console.warn("service worker not registered: " + err.message);
+      });
+    });
+  }
 })();
