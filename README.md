@@ -186,6 +186,29 @@ real certificate) and start the server with `--allow-host <that name>` so its
 `Host` check accepts what the proxy forwards. The service worker caches only the shell, so
 an installed app still needs the server running to talk to the agent.
 
+### Temporary HTTPS for a phone
+
+If there is no certificate yet and you want the icon today, `tools/tls-dev/` puts
+a throwaway one in front of the server:
+
+```
+tools/tls-dev/gen.sh             # CA + cert in .miniagent/tls (gitignored)
+tools/tls-dev/start.sh           # TLS on :8443, CA download on :8444
+tools/tls-dev/stop.sh
+```
+
+Install the CA the second command prints on the phone (Settings → Security →
+Encryption & credentials → Install a certificate → **CA certificate**), then open
+the HTTPS URL: Chrome accepts it, so the PWA installs. The server stays plain
+HTTP and knows nothing about TLS, and the front is a dumb pipe with no
+authentication — it binds the LAN address only, so treat the agent behind it as
+LAN-only until a real proxy is in place.
+
+Nothing generated is committed: certs and keys live in `.miniagent/tls/`, and
+`gen.sh` keeps an existing CA so a phone that already trusts it keeps working.
+To remove the whole arrangement, run `stop.sh`, delete the directory, and revert
+this section — no application code is involved.
+
 ### Checking the context budget
 
 Every turn resends the whole transcript, so it grows, while the model's window
