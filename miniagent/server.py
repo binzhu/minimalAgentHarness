@@ -621,14 +621,14 @@ class Handler(BaseHTTPRequestHandler):
                 '</button></form>'
             )
         # Google is a door into an account that already exists here, never a
-        # way to make one, so `users.json` is the guest list and the page says
-        # nothing about creating an account by signing in.
+        # way to make one. The page therefore shows nothing about the guest
+        # list: who is on it, whether it is empty, or how to join it is not
+        # information a visitor needs.
         if google is not None:
             block = ('<a class="google" href="/login/google">'
                      'Continue with Google</a>')
-            note = "Only accounts already listed here can sign in."
-            empty = ('<p class="empty">No accounts yet — add one to '
-                     'users.json and restart.</p>')
+            note = ""
+            empty = ""
         else:
             block = ""
             note = ("Demo sign-in: no password. Put the console's "
