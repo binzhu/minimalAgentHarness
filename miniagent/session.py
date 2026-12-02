@@ -251,9 +251,12 @@ class Session:
                 return {"ok": False, "reason": "shutting_down",
                         "message": "server is shutting down"}
             self.agent.ensure_system_message()
-            self.agent.messages.append({"role": "assistant", "content": text})
+            sent_at = time.time()
+            self.agent.messages.append({"role": "assistant", "content": text,
+                                        "time": sent_at})
         self._persist()
-        self.emit("assistant", step=0, content=text, reasoning=None, tool_calls=[])
+        self.emit("assistant", step=0, content=text, reasoning=None, tool_calls=[],
+                  time=sent_at)
         self.emit("turn_end", ok=True, stop_reason=stop_reason, steps=0,
                   messages=len(self.agent.messages), error=None)
         return {"ok": True}
@@ -347,7 +350,9 @@ class Session:
                 source = self.agent.messages
                 since = self.events.seq
             messages = [
-                {"role": message.get("role"), "content": message.get("content") or ""}
+                {"role": message.get("role"),
+                 "content": message.get("content") or "",
+                 "time": message.get("time")}
                 for message in source
                 if message.get("role") != "system"
             ]

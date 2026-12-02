@@ -16,6 +16,7 @@ retries, streaming, persistence, sub-agents, and cost accounting.
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import dataclass, field
 from math import ceil
 from typing import Any, Callable
@@ -230,9 +231,12 @@ class Agent:
         """
         wire: list[dict] = []
         for message in self.messages:
-            content = message.get("content")
+            # `time` is for the transcript and the UI; the model must never see
+            # a field its API does not define.
+            clean = {key: value for key, value in message.items() if key != "time"}
+            content = clean.get("content")
             if not isinstance(content, list):
-                wire.append(message)
+                wire.append(clean)
                 continue
             parts: list[dict] = []
             for part in content:
@@ -255,7 +259,7 @@ class Agent:
                                       "text": "[an attached image is no longer available]"})
                     continue
                 parts.append(part)
-            wire.append({**message, "content": parts})
+            wire.append({**clean, "content": parts})
         return wire
 
     def ensure_system_message(self) -> None:
@@ -277,6 +281,7 @@ class Agent:
         # provider on every turn, so the model can stay stateless. Calling run()
         # again continues this transcript instead of starting over.
         self.ensure_system_message()
+        sent_at = time.time()
         if images or files:
             # A reference, not the bytes: the upload store owns those. The text
             # part is omitted rather than left empty, so an image-only message
@@ -288,12 +293,15 @@ class Agent:
             content.extend({"type": "image", "id": image_id}
                            for image_id in images or [])
             content.extend(files or [])
-            self.messages.append({"role": "user", "content": content})
+            self.messages.append({"role": "user", "content": content,
+                                  "time": sent_at})
         else:
-            self.messages.append({"role": "user", "content": task})
+            self.messages.append({"role": "user", "content": task,
+                                  "time": sent_at})
         tools = self.toolbox.schemas()
         self._emit("start", task=task, images=list(images or []),
-                   files=list(files or []), tools=self.toolbox.names)
+                   files=list(files or []), tools=self.toolbox.names,
+                   time=sent_at)
 
         # Loop hygiene: models (especially small local ones) often repeat the
         # exact call they just made instead of reading the result. Remembering
@@ -315,10 +323,13 @@ class Agent:
                     stop_reason="provider_error", error=str(exc),
                 )
 
-            self.messages.append(reply.to_message())
+            reply_message = reply.to_message()
+            reply_message["time"] = time.time()
+            self.messages.append(reply_message)
             self._emit("assistant", step=step, content=reply.content,
                        reasoning=reply.reasoning,
-                       tool_calls=[tc.name for tc in reply.tool_calls])
+                       tool_calls=[tc.name for tc in reply.tool_calls],
+                       time=reply_message["time"])
 
             # 2. No tool calls means the model considers itself finished.
             if not reply.tool_calls:

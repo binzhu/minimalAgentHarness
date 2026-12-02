@@ -1,9 +1,10 @@
-# miniagent — a small agent harness you can read in one sitting
+# Franky — a helpful family assistant agent
 
-A coding agent is not a model with superpowers. It is a **loop** that lets a
+Franky is a helpful family assistant agent designed for family operation and
+coordination. It is not a model with superpowers: it is a **loop** that lets a
 model ask for actions, plus a **harness** that performs them and decides when
-to stop. This project is that loop, in about 1,000 lines of dependency-free
-Python, with streaming over plain `http.client` and no SDKs.
+to stop. The harness is dependency-free Python — streaming over plain
+`http.client`, no SDKs — and every layer is kept readable on its own.
 
 ```
 miniagent/

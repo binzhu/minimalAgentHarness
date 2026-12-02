@@ -194,7 +194,7 @@
     attachBtn.disabled = busy;
     cameraBtn.disabled = busy;
     modeBtn.disabled = busy;
-    hintEl.textContent = busy ? "one turn at a time — every window shows the same answer" : "";
+    if (!busy) hintEl.textContent = "";
   }
 
   function hint(text) {
@@ -262,14 +262,34 @@
     return out;
   }
 
-  function beginTurn(task, images, files) {
+  // Messages carry the server's clock in epoch seconds; the page only formats
+  // it. Today's messages show a time, older ones a date so they stay clear.
+  function stampText(seconds) {
+    const value = Number(seconds);
+    if (!value) return "";
+    const date = new Date(value * 1000);
+    if (Number.isNaN(date.getTime())) return "";
+    const sameDay = date.toDateString() === new Date().toDateString();
+    return date.toLocaleString([], sameDay
+      ? { hour: "numeric", minute: "2-digit" }
+      : { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  }
+
+  function stamp(box, seconds) {
+    const text = stampText(seconds);
+    if (text) box.append(el("div", "stamp", text));
+  }
+
+  function beginTurn(task, images, files, at) {
     const attachments = images || [];
     const attachedDocs = files || [];
+    const when = Number(at) || Date.now() / 1000;
     if (task || attachments.length || attachedDocs.length) {
       const box = el("div", "msg user");
       if (task) box.append(document.createTextNode(task));
       if (attachments.length) box.append(shots(attachments));
       if (attachedDocs.length) box.append(documents(attachedDocs));
+      stamp(box, when);
       append(box);
     }
     const box = el("div", "msg agent");
@@ -280,7 +300,7 @@
       box, answer, tools: el("div", "tools"), typing: null,
       reasoning: null, reasoningBody: null,
       stepStreamed: false, stepReasoned: false, sawContent: false,
-      lastAssistant: "",
+      lastAssistant: "", when, at: null,
     };
     box.append(turn.tools);
     startTyping();
@@ -327,11 +347,13 @@
         if (parts.text) box.append(document.createTextNode(parts.text));
         if (parts.images.length) box.append(shots(parts.images));
         if (parts.files.length) box.append(documents(parts.files));
+        stamp(box, message.time);
         append(box);
       } else if (message.role === "assistant") {
         if (!message.content) continue;
         const box = el("div", "msg agent");
         box.append(el("div", "answer", message.content));
+        stamp(box, message.time);
         append(box);
       } else if (message.role === "tool") {
         const details = el("details", "tool");
@@ -346,7 +368,7 @@
 
   const handlers = {
     start(ev) {
-      beginTurn(ev.task || "", ev.images || [], ev.files || []);
+      beginTurn(ev.task || "", ev.images || [], ev.files || [], ev.time);
       setBusy(true);
       setState("working", "busy");
     },
@@ -366,7 +388,8 @@
     },
 
     assistant(ev) {
-      if (!turn) beginTurn("");
+      if (!turn) beginTurn("", [], [], ev.time);
+      if (!turn.at) turn.at = Number(ev.time) || null;
       // Streamed text already landed via deltas; only the buffered provider
       // has to be drawn here.
       let drew = false;
@@ -425,6 +448,11 @@
       setBusy(false);
       setState("ready", "ok");
       stopTyping();  // a turn that produced no text must not leave dots behind
+      // A turn that said nothing (a failed one) gets no timestamp under an
+      // empty bubble. Otherwise the stamp goes last, below any tool results.
+      if (turn && turn.box.textContent.trim()) {
+        stamp(turn.box, turn.at || turn.when);
+      }
       turn = null;
       // A failed turn is rolled back on the server, so what is on screen is no
       // longer what the transcript holds; re-read rather than patch it up.

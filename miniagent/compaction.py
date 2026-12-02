@@ -31,6 +31,7 @@ so the loop keeps knowing nothing about context windows.
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -147,7 +148,8 @@ class Compactor:
         before = len(messages)
         tokens_before = tokens_before or _estimate(messages)
         messages[:] = system + [{"role": "user",
-                                 "content": SUMMARY_HEADER + summary}] + tail
+                                 "content": SUMMARY_HEADER + summary,
+                                 "time": time.time()}] + tail
         return Compaction(
             before=before,
             after=len(messages),

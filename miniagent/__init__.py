@@ -1,4 +1,5 @@
-"""A tiny, dependency-free agent harness you can read in one sitting.
+"""Franky — a helpful family assistant agent designed for family operation and
+coordination. A dependency-free agent harness underneath.
 
 The layers, from the loop outward:
 

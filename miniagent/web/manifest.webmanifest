@@ -1,7 +1,7 @@
 {
   "name": "{{APP_NAME}}",
   "short_name": "{{APP_NAME}}",
-  "description": "A small agent harness — the conversation lives on the server.",
+  "description": "{{APP_NAME}} — a helpful family assistant agent, with the conversation on the server.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
