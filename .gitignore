@@ -2,4 +2,7 @@ notes/*
 __pycache__
 .miniagent/
 config/system_prompt.md
-
+# The Google OAuth client the console downloads. It holds a secret, so it is a
+# credential like a password, not configuration to commit.
+client_secret*.json
+client_secret.json

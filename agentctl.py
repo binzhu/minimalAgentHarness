@@ -42,10 +42,12 @@ from miniagent.server import RUNTIME_DIR
 PING_EVERY = 15.0  # must be well under Session.lease_ttl (60s)
 START_TIMEOUT = 20.0
 
-# Hosts the server accepts on top of what it bound. The sslip.io name is the
-# one tools/tls-dev puts in front of the plain-HTTP server; a restart that
-# forgets --allow-host makes the HTTPS URL answer 403, so carry it by default.
-DEFAULT_ALLOW_HOSTS = ["mock.10-20-30-170.sslip.io"]
+# Hosts the server accepts on top of what it bound. The public name is what
+# the TLS proxy in front forwards, and therefore the name the browser uses;
+# a restart that forgets --allow-host makes that URL answer 403, so carry it by
+# default. A Google deployment also accepts its registered redirect host on
+# its own, so this mostly covers the proxy-before-sign-in case.
+DEFAULT_ALLOW_HOSTS = ["franky.binzhu1070.com"]
 
 # Set by the event-stream and ping threads to stop the prompt loop. The reason
 # is printed by the thread that noticed it; this is only for the exit path.
@@ -621,7 +623,9 @@ def _add_server_args(parser: argparse.ArgumentParser,
         return argparse.SUPPRESS if explicit_only else value
 
     parser.add_argument("--host", default=default("127.0.0.1"),
-                        help="Bind address for a new server (no TLS: keep it local)")
+                        help="Bind address for a new server (TLS is a proxy's job; "
+                             "keep it local unless that proxy runs elsewhere, then "
+                             "0.0.0.0 serves localhost and the LAN address both)")
     parser.add_argument("--port", type=int, default=default(8765))
     parser.add_argument("--provider", choices=["ollama", "openai"],
                         default=default("ollama"))
@@ -642,7 +646,7 @@ def _add_server_args(parser: argparse.ArgumentParser,
     parser.add_argument("--allow-host", action="append",
                         default=default(list(DEFAULT_ALLOW_HOSTS)),
                         metavar="NAME[:PORT]",
-                        help="Extra Host header to accept in no-auth mode "
+                        help="Extra Host header to accept, for a proxy in front "
                              f"(repeatable; default: {', '.join(DEFAULT_ALLOW_HOSTS)})")
     parser.add_argument("--system-prompt", default=default(None))
     parser.add_argument("--tools", default=default(None))

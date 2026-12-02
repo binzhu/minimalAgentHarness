@@ -176,6 +176,14 @@ python3 agentctl.py serve                 # start if needed, then attach
 `python3 -m miniagent.server` directly is the foreground form: it blocks the
 terminal, and is meant for debugging the server itself.
 
+To reach one server from both the machine itself and the LAN, bind every
+interface with `--host 0.0.0.0` (or `::`). The `Host` guard then also accepts
+the machine's own hostname and interface addresses, so
+`http://localhost:8765` and `http://<lan-ip>:8765` both work. A specific bind
+address only listens there: `--host 10.20.30.170` will not answer on
+`localhost`. There is still no TLS or password, so keep this to a trusted
+network.
+
 ### The icon on your phone
 
 The page is a PWA: `web/manifest.webmanifest` plus `web/sw.js` and
@@ -183,33 +191,70 @@ The page is a PWA: `web/manifest.webmanifest` plus `web/sw.js` and
 bar. **iPhone/iPad:** open the URL in Safari, Share → *Add to Home Screen*.
 **Android:** Chrome needs a secure context to offer *Install app*, so plain
 `http://<lan-ip>:8765` will not do — put HTTPS in front of the server (a
-Tailscale `serve` name, an SSH tunnel ending in TLS, or a reverse proxy with a
-real certificate) and start the server with `--allow-host <that name>` so its
-`Host` check accepts what the proxy forwards. The service worker caches only the shell, so
-an installed app still needs the server running to talk to the agent.
+reverse proxy with a real certificate, a Tailscale `serve` name, or an SSH
+tunnel ending in TLS) and make sure its `Host` header reaches the server, which
+checks it. The service worker caches only the shell, so an installed app still
+needs the server running to talk to the agent.
 
-### Temporary HTTPS for a phone
+### HTTPS behind a reverse proxy (SWAG)
 
-If there is no certificate yet and you want the icon today, `tools/tls-dev/` puts
-a throwaway one in front of the server:
+The server stays plain HTTP and knows nothing about certificates; SWAG (nginx +
+Let's Encrypt) terminates TLS for `franky.binzhu1070.com` and proxies to it. The
+server must answer to the name the proxy forwards:
 
 ```
-tools/tls-dev/gen.sh             # CA + cert in .miniagent/tls (gitignored)
-tools/tls-dev/start.sh           # TLS on :8443, CA download on :8444
-tools/tls-dev/stop.sh
+python3 agentctl.py restart --host 0.0.0.0 --allow-host franky.binzhu1070.com
 ```
 
-Install the CA the second command prints on the phone (Settings → Security →
-Encryption & credentials → Install a certificate → **CA certificate**), then open
-the HTTPS URL: Chrome accepts it, so the PWA installs. The server stays plain
-HTTP and knows nothing about TLS, and the front is a dumb pipe with no
-authentication — it binds the LAN address only, so treat the agent behind it as
-LAN-only until a real proxy is in place.
+`--host 0.0.0.0` is only needed when SWAG runs on another machine or in a
+container without host networking; on the same host keep `127.0.0.1`. With a
+Google client configured, the host in its registered redirect URI is accepted
+automatically, so `--allow-host` is belt and braces there.
 
-Nothing generated is committed: certs and keys live in `.miniagent/tls/`, and
-`gen.sh` keeps an existing CA so a phone that already trusts it keeps working.
-To remove the whole arrangement, run `stop.sh`, delete the directory, and revert
-this section — no application code is involved.
+The proxy conf (SWAG keeps them in `/config/nginx/proxy-confs/`) must preserve
+the `Host` name and must not buffer `/events`, the SSE stream the page lives on:
+
+```nginx
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name franky.*;
+
+    include /config/nginx/ssl.conf;
+
+    client_max_body_size 25m;   # uploads are base64: a 12 MB file is ~16 MB
+
+    location / {
+        include /config/nginx/proxy.conf;
+        include /config/nginx/resolver.conf;
+        set $upstream_app 10.20.30.170;
+        set $upstream_port 8765;
+        set $upstream_proto http;
+        proxy_pass $upstream_proto://$upstream_app:$upstream_port;
+
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+
+        proxy_buffering off;      # otherwise events arrive only at turn end
+        proxy_cache off;
+        proxy_read_timeout 3600s;   # a stream can idle between turns
+    }
+}
+```
+
+Without `Host $host` the page answers 403 `forbidden_host`, because the guard
+trusts names, not addresses. The server also sends `X-Accel-Buffering: no` on
+`/events`, which nginx honours even without the `proxy_buffering off` line —
+keep both, since the header is nginx-specific and the directive covers the rest.
+Buffering is why a proxied page shows no typing dots and then the whole answer
+at once: nginx holds small SSE writes until its buffer fills.
+
+The throwaway CA rig in `tools/tls-dev/` is retired now that a real certificate
+is in front. Stop it once with `tools/tls-dev/stop.sh`, and remove *miniagent
+temporary CA* from any phone that trusted it; the scripts and the generated
+files in `.miniagent/tls/` can then be deleted.
 
 ### Checking the context budget
 
@@ -262,13 +307,15 @@ the turn it was running.
 
 ### Users: one conversation each
 
-The web UI starts at `/login` and asks you to pick a user. There is no password
-yet — the picker is a stand-in for Google OAuth. Choosing one sets an HttpOnly
+The web UI starts at `/login` and asks you to sign in. With no Google client
+configured that page lists the demo users in `users.json` — a picker with no
+password, which is what it is for. Either way, signing in sets an HttpOnly
 cookie, and every request after that acts as that user:
 
 ```
 .miniagent/
-├── users.json               # who may sign in (seeded with Alice and Bob)
+├── users.json               # who may sign in (seeded with Alice and Bob
+│                            #   when there is no Google client)
 ├── sessions.json            # cookie token → user id, mode 0600
 ├── transcripts/alice.json   # one conversation per user
 └── uploads/alice/           # that conversation's files, unreachable from another
@@ -281,18 +328,93 @@ conversation, so a terminal and a browser can share a session without signing
 anyone out. `agentctl status` and the CLI therefore report the operator chat,
 not whichever user the web page is signed in as.
 
-To add a user, edit `users.json` and restart the server (or call
-`UserStore.upsert` from code); delete one and their cookie stops working on the
-next request. The pieces an OAuth
-callback needs are already there: `UserStore.upsert` records a provider
-identity under a stable id, and `LoginStore.create` starts a session for it.
-Replacing the picker with Google's redirect changes the login routes, not the
-stores.
+Signing in never creates a user. `users.json` is the guest list: an account is
+added by hand — edit the file and restart, or call `UserStore.upsert` from code
+— and deleting one stops their cookie working on the next request.
+
+### Signing in with Google
+
+Sign-in is Google's authorization-code flow, in `miniagent/oauth.py` with
+nothing installed. Put the JSON file the Google console downloads in the
+project root:
+
+```
+client_secret_960290464207-….apps.googleusercontent.com.json
+```
+
+It is gitignored, and it is a credential: the server reads it at startup and
+never serves it. `MINIAGENT_GOOGLE_CLIENT=/path/to/file.json` overrides where
+to look. In the console, the OAuth client is a **Web application** with
+
+* **Authorized JavaScript origins:** `https://franky.binzhu1070.com`
+* **Authorized redirect URIs:** `https://franky.binzhu1070.com/login/google`
+  (keep `http://localhost:8765/login/google` too if you still sign in locally)
+* **Authorized domains** on the consent screen: `binzhu1070.com`
+
+Both URI lists must match the browser exactly, and the app has to be published
+(or the account added as a test user) before anyone else can sign in.
+
+Then restart. `/login` grows a *Continue with Google* button and the local
+picker closes outright — no row is listed or accepted by `POST /login`,
+whatever its provider, because a button there would sign in with no password:
+
+```
+users: 0 can sign in at /login
+sign-in: Google (https://franky.binzhu1070.com/login/google)
+```
+
+The URI printed there is the one the browser is sent back to, and the one that
+decides whether cookies carry `Secure`. The downloaded client file is only a
+snapshot of the console: when it lists several URIs an `https` one wins, and
+`MINIAGENT_GOOGLE_REDIRECT=https://franky.binzhu1070.com/login/google` settles
+it explicitly without re-downloading anything.
+
+**A Google sign-in is a way into an account you already have, not a way to
+make one.** An address that matches no row is refused, and nothing is written
+to disk. To let someone in, add a row with their email; the first time they
+sign in it gains their account's `sub`:
+
+```json
+{"id": "carol", "name": "Carol", "email": "carol@gmail.com"}
+```
+
+The `id` is this server's own key: it names the transcript and the uploads
+directory, and it does not change when the sign-in method does. A sign-in fills
+in the account's `sub` as `subject`, and finds an existing row by `subject`
+first, then by the verified email, and refuses when neither matches:
+
+```json
+{"id": "bin", "name": "Bin Zhu", "email": "…@gmail.com",
+ "provider": "google", "subject": "107169972241489462584"}
+```
+
+So a chat from the picker days, or an account you added by hand, is resumed
+rather than orphaned next to an empty one; and if the email on the Google
+account changes, `subject` still finds the row — while if the OAuth client is
+recreated (which gives the same person a new `sub`), the email does. Only an
+email Google reports as verified can match a row, so editing a profile cannot
+claim someone else's conversation. Two values ride in a short-lived
+cookie across the round trip — `state`, which proves the callback answered a
+flow this browser started, and a PKCE verifier, so a `code` read off the wire
+cannot be redeemed without it. That matters here because the server is plain
+HTTP on a LAN.
+
+Google returns the browser to the host in the registered redirect URI, so
+sign-in only works on that host. A page opened at another name — the LAN
+address, or `localhost` when the public URI is registered — gets
+`wrong_host_for_google` and a link to the right origin, rather than a redirect
+to a machine that cannot answer. That is Google's rule, not this server's:
+origins must be HTTPS except for localhost, and a raw LAN IP cannot be
+registered at all.
+
+When that URI is `https`, the login and OAuth cookies carry `Secure`, so they
+are not sent over the plain-HTTP hop between the proxy and this process. The
+server still terminates no TLS itself and has no certificate of its own.
 
 `--no-auth` is kept for compatibility and no longer changes who may open the
-page — the login cookie does. There is still no TLS and no password, so an
-address other people can reach is not a boundary; `SameSite=Lax` on the cookie
-and the `Host` allowlist exist to stop other pages driving this one.
+page — the login cookie does. An address other people can reach is not a
+boundary by itself; `SameSite=Lax` on the cookie and the `Host` allowlist
+exist to stop other pages driving this one.
 
 ### Auto compaction
 

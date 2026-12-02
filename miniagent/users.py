@@ -48,8 +48,13 @@ class UserStore:
 
     VERSION = 1
 
-    def __init__(self, path: Path | str) -> None:
+    def __init__(self, path: Path | str,
+                 seed: list[dict] | None = None) -> None:
         self.path = Path(path)
+        # A server with Google sign-in seeds nothing: the demo users exist to
+        # give the picker something to show, and that picker is closed there.
+        self._seed = [dict(user) for user in
+                      (DEMO_USERS if seed is None else seed)]
         self._users: list[dict] = []
         self._load()
 
@@ -68,8 +73,8 @@ class UserStore:
         users = payload.get("users") if isinstance(payload, dict) else None
         cleaned = [_clean(user) for user in users or [] if isinstance(user, dict)]
         self._users = [user for user in cleaned if user is not None]
-        if not self._users:
-            self._users = [dict(user) for user in DEMO_USERS]
+        if not self._users and self._seed:
+            self._users = [dict(user) for user in self._seed]
             self._save()
 
     def all(self) -> list[dict]:
@@ -85,12 +90,62 @@ class UserStore:
                 return dict(user)
         return None
 
+    def resolve(self, provider: str, subject: str = "", email: str = "",
+                verified: bool = False) -> dict | None:
+        """The account a provider identity belongs to, or `None` if there is none.
+
+        This is the whole sign-in policy, in one place: an identity may *enter*
+        an account, never create one. Google's `sub` is the narrowest key, the
+        verified email is the wider one — a row added by hand has no `sub` until
+        that person's first sign-in — and an email Google has not verified is
+        not a key at all, because then anyone could claim a row by editing a
+        profile.
+        """
+        return (self.by_subject(subject, provider)
+                or (self.by_email(email) if verified else None))
+
+    def by_subject(self, subject: str, provider: str = "") -> dict | None:
+        """The user already linked to a provider's own id for this person.
+
+        Google's `sub` is the narrowest key there is, but it is stable only per
+        OAuth client: recreating the client gives the same person a new one, so
+        it is the first thing tried, not the only thing.
+        """
+        wanted = (subject or "").strip()
+        if not wanted:
+            return None
+        wanted_provider = (provider or "").strip().lower()
+        for user in self._users:
+            if str(user.get("subject") or "").strip() != wanted:
+                continue
+            if wanted_provider and user.get("provider") != wanted_provider:
+                continue
+            return dict(user)
+        return None
+
+    def by_email(self, email: str) -> dict | None:
+        """The user already recorded under this email, if any.
+
+        A provider hands over an identity, not an id this server chose. Matching
+        an existing row by its (provider-verified) email keeps that row's id —
+        and therefore its transcript — instead of making a second account for
+        the same person when the picker gives way to Google.
+        """
+        wanted = (email or "").strip().lower()
+        if not wanted:
+            return None
+        for user in self._users:
+            if str(user.get("email") or "").strip().lower() == wanted:
+                return dict(user)
+        return None
+
     def upsert(self, user: dict) -> dict:
         """Add a user or replace the matching id.
 
-        This is the one call an OAuth callback needs: the provider's stable
-        subject id is the user id, so signing in again finds the same
-        transcript and the same uploads.
+        This is the one call an OAuth callback needs. The id is this server's
+        own key — it names the transcript and the uploads directory — so the
+        callback resolves an existing row with `by_subject`/`by_email` first
+        and keeps its id, rather than adopting the provider's.
         """
         cleaned = _clean(user)
         if cleaned is None:
@@ -123,11 +178,16 @@ def _clean(user: dict) -> dict | None:
         return None
     email = str(user.get("email") or "").strip()
     provider = str(user.get("provider") or "demo").strip().lower()
+    # The provider's own id for this person (Google's `sub`), recorded the
+    # first time they sign in. Empty for a demo or hand-added row, which is
+    # why email is kept as the second way back to the same row.
+    subject = str(user.get("subject") or "").strip()
     return {
         "id": user_id,
         "name": name[:120],
         "email": email[:200],
         "provider": provider[:40],
+        "subject": subject[:255],
     }
 
 

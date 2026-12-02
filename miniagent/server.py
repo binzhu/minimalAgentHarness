@@ -21,9 +21,10 @@ their own; the login page is a dummy picker until Google OAuth replaces it.
 token covers the whole surface, `run_python` included: the tools execute
 arbitrary code in this workspace, so it is not decoration. Cookies are the
 weaker credential by nature, so the server also answers only to `Host` names it
-issued (DNS-rebinding guard) and sets `SameSite=Lax` on the cookie. Neither is
-a security boundary and there is no TLS; use a tunnel or WireGuard for anything
-that leaves the machine.
+issued (DNS-rebinding guard) and sets `SameSite=Lax` on the cookie. None of
+this is TLS: when a proxy terminates it, this process still speaks plain HTTP
+on the LAN, and the registered Google redirect URI is what tells it the browser
+is on HTTPS (so cookies get `Secure`).
 """
 
 from __future__ import annotations
@@ -46,6 +47,7 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import parse_qs, urlsplit
 
+from . import oauth
 from .app import BuiltAgent, build_agent
 from .attachments import (
     DOC_MODES,
@@ -212,6 +214,13 @@ class _Server(ThreadingHTTPServer):
     token: str
     verbose: bool
     allowed_hosts: set[str] | None = None
+    # True when the browser-facing scheme is HTTPS, which is not something this
+    # process can observe about itself behind a proxy: it follows the Google
+    # redirect URI. See `Handler._cookie_secure`.
+    secure_cookies: bool = False
+    # `None` means this server was started without a Google client: no Google
+    # door, so `/login` keeps its demo picker.
+    google: oauth.Client | None = None
 
     def stop(self, now: bool = False) -> None:
         # Graceful by default: a turn in flight is allowed to finish, because
@@ -268,7 +277,7 @@ class Handler(BaseHTTPRequestHandler):
         header = self.headers.get("Authorization") or ""
         return secrets.compare_digest(header, f"Bearer {self.server.token}")  # type: ignore[attr-defined]
 
-    def _cookie_token(self) -> str | None:
+    def _cookie(self, name: str) -> str | None:
         raw = self.headers.get("Cookie")
         if not raw:
             return None
@@ -277,17 +286,30 @@ class Handler(BaseHTTPRequestHandler):
             jar.load(raw)
         except CookieError:
             return None
-        morsel = jar.get(COOKIE_NAME)
+        morsel = jar.get(name)
         return morsel.value if morsel else None
+
+    def _cookie_token(self) -> str | None:
+        return self._cookie(COOKIE_NAME)
+
+    def _cookie_secure(self) -> str:
+        """`; Secure` when the browser reaches this server over HTTPS.
+
+        This process never terminates TLS, so it cannot see the scheme; the
+        registered redirect URI says how the browser got here, and `Secure`
+        keeps the cookie off the plain-HTTP hop behind the proxy. On a pure
+        LAN deployment (no proxy, no Google HTTPS URI) the attribute is left
+        off, because a plain-HTTP browser would then refuse the cookie.
+        """
+        return "; Secure" if getattr(self.server, "secure_cookies", False) else ""
 
     def _set_cookie(self, token: str) -> None:
         # HttpOnly so page script cannot read it, SameSite=Lax so a cross-site
-        # POST does not carry it. No `Secure`: the server is usually plain HTTP
-        # on a LAN address; add it when TLS is in front (as OAuth will need).
+        # POST does not carry it, Secure when there is TLS in front.
         self.send_response(303)
         self.send_header("Set-Cookie",
                          f"{COOKIE_NAME}={token}; Path=/; Max-Age={SESSION_TTL}; "
-                         "HttpOnly; SameSite=Lax")
+                         f"HttpOnly; SameSite=Lax{self._cookie_secure()}")
         self.send_header("Location", "/")
         self.send_header("Content-Length", "0")
         self.end_headers()
@@ -295,7 +317,8 @@ class Handler(BaseHTTPRequestHandler):
     def _clear_cookie(self) -> None:
         self.send_response(204)
         self.send_header("Set-Cookie",
-                         f"{COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax")
+                         f"{COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; "
+                         f"SameSite=Lax{self._cookie_secure()}")
         self.send_header("Content-Length", "0")
         self.end_headers()
 
@@ -368,6 +391,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
+    def _redirect_with_cookie(self, location: str, cookie: str) -> None:
+        self.send_response(303)
+        self.send_header("Set-Cookie", cookie)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def _login(self) -> None:
         """The picker posted: mint a session token for that user.
 
@@ -375,6 +405,11 @@ class Handler(BaseHTTPRequestHandler):
         `_identity`, so deleting a user here is also how an account is locked
         out — no separate revocation list to keep in step.
         """
+        # With Google configured the picker is closed outright: any row here
+        # would be a passwordless door into the agent, which is what Google
+        # sign-in exists to replace. The form is not rendered either.
+        if self.server.google is not None:  # type: ignore[attr-defined]
+            return self._redirect("/login")
         try:
             form = self._form()
         except _TooLarge as exc:
@@ -391,6 +426,125 @@ class Handler(BaseHTTPRequestHandler):
     def _logout(self) -> None:
         self.server.logins.drop(self._cookie_token())  # type: ignore[attr-defined]
         self._clear_cookie()
+
+    # -- Google sign-in ------------------------------------------------------ #
+
+    def _google(self, url) -> None:
+        """`/login/google`: start the flow, or finish it.
+
+        One route for both because that is the single URI registered with
+        Google, and Google matches it exactly. Arriving with no query starts
+        the flow; arriving with Google's `code`/`error` finishes it.
+        """
+        client = self.server.google  # type: ignore[attr-defined]
+        if client is None:
+            return self._redirect("/login")
+        # The registered URI names the host Google will send the browser back
+        # to, so a page served under another name cannot use it: the callback
+        # would land on the wrong machine. Compare names, not `host:port`: a
+        # proxy forwards `Host` without the port this process bound (or with
+        # `:443`), and the name is the part Google registered.
+        seen = _PORT_SUFFIX.sub("", (self.headers.get("Host") or "").strip().lower())
+        wanted = _PORT_SUFFIX.sub("", client.host)
+        if wanted and seen != wanted:
+            return self._json(400, {
+                "error": "wrong_host_for_google",
+                "message": f"Google sign-in is registered for {client.host}; "
+                           f"open {client.origin}/login there",
+            })
+        query = parse_qs(url.query)
+        if "code" in query or "error" in query:
+            return self._google_callback(client, query)
+        return self._google_start(client)
+
+    def _google_start(self, client: oauth.Client) -> None:
+        """Send the browser to Google, remembering what has to match on return."""
+        state = oauth.new_state()
+        verifier = oauth.new_verifier()
+        cookie = (f"{oauth.STATE_COOKIE}={state}.{verifier}; "
+                  f"Path={oauth.STATE_PATH}; Max-Age={oauth.STATE_TTL}; "
+                  f"HttpOnly; SameSite=Lax{self._cookie_secure()}")
+        self._redirect_with_cookie(
+            oauth.authorize_url(client, state, verifier), cookie
+        )
+
+    def _google_callback(self, client: oauth.Client,
+                         query: dict[str, list[str]]) -> None:
+        """Google sent the browser back: check it is ours, then trade the code."""
+        issued = self._cookie(oauth.STATE_COOKIE) or ""
+        state = (query.get("state") or [""])[0]
+        issued_state, _, verifier = issued.partition(".")
+        # `state` proves the callback answered a flow this browser started;
+        # the verifier proves the code is being redeemed by the same browser
+        # that received it. Both, or the code could be replayed by anyone
+        # who read it off the wire.
+        if not (state and verifier and issued_state
+                and secrets.compare_digest(issued_state, state)):
+            return self._google_failed(
+                "the sign-in link is stale or was not started here"
+            )
+        error = (query.get("error") or [""])[0]
+        if error:
+            return self._google_failed(
+                (query.get("error_description") or [error])[0]
+            )
+        code = (query.get("code") or [""])[0]
+        if not code:
+            return self._google_failed("Google returned no code")
+        try:
+            tokens = oauth.exchange(client, code, verifier)
+            profile = oauth.userinfo(str(tokens.get("access_token") or ""))
+            who = oauth.identity(profile)
+            # An identity may enter an account this server already has; it may
+            # not make one. `resolve` tries Google's `sub`, then the verified
+            # email, and `None` means this person is not on the list — a
+            # refusal, not an empty new chat, and nothing gets written.
+            users = self.server.users  # type: ignore[attr-defined]
+            known = users.resolve(who["provider"], who["subject"], who["email"],
+                                  bool(profile.get("email_verified")))
+            if known is None:
+                return self._google_failed(
+                    f"{who['email'] or 'that Google account'} is not a user on "
+                    "this server — add it to users.json and restart"
+                )
+            # The id in `users.json` stays the key: it names the transcript and
+            # the uploads directory, so it does not move when the sign-in
+            # method does. `upsert` records the `sub` beside it, and the next
+            # sign-in then needs no email match at all.
+            who["id"] = known["id"]
+            user = users.upsert(who)
+        except (oauth.OAuthError, ConfigError, ValueError) as exc:
+            return self._google_failed(str(exc))
+        old = self._cookie_token()
+        if old:
+            self.server.logins.drop(old)  # type: ignore[attr-defined]
+        # The same cookie the picker would have set: from here on the request
+        # is that account, and its id (`sub`) is where its transcript lives.
+        self._set_cookie(self.server.logins.create(user["id"]))  # type: ignore[attr-defined]
+
+    def _google_failed(self, message: str) -> None:
+        """A dead end that explains itself and offers the way back.
+
+        A one-off page rather than JSON: this happens in a browser mid-redirect,
+        where a JSON body is not something anyone can act on.
+        """
+        body = (
+            "<!doctype html><meta charset=\"utf-8\">"
+            f"<title>sign-in failed · {html.escape(APP_NAME)}</title>"
+            "<body style=\"font:15px/1.5 system-ui,sans-serif;padding:2rem\">"
+            f"<p>Google sign-in failed: {html.escape(message)}</p>"
+            '<p><a href="/login">try again</a></p>'
+        ).encode("utf-8")
+        self.send_response(400)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy",
+                         "default-src 'none'; style-src 'unsafe-inline'; "
+                         "base-uri 'none'")
+        self.end_headers()
+        self.wfile.write(body)
 
     def _result(self, result: dict, ok_code: int = 202) -> None:
         if result.get("ok"):
@@ -445,7 +599,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(500, {"error": "login_page_missing",
                                     "path": str(LOGIN_PAGE)})
         rows = []
-        for user in self.server.users.all():  # type: ignore[attr-defined]
+        google = self.server.google  # type: ignore[attr-defined]
+        # A server with Google has no picker at all, whatever a row's provider
+        # says: listing one would be a button that signs in with no password,
+        # which is the thing Google is here to replace. `_login` refuses the
+        # form for the same reason.
+        visible = [] if google is not None else self.server.users.all()  # type: ignore[attr-defined]
+        for user in visible:
             user_id = html.escape(str(user.get("id") or ""), quote=True)
             name = html.escape(str(user.get("name") or user_id))
             detail = html.escape(str(user.get("email") or
@@ -460,11 +620,25 @@ class Handler(BaseHTTPRequestHandler):
                 f'<span class="sub-line">{detail}</span></span>'
                 '</button></form>'
             )
-        body = page.replace(
-            "{{USERS}}",
-            "".join(rows) or '<p class="empty">No users yet — add one to '
-                              'users.json.</p>',
-        ).encode("utf-8")
+        # Google is a door into an account that already exists here, never a
+        # way to make one, so `users.json` is the guest list and the page says
+        # nothing about creating an account by signing in.
+        if google is not None:
+            block = ('<a class="google" href="/login/google">'
+                     'Continue with Google</a>')
+            note = "Only accounts already listed here can sign in."
+            empty = ('<p class="empty">No accounts yet — add one to '
+                     'users.json and restart.</p>')
+        else:
+            block = ""
+            note = ("Demo sign-in: no password. Put the console's "
+                    "client_secret_*.json in the project to sign in with "
+                    "Google instead.")
+            empty = ('<p class="empty">No users yet — add one to '
+                     'users.json.</p>')
+        body = page.replace("{{GOOGLE}}", block).replace(
+            "{{USERS}}", "".join(rows) or empty,
+        ).replace("{{NOTE}}", note).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -516,6 +690,10 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         if url.path == "/login":
             return self._login_page()
+        if url.path == "/login/google":
+            # Public, and before the identity check: this is how a browser
+            # gets an identity. The `Host` guard above still ran.
+            return self._google(url)
         if url.path in WEB_ASSETS:
             # The shell and its assets name no user and carry no data, so they
             # stay public: an installed app can still load its shell before
@@ -614,7 +792,12 @@ class Handler(BaseHTTPRequestHandler):
 
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
-        self.send_header("Cache-Control", "no-cache")
+        # `no-transform` plus nginx's `X-Accel-Buffering` opt this response out
+        # of proxy buffering: with buffering on, nginx holds every delta until
+        # its buffer fills, so the page shows nothing — not even the typing
+        # dots — and then the whole answer lands at once.
+        self.send_header("Cache-Control", "no-cache, no-transform")
+        self.send_header("X-Accel-Buffering", "no")
         self.send_header("Connection", "close")
         self.end_headers()
 
@@ -803,6 +986,8 @@ def make_server(
     verbose: bool = False,
     users: UserStore | None = None,
     logins: LoginStore | None = None,
+    google: oauth.Client | None = None,
+    secure_cookies: bool | None = None,
 ) -> _Server:
     httpd = _Server((host, port), Handler)
     httpd.chats = chats
@@ -810,6 +995,11 @@ def make_server(
     httpd.logins = logins or LoginStore(RUNTIME_DIR / "sessions.json")
     httpd.token = token or secrets.token_urlsafe(32)
     httpd.verbose = verbose
+    httpd.google = google
+    # Behind a proxy the scheme is not visible from inside the process, so the
+    # redirect URI is the witness: HTTPS there means HTTPS in the browser.
+    httpd.secure_cookies = (bool(google and google.secure)
+                            if secure_cookies is None else secure_cookies)
     return httpd
 
 
@@ -853,9 +1043,48 @@ def _host_entry(name: str, port: int) -> str:
     return f"[{name}]:{port}" if ":" in name else f"{name}:{port}"
 
 
+# Addresses that mean "every interface" rather than one you can type.
+_WILDCARD_HOSTS = {"", "0.0.0.0", "::", "[::]"}
+
+
+def _local_names() -> list[str]:
+    """The names this machine is reachable by from here: hostname, FQDN, and
+    the addresses on its interfaces.
+
+    Only consulted when the server binds a wildcard, because then it really is
+    both at `localhost` and at its LAN address, and the `Host` guard has to
+    accept either. The addresses are local literals, never remote names, so
+    this widens nothing a rebinding page could use: it can only present a name
+    of its own, which is still not in the set.
+    """
+    names = {socket.gethostname(), socket.getfqdn()}
+    try:
+        infos = socket.getaddrinfo(socket.gethostname(), None,
+                                   proto=socket.IPPROTO_TCP)
+    except OSError:
+        infos = []
+    for info in infos:
+        address = str(info[4][0]).split("%", 1)[0]  # drop an IPv6 scope id
+        if address:
+            names.add(address)
+    # A hostname often resolves to nothing useful (or only 127.0.1.1); the
+    # address a client actually reaches is the one the routing table picks.
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        probe.connect(("192.0.2.1", 9))  # TEST-NET-1: sets a route, sends nothing
+        names.add(probe.getsockname()[0])
+    except OSError:
+        pass
+    finally:
+        probe.close()
+    return sorted(names)
+
+
 def _allowed_hosts(host: str, port: int, extra: list[str]) -> set[str]:
     """Every `Host` this server answers to: what it bound, plus how you reach it."""
     names = [host, "localhost", "127.0.0.1", "::1", socket.gethostname()]
+    if str(host).strip().lower() in _WILDCARD_HOSTS:
+        names += _local_names()
     return {_host_entry(name, port) for name in names + list(extra) if name}
 
 
@@ -870,7 +1099,8 @@ def main(argv: list[str] | None = None) -> int:
         description="Run the agent as a server with one long-lived session.",
     )
     parser.add_argument("--host", default="127.0.0.1",
-                        help="Bind address (default 127.0.0.1; no TLS, so keep it local)")
+                        help="Bind address (default 127.0.0.1; no TLS, so keep it local). "
+                             "Use 0.0.0.0 to answer on localhost and the LAN address both")
     parser.add_argument("--port", type=int, default=8765, help="0 picks a free port")
     parser.add_argument("--runtime-dir", default=None)
     parser.add_argument("--provider", choices=["ollama", "openai"], default="ollama")
@@ -898,10 +1128,24 @@ def main(argv: list[str] | None = None) -> int:
                              "(repeatable)")
     args = parser.parse_args(argv)
 
+    # Read before the bind, so a malformed client file is an error at startup
+    # rather than a login page that has quietly lost its Google door.
+    try:
+        google = oauth.load()
+    except ConfigError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
     if args.host in {"0.0.0.0", "::", "[::]", ""}:
-        print("warning: binding every interface exposes a login page with no "
-              "passwords; anyone who can reach this port can pick a user and run "
-              "tools in this workspace", file=sys.stderr)
+        if google is None:
+            print("warning: binding every interface exposes a login page with no "
+                  "passwords; anyone who can reach this port can pick a user and run "
+                  "tools in this workspace", file=sys.stderr)
+        else:
+            print("warning: binding every interface exposes the agent to anyone on "
+                  "the network who can sign in with Google. TLS is not terminated "
+                  "here: put the proxy in front and let only it reach this port",
+                  file=sys.stderr)
     elif args.no_auth:
         print("warning: --no-auth: the web UI still signs in through /login, which "
               "has no passwords yet", file=sys.stderr)
@@ -977,8 +1221,10 @@ def main(argv: list[str] | None = None) -> int:
     chats.add("default", operator)
     try:
         httpd = make_server(chats, args.host, args.port, verbose=args.verbose,
-                            users=UserStore(runtime.dir / "users.json"),
-                            logins=LoginStore(runtime.dir / "sessions.json"))
+                            users=UserStore(runtime.dir / "users.json",
+                                            seed=[] if google else None),
+                            logins=LoginStore(runtime.dir / "sessions.json"),
+                            google=google)
     except OSError as exc:
         print(f"error: cannot bind {args.host}:{args.port}: {exc}", file=sys.stderr)
         lock.close()
@@ -988,7 +1234,13 @@ def main(argv: list[str] | None = None) -> int:
     # Built after the bind because `--port 0` only picks a port there. The guard
     # matters now that a cookie is a credential: a rebinding page cannot make a
     # browser present a `Host` name this server did not issue.
-    httpd.allowed_hosts = _allowed_hosts(host, port, args.allow_host)
+    extra_hosts = list(args.allow_host)
+    if google is not None:
+        # Google sends the browser back to the host in the registered redirect
+        # URI, so this server has to answer to that name. Adding it here means
+        # a public deployment needs no separate `--allow-host` to match.
+        extra_hosts.append(google.host)
+    httpd.allowed_hosts = _allowed_hosts(host, port, extra_hosts)
     runtime.write_info(
         host=host,
         port=port,
@@ -1006,12 +1258,21 @@ def main(argv: list[str] | None = None) -> int:
               f"{operator.session.compactor.trigger_tokens:,} "
               f"of {operator.session.compactor.limit_tokens:,} tokens", flush=True)
     print(f"users: {len(httpd.users.all())} can sign in at /login", flush=True)
-    if host not in {"127.0.0.1", "localhost", "::1"}:
+    if google is not None:
+        print(f"sign-in: Google ({google.redirect_uri})", flush=True)
+    if host not in {"127.0.0.1", "localhost", "::1"} and not httpd.secure_cookies:
         print(f"warning: bound to {host} without TLS; the login page has no "
               f"password, so only do this behind a tunnel or a trusted network",
               file=sys.stderr)
-    print(f"ready: http://{host}:{port}/  sign in at /login  pid {os.getpid()}",
-          flush=True)
+    where = f"http://localhost:{port}/"
+    if host in {"0.0.0.0", "::"}:
+        lan = [name for name in _local_names()
+               if name not in {"localhost", "127.0.0.1", "::1"}]
+        if lan:
+            where += " (LAN: " + ", ".join(f"http://{name}:{port}/" for name in lan) + ")"
+    else:
+        where = f"http://{host}:{port}/"
+    print(f"ready: {where}  sign in at /login  pid {os.getpid()}", flush=True)
 
     # Proactive messages live in the same process as the conversations they
     # speak into. Remembering the previous tick is what turns "every 30

@@ -25,6 +25,17 @@
   h1 { margin: 0 0 .2rem; font-size: 1.25rem; letter-spacing: .02em; }
   .sub { margin: 0 0 1.2rem; color: var(--dim); font-size: .88rem; }
   .users { display: flex; flex-direction: column; gap: .55rem; }
+  /* The Google row is drawn with text and CSS, not Google's logo script: the
+     page's CSP allows no remote resources, and this button is only a link. */
+  a.google {
+    display: flex; align-items: center; justify-content: center;
+    width: 100%; padding: .7rem .8rem; border-radius: .6rem;
+    background: #f2f4f7; color: #1b1f24; border: 1px solid transparent;
+    font-weight: 600; text-decoration: none;
+  }
+  a.google:hover { background: #fff; }
+  a.google:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .google-slot:empty { display: none; }
   form { margin: 0; }
   button.user {
     width: 100%; display: flex; align-items: center; gap: .75rem;
@@ -52,11 +63,10 @@
 <body>
 <main class="card">
   <h1>{{APP_NAME}}</h1>
-  <p class="sub">choose a user — each one has their own conversation</p>
-  <div class="users">
-    {{USERS}}
-  </div>
-  <p class="note">Dummy sign-in: no password yet. Google OAuth will replace this picker, and existing conversations follow the account.</p>
+  <p class="sub">sign in — each account keeps its own conversation</p>
+  <div class="google-slot">{{GOOGLE}}</div>
+  <div class="users">{{USERS}}</div>
+  <p class="note">{{NOTE}}</p>
 </main>
 </body>
 </html>

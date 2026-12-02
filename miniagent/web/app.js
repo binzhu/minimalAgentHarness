@@ -288,10 +288,15 @@
 
   function startTyping() {
     if (!turn || turn.typing) return;
+    // The dots are added after `beginTurn` appended (and scrolled to) the box,
+    // so without this the bar's extra height leaves the view a few pixels
+    // short of the bottom. Only follow when the reader was already there.
+    const bottom = nearBottom();
     const dots = el("div", "typing");
     dots.append(el("span"), el("span"), el("span"));
     turn.typing = dots;
     turn.box.append(dots);
+    if (bottom) log.scrollTop = log.scrollHeight;
   }
 
   // Called on the first character of the turn — content or reasoning, streamed
