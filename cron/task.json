@@ -1,0 +1,22 @@
+{
+  "interval": "5m",
+  "tasks": [
+    {
+      "id": "good-morning",
+      "user": "all",
+      "when": {
+        "at": "09:00"
+      },
+      "action": "Send the user one short good-morning message. One or two sentences, warm but not gushing, nothing else."
+    },
+    {
+      "id": "saturday-status",
+      "user": "bin",
+      "when": {
+        "at": "17:00",
+        "day": "sat"
+      },
+      "action": "Read the newest file in statusUpdate/ and give the user a short summary of where the project stands: what changed, what is next. Keep it under ten lines."
+    }
+  ]
+}

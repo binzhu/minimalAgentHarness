@@ -56,8 +56,9 @@ from .attachments import (
     capabilities,
 )
 from .compaction import DEFAULT_CONTEXT_TOKENS, Compactor
-from .config import PROJECT_ROOT, ConfigError
+from .config import DEFAULT_CRON_PROMPT_PATH, PROJECT_ROOT, ConfigError
 from .conversation import Conversation, FileTranscriptStore
+from .cron import Cron
 from .session import Session
 from .users import COOKIE_NAME, LoginStore, SESSION_TTL, UserStore
 
@@ -538,6 +539,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, self.session.transcript())
         if url.path == "/status":
             return self._json(200, self.session.status())
+        if url.path == "/reasoning":
+            return self._json(200, {"ok": True,
+                                    "reasoning_effort": self.session.reasoning_effort})
         if url.path == "/events":
             return self._events(url.query)
         if url.path.startswith("/image/"):
@@ -752,6 +756,13 @@ class Handler(BaseHTTPRequestHandler):
                 str(body.get("text") or ""), images, files
             ))
 
+        if route == "/reasoning":
+            # Not a turn: it decides how the *next* turn asks the model, so it
+            # needs no lease and is allowed while another window's turn runs.
+            return self._result(
+                self.session.set_reasoning_effort(body.get("effort")), ok_code=200
+            )
+
         if route == "/reset":
             if self._operator() and not self.session.verify(lease):
                 return self._lease_lost()
@@ -915,6 +926,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     try:
         built = build_agent(**agent_kwargs)
+        # The scheduler's agent, and only the scheduler's: a separate profile
+        # with its own prompt, because a job is one instruction to carry out
+        # and the chat persona gets in the way of that. Same tools, same
+        # provider, no streaming (nobody is watching a background job).
+        cron_agent = build_agent(
+            **{**agent_kwargs, "system_prompt": DEFAULT_CRON_PROMPT_PATH,
+               "stream": False}
+        ).agent
     except ConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
         lock.close()
@@ -994,6 +1013,16 @@ def main(argv: list[str] | None = None) -> int:
     print(f"ready: http://{host}:{port}/  sign in at /login  pid {os.getpid()}",
           flush=True)
 
+    # Proactive messages live in the same process as the conversations they
+    # speak into. Remembering the previous tick is what turns "every 30
+    # minutes" into "did we just cross 09:00", so the ticker is here rather
+    # than in cron(8): it already has the sessions, and nobody has to log in
+    # as a user to reach one.
+    cron = Cron(Path(args.workspace) / "cron" / "task.json",
+                runtime.dir / "cron-state.json", chats, httpd.users,
+                operator=cron_agent)
+    cron.start()
+
     stopping = {"count": 0}
 
     def on_signal(signum, frame):  # noqa: ARG001
@@ -1011,6 +1040,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         httpd.serve_forever(poll_interval=0.2)
     finally:
+        cron.stop()
         chats.close()
         httpd.server_close()
         runtime.clear()

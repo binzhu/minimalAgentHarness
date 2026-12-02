@@ -78,6 +78,7 @@ class Provider(Protocol):
         messages: list[dict],
         tools: list[dict],
         on_delta: DeltaHandler | None = None,
+        reasoning_effort: str | None = None,
     ) -> AssistantMessage: ...
 
 
@@ -116,11 +117,21 @@ class OpenAICompatibleProvider:
         messages: list[dict],
         tools: list[dict],
         on_delta: DeltaHandler | None = None,
+        reasoning_effort: str | None = None,
     ) -> AssistantMessage:
         payload: dict = {"model": self.model, "messages": messages}
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
+        # Per request, because turning thinking off is a property of the
+        # caller's job, not of the model: a background job that only has to
+        # relay one sentence should not pay for a reasoning pass. "none" is
+        # the value this needs and the one Ollama's OpenAI-compatible endpoint
+        # honours (`think: false` is accepted there and then ignored); it is
+        # sent only when asked for, since a model without reasoning support
+        # may reject the field outright.
+        if reasoning_effort is not None:
+            payload["reasoning_effort"] = reasoning_effort
 
         if self.stream:
             return self._streamed(payload, on_delta)

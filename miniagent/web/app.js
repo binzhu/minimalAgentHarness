@@ -13,6 +13,7 @@
   const fileInput = document.getElementById("file");
   const shotInput = document.getElementById("shot");
   const modeBtn = document.getElementById("mode");
+  const effortBtn = document.getElementById("effort");
   const whoEl = document.getElementById("who");
   const logoutBtn = document.getElementById("logout");
 
@@ -947,6 +948,54 @@
     renderThumbs();
   });
 
+  // -- thinking ------------------------------------------------------------ //
+
+  // One setting for the whole conversation, so the server holds it and every
+  // window shows what the last one chose. "default" leaves it to the model
+  // server; "off" asks for the answer without a reasoning pass first, which on
+  // a small local model is often the difference between a sentence and a page.
+  let effort = null;
+
+  function renderEffort() {
+    effortBtn.textContent = "thinking: " + (effort === "none" ? "off" : "default");
+    effortBtn.title = effort === "none"
+      ? "answering without a reasoning pass — click for the model's default"
+      : "the model's own default — click to skip the reasoning pass";
+  }
+
+  async function loadEffort() {
+    try {
+      const response = await fetch("/reasoning", { cache: "no-store" });
+      if (!response.ok) return;   // signed out; the page is going to /login
+      const data = await response.json();
+      effort = data.reasoning_effort || null;
+    } catch (err) {
+      return;   // the switch still works, it just shows the default until used
+    }
+    renderEffort();
+  }
+
+  effortBtn.addEventListener("click", async () => {
+    // Applies to the next turn, so it is not blocked by one that is running.
+    const wanted = effort === "none" ? "default" : "none";
+    try {
+      const response = await fetch("/reasoning", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ effort: wanted }),
+      });
+      if (!response.ok) {
+        hint("could not change thinking (" + response.status + ")");
+        return;
+      }
+      const data = await response.json();
+      effort = data.reasoning_effort || null;
+      renderEffort();
+    } catch (err) {
+      hint("server unreachable");
+    }
+  });
+
   textEl.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
@@ -956,6 +1005,8 @@
 
   // Usable immediately with the fallback, then reconciled with the server.
   applyCapabilities(DEFAULT_CAPABILITIES);
+  renderEffort();
+  loadEffort();
   loadMe();
   loadCapabilities().finally(resync);
 

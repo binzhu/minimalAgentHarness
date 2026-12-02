@@ -158,6 +158,11 @@
       <button id="camera" class="ghost" type="button" title="take a photo">📷</button>
       <button id="mode" class="ghost" type="button" hidden
               title="how a PDF or Office file is read">docs: auto</button>
+      <!-- One conversation-wide switch, kept on the server so every window
+           agrees. "default" is whatever the model server does on its own;
+           "off" asks for the answer without a reasoning pass first. -->
+      <button id="effort" class="ghost" type="button"
+              title="whether the model reasons before answering">thinking: default</button>
       <button id="attach" class="ghost" type="button"
               title="attach a file — image, PDF, Word, Excel or PowerPoint">📎</button>
       <button id="send" type="submit">send</button>

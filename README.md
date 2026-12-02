@@ -420,7 +420,7 @@ The model has no clock, so without this every date question costs a tool call.
 It is re-stamped before **every turn**, not once per process: the server session
 is meant to outlive the terminal and therefore crosses midnight, and a
 conversation that spans two days should not keep insisting on the first one.
-Recomputing is a clock read, so there is no scheduler and nothing to repair —
+Recomputing is a clock read, so the date needs no scheduler and no repair —
 which is also why `config/system_prompt.md` is never edited at runtime. The date
 comes from `miniagent/clock.py`; pass `Agent(..., date_line=lambda: "...")` to
 override it.

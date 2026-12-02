@@ -57,6 +57,12 @@ class Session:
 
         self._busy = False
         self._turn_seq = 0
+        # How the model is asked to answer in this conversation: `None` keeps
+        # the model server's own default, `"none"` turns its reasoning pass
+        # off. Per conversation, because it changes how this chat answers —
+        # and it starts as the default, so a chat behaves as it always did
+        # until someone clicks the switch.
+        self.reasoning_effort: str | None = None
         # Where the running turn's messages start. A client that opens the page
         # mid-turn gets the transcript *without* that turn and replays it whole
         # from `_turn_seq`, so the user message is not shown twice.
@@ -187,7 +193,8 @@ class Session:
         steps = 0
         error: str | None = None
         try:
-            result = self.agent.run(text, images=images, files=files)
+            result = self.agent.run(text, images=images, files=files,
+                                    reasoning_effort=self.reasoning_effort)
             steps = result.steps
             stop_reason = result.stop_reason
             ok = result.stop_reason == "final_answer"
@@ -218,6 +225,58 @@ class Session:
             messages=len(self.agent.messages),
             error=error,
         )
+
+    def say(self, text: str, stop_reason: str = "scheduled") -> dict:
+        """Append a message as the agent, without running a turn.
+
+        The scheduler produces its reply in a separate agent — a task operator
+        with its own prompt and no chat history — and this is how that reply
+        lands in the conversation it was meant for. The events are the same
+        pair a turn ends with, so an open page draws it exactly like any other
+        answer.
+
+        Refused while a turn is running: mid-turn the transcript ends on a tool
+        result or on a question that is still being answered, and an assistant
+        message wedged between those is a conversation the next request would
+        be rejected for.
+        """
+        text = (text or "").strip()
+        if not text:
+            return {"ok": False, "reason": "empty", "message": "empty message"}
+        with self._lock:
+            if self._busy:
+                return {"ok": False, "reason": "busy",
+                        "message": "turn in progress, please wait"}
+            if self._shutting_down:
+                return {"ok": False, "reason": "shutting_down",
+                        "message": "server is shutting down"}
+            self.agent.ensure_system_message()
+            self.agent.messages.append({"role": "assistant", "content": text})
+        self._persist()
+        self.emit("assistant", step=0, content=text, reasoning=None, tool_calls=[])
+        self.emit("turn_end", ok=True, stop_reason=stop_reason, steps=0,
+                  messages=len(self.agent.messages), error=None)
+        return {"ok": True}
+
+    def set_reasoning_effort(self, effort: str | None) -> dict:
+        """Turn the reasoning pass off for this conversation, or back on.
+
+        Two values on purpose. A provider accepts a range of efforts, but this
+        switch is a yes/no about whether an answer should pay for thinking
+        first, and a free-form string would be a setting nobody could predict.
+        It applies to the next turn, so it is allowed while one is running.
+        """
+        value = (effort or "").strip().lower()
+        if value in {"", "default", "on", "auto"}:
+            value = None
+        elif value in {"none", "off"}:
+            value = "none"
+        else:
+            return {"ok": False, "reason": "bad_effort",
+                    "message": 'effort must be "none" or "default"'}
+        with self._lock:
+            self.reasoning_effort = value
+        return {"ok": True, "reasoning_effort": value}
 
     def _persist(self) -> None:
         """Hand the transcript to its store, if it has one.

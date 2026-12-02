@@ -142,8 +142,8 @@ class Agent:
         Called before every turn, not once per process. The server's session
         deliberately outlives the terminal, so it also outlives midnight: a
         conversation that crosses into a new day must not keep asserting the
-        old one. Recomputing costs a clock read, which is why there is no cron
-        job and no state to repair — the date is derived, never stored.
+        old one. Recomputing costs a clock read, which is why the date needs no
+        scheduled job and no state to repair — it is derived, never stored.
 
         The message is rewritten only when the date actually changes, so an
         ordinary turn leaves the prompt prefix byte-identical and the model
@@ -258,14 +258,25 @@ class Agent:
             wire.append({**message, "content": parts})
         return wire
 
-    def run(self, task: str, images: list[str] | None = None,
-            files: list[dict] | None = None) -> AgentResult:
-        # The conversation *is* the agent's memory: the whole list goes to the
-        # provider on every turn, so the model can stay stateless. Calling run()
-        # again continues this transcript instead of starting over.
+    def ensure_system_message(self) -> None:
+        """Seed `messages[0]` if the transcript has no system message yet.
+
+        Public because a caller that appends a message without running a turn
+        (the scheduler delivering a reply) needs the same header.
+        """
         self._refresh_system_prompt()
         if not self.messages:
             self.messages = [{"role": "system", "content": self.system_prompt}]
+
+    def run(self, task: str, images: list[str] | None = None,
+            files: list[dict] | None = None,
+            reasoning_effort: str | None = None) -> AgentResult:
+        """One turn. `reasoning_effort="none"` asks the provider to skip
+        thinking for this turn's requests, when the backend can do that."""
+        # The conversation *is* the agent's memory: the whole list goes to the
+        # provider on every turn, so the model can stay stateless. Calling run()
+        # again continues this transcript instead of starting over.
+        self.ensure_system_message()
         if images or files:
             # A reference, not the bytes: the upload store owns those. The text
             # part is omitted rather than left empty, so an image-only message
@@ -294,7 +305,8 @@ class Agent:
             # 1. Ask the model what to do next.
             try:
                 reply: AssistantMessage = self.provider.complete(
-                    self._wire_messages(), tools, on_delta=self._on_delta
+                    self._wire_messages(), tools, on_delta=self._on_delta,
+                    reasoning_effort=reasoning_effort,
                 )
             except ProviderError as exc:
                 self._emit("error", message=str(exc))

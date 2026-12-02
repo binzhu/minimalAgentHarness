@@ -19,6 +19,10 @@ from typing import Any
 # Everything is resolved from the project root, so the CLI works from any cwd.
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_PROMPT_PATH = PROJECT_ROOT / "config" / "system_prompt.md"
+# The scheduler's own prompt. Deliberately not the chat one: a job is one
+# instruction to carry out, and the household-assistant persona only gets in
+# the way of that.
+DEFAULT_CRON_PROMPT_PATH = PROJECT_ROOT / "config" / "cron_prompt.md"
 DEFAULT_TOOLS_PATH = PROJECT_ROOT / "config" / "tools.json"
 
 
