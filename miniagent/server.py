@@ -97,6 +97,9 @@ WEB_ASSETS = {
     "/icons/icon-512.png": ("icons/icon-512.png", "image/png"),
     "/icons/icon-maskable-512.png": ("icons/icon-maskable-512.png", "image/png"),
     "/apple-touch-icon.png": ("apple-touch-icon.png", "image/png"),
+    # The browser-tab icon. It is listed here as well as linked from the pages,
+    # because `favicon.ico` is the name a browser asks for unprompted.
+    "/favicon.ico": ("favicon.ico", "image/x-icon"),
 }
 HEARTBEAT = 15.0  # SSE comment interval; also how fast a dead peer is noticed
 
@@ -651,8 +654,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header(
             "Content-Security-Policy",
-            "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; "
-            "base-uri 'none'",
+            "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; "
+            "form-action 'self'; base-uri 'none'",
         )
         self.end_headers()
         self.wfile.write(body)

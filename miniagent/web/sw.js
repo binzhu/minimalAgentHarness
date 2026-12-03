@@ -6,7 +6,7 @@
    untouched: a cached answer there is a wrong answer, and an EventSource that
    a worker answers from disk never reconnects to the conversation. */
 
-const CACHE = "miniagent-shell-v4";
+const CACHE = "miniagent-shell-v5";
 const SHELL = [
   "/",
   "/app.js",
@@ -14,6 +14,7 @@ const SHELL = [
   "/icons/icon-192.png",
   "/icons/icon-512.png",
   "/apple-touch-icon.png",
+  "/favicon.ico",
 ];
 
 self.addEventListener("install", (event) => {
