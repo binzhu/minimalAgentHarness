@@ -1,0 +1,59 @@
+"""Web search: one interface, one file per provider.
+
+The model sees a single `web_search` tool and never learns which vendor answers
+it — switching backends is a configuration edit, not a prompt change. The parts:
+
+* `base.py`      — `SearchRequest` / `SearchResult` / `SearchProvider` (the interface)
+* `serpapi.py`   — the SerpApi implementation
+* `serper.py`    — the Serper.dev implementation
+* `registry.py`  — provider name → class; adding a backend is one line here
+* `config.py`    — reads `config.json`, which names the provider to use
+
+`build_provider()` is the whole entry point:
+
+```python
+provider = build_provider()          # None when no key is configured
+provider.search(SearchRequest("..."))
+```
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from .base import (
+    SearchConfigError,
+    SearchError,
+    SearchProvider,
+    SearchRequest,
+    SearchResult,
+    format_results,
+)
+from .config import CONFIG_PATH, load_config
+from .registry import PROVIDERS
+
+
+def build_provider(path: str | Path | None = None) -> SearchProvider | None:
+    """The configured backend, or `None` if web search has not been set up."""
+    choice = load_config(path)
+    if choice is None:
+        return None
+    settings, name = choice
+    try:
+        return PROVIDERS[name](settings)
+    except SearchError as exc:
+        raise SearchConfigError(str(exc)) from exc
+
+
+__all__ = [
+    "CONFIG_PATH",
+    "PROVIDERS",
+    "SearchConfigError",
+    "SearchError",
+    "SearchProvider",
+    "SearchRequest",
+    "SearchResult",
+    "build_provider",
+    "format_results",
+    "load_config",
+]

@@ -24,6 +24,24 @@
       }
     },
     {
+      "name": "web_search",
+      "description": "Search the web and return ranked results (title, URL, snippet). Use it instead of guessing about news, prices, documentation, versions, or anything that may have changed since training.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "What to search for, phrased like a search engine query."
+          },
+          "max_results": {
+            "type": "integer",
+            "description": "How many results, 1-10. Default 5."
+          }
+        },
+        "required": ["query"]
+      }
+    },
+    {
       "name": "list_dir",
       "description": "List files and directories at a path, relative to the workspace.",
       "parameters": {

@@ -43,6 +43,12 @@ cron/
 └── task.json                # the live schedule (gitignored)
 tools/
 └── tls-dev/                 # throwaway local-CA rig (retired)
+websearch/
+├── base.py                  # the interface: SearchRequest, SearchResult, SearchProvider
+├── serpapi.py               # SerpApi backend (one file per provider)
+├── registry.py              # provider name → class
+├── sample.config.json       # committed template; copy to config.json
+└── config.json              # chosen provider and its API key (gitignored)
 main.py              # CLI: a conversation with the agent
 agentctl.py          # start, stop and attach to the server
 ```
@@ -533,6 +539,8 @@ Configuration lives in `config/`; the live schedule lives in `cron/`:
 | `system_prompt.md` | the policy text sent as the system message | you tune it constantly; kept out of the repo so the persona stays local |
 | `tools.json` | name, description, parameters for each tool | this is the JSON the model reads when choosing |
 | `cron/sample.task.json` | a generic example schedule | the live schedule is personal and stays in `cron/task.json` (gitignored) |
+| `websearch/sample.config.json` | a template naming the search backend | shows the shape without committing an API key |
+| `websearch/config.json` | which search provider to use, and its key | an API key is a credential, so it stays out of the repo |
 
 The prompt and tool files are loaded at startup and passed explicitly into
 `Agent` / `build_toolbox`. A missing, empty, or malformed file is a **startup
@@ -545,6 +553,7 @@ Start machine-local copies from the templates:
 cp config/sample.local.json config/local.json
 cp config/sample.system_prompt.md config/system_prompt.md
 cp cron/sample.task.json cron/task.json
+cp websearch/sample.config.json websearch/config.json   # only if you want web search
 ```
 
 The system prompt is required: without `config/system_prompt.md` (or a
@@ -626,6 +635,34 @@ every turn, so nothing else needs registering.
 
 Write the description for a competent stranger who cannot see your code — the
 model is exactly that stranger.
+
+### Swapping the web-search backend
+
+The model sees one tool, `web_search`, and never learns which vendor answers
+it. `websearch/base.py` defines the interface — `SearchRequest`,
+`SearchResult`, `SearchProvider` — and each provider is one file implementing
+it (`miniagent/tools.py` only builds the configured one at startup). Choose
+by editing the gitignored `websearch/config.json`: leave exactly one provider
+block uncommented and paste its key, and whole-line `//` comments are stripped
+on load so the unused blocks can stay as comments:
+
+```json
+{
+  "serper": { "api_key": "..." }
+  // "serp": { "api_key": "..." }
+}
+```
+
+Two providers are implemented: `serper` (serper.dev) and `serp` (SerpApi).
+They are different services with different keys — a Serper key is 40 hex
+characters and goes to serper.dev; a SerpApi key is 32 and comes from
+serpapi.com. A key from one is rejected by the other.
+
+A blank `api_key`, or no file at all, means the tool is simply not offered —
+the model never sees a tool that cannot run. Two blocks, an unknown block or
+key, or malformed JSON is a startup error instead. Adding a provider is one
+file in `websearch/` plus one line in `registry.py`; the schema in
+`config/tools.json` does not change.
 
 ---
 

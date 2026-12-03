@@ -34,7 +34,20 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlencode
 
+from websearch import (
+    SearchConfigError,
+    SearchError,
+    SearchRequest,
+    build_provider,
+    format_results,
+)
+
 from .config import DEFAULT_TOOLS_PATH, ConfigError, load_tool_schemas
+
+# Tools that are declared in config/tools.json but whose implementation depends
+# on machine-local configuration. Declared and absent means "not set up on this
+# machine", not a broken install, so it is skipped rather than fatal.
+OPTIONAL_TOOLS = frozenset({"web_search"})
 
 
 class ToolError(RuntimeError):
@@ -178,6 +191,37 @@ def _num(value: Any) -> str:
 # --------------------------------------------------------------------------- #
 
 
+def _search_tool() -> Callable[..., str] | None:
+    """The `web_search` implementation, or None when no backend is configured.
+
+    The provider is built once, at startup: a bad config should stop the run
+    rather than raise on the model's first search. Which vendor answers is
+    invisible here — `websearch` picks it from its own config file.
+    """
+    try:
+        provider = build_provider()
+    except SearchConfigError as exc:
+        raise ConfigError(f"web search: {exc}") from exc
+    if provider is None:
+        return None
+
+    def web_search(query: str, max_results: int = 5) -> str:
+        text = str(query).strip()
+        if not text:
+            raise ToolError("query is empty")
+        try:
+            wanted = int(max_results)
+        except (TypeError, ValueError):
+            raise ToolError(f"max_results must be a number, got {max_results!r}") from None
+        request = SearchRequest(query=text, max_results=min(max(1, wanted), 10))
+        try:
+            return format_results(provider.search(request), request)
+        except SearchError as exc:
+            raise ToolError(str(exc)) from None
+
+    return web_search
+
+
 def _implementations(box: Toolbox) -> dict[str, Callable[..., str]]:
     def list_dir(path: str = ".") -> str:
         target = box._resolve(path)
@@ -295,7 +339,7 @@ def _implementations(box: Toolbox) -> dict[str, Callable[..., str]]:
             )
         return "\n".join(lines)
 
-    return {
+    implementations: dict[str, Callable[..., str]] = {
         "weather": weather,
         "list_dir": list_dir,
         "read_file": read_file,
@@ -303,6 +347,10 @@ def _implementations(box: Toolbox) -> dict[str, Callable[..., str]]:
         "run_python": run_python,
         "run_terminal_command": run_terminal_command,
     }
+    search = _search_tool()
+    if search is not None:
+        implementations["web_search"] = search
+    return implementations
 
 
 def build_toolbox(
@@ -318,6 +366,8 @@ def build_toolbox(
     for spec in load_tool_schemas(path):
         name = spec["name"]
         fn = implementations.get(name)
+        if fn is None and name in OPTIONAL_TOOLS:
+            continue  # e.g. web_search with no websearch/config.json
         if fn is None:
             raise ConfigError(
                 f"tool {name!r} is declared in {path} but has no implementation. "
