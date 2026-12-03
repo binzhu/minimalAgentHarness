@@ -36,18 +36,16 @@ from pathlib import Path
 
 from main import BOLD, DIM, RESET, render
 from miniagent.compaction import DEFAULT_CONTEXT_TOKENS
-from miniagent.config import PROJECT_ROOT
+from miniagent.config import (
+    PROJECT_ROOT,
+    ConfigError,
+    LocalConfig,
+    load_local_config,
+)
 from miniagent.server import RUNTIME_DIR
 
 PING_EVERY = 15.0  # must be well under Session.lease_ttl (60s)
 START_TIMEOUT = 20.0
-
-# Hosts the server accepts on top of what it bound. The public name is what
-# the TLS proxy in front forwards, and therefore the name the browser uses;
-# a restart that forgets --allow-host makes that URL answer 403, so carry it by
-# default. A Google deployment also accepts its registered redirect host on
-# its own, so this mostly covers the proxy-before-sign-in case.
-DEFAULT_ALLOW_HOSTS = ["franky.binzhu1070.com"]
 
 # Set by the event-stream and ping threads to stop the prompt loop. The reason
 # is printed by the thread that noticed it; this is only for the exit path.
@@ -572,12 +570,13 @@ def _recorded_flags(info: dict) -> list[str]:
     return flags + (["--no-auth"] if code == 200 else [])
 
 
-def _merge_flags(args, recorded: list[str]) -> argparse.Namespace:
+def _merge_flags(args, recorded: list[str],
+                 local: LocalConfig) -> argparse.Namespace:
     """The old server's flags, with whatever was given on this command line
     applied on top. `recorded` may hold flags this version no longer knows, so
     parsing is lenient and unknown ones are dropped rather than fatal."""
     parser = argparse.ArgumentParser(add_help=False)
-    _add_server_args(parser)
+    _add_server_args(parser, local)
     merged = parser.parse_known_args(recorded)[0]
     for name, value in vars(args).items():
         if name not in {"command", "now"}:  # restart's own options
@@ -585,14 +584,14 @@ def _merge_flags(args, recorded: list[str]) -> argparse.Namespace:
     return merged
 
 
-def _restart(args) -> dict:
+def _restart(args, local: LocalConfig) -> dict:
     info = _runtime()
     recorded = _recorded_flags(info) if info else []
     if info:
         code = _stop(argparse.Namespace(now=args.now))
         if code != 0 and _runtime():
             raise SystemExit(code)  # still up; starting again would be a lie
-    return _start(_merge_flags(args, recorded))
+    return _start(_merge_flags(args, recorded, local))
 
 
 def _status(args) -> int:  # noqa: ARG001
@@ -615,54 +614,67 @@ def _status(args) -> int:  # noqa: ARG001
 # --------------------------------------------------------------------------- #
 
 
-def _add_server_args(parser: argparse.ArgumentParser,
+def _add_server_args(parser: argparse.ArgumentParser, local: LocalConfig,
                      explicit_only: bool = False) -> None:
     """`explicit_only` leaves every flag unset unless it was given, so the
     caller can tell "not mentioned" from "set to the default value"."""
     def default(value):
         return argparse.SUPPRESS if explicit_only else value
 
-    parser.add_argument("--host", default=default("127.0.0.1"),
-                        help="Bind address for a new server (TLS is a proxy's job; "
-                             "keep it local unless that proxy runs elsewhere, then "
-                             "0.0.0.0 serves localhost and the LAN address both)")
-    parser.add_argument("--port", type=int, default=default(8765))
+    hosts = ", ".join(local.server.allow_hosts) or "none"
+    parser.add_argument("--host", default=default(local.server.host or "127.0.0.1"),
+                        help="Bind address for a new server (default from "
+                             "config/local.json; TLS is a proxy's job)")
+    parser.add_argument("--port", type=int,
+                        default=default(local.server.port
+                                        if local.server.port is not None else 8765))
     parser.add_argument("--provider", choices=["ollama", "openai"],
-                        default=default("ollama"))
-    parser.add_argument("--model", default=default(os.environ.get("MINIAGENT_MODEL")))
+                        default=default(local.provider.name or "ollama"))
+    parser.add_argument("--model",
+                        default=default(os.environ.get("MINIAGENT_MODEL")
+                                        or local.provider.model))
     parser.add_argument("--base-url",
-                        default=default(os.environ.get("MINIAGENT_BASE_URL")))
+                        default=default(os.environ.get("MINIAGENT_BASE_URL")
+                                        or local.provider.base_url))
     parser.add_argument("--api-key",
                         default=default(os.environ.get("MINIAGENT_API_KEY")
                                         or os.environ.get("OPENAI_API_KEY")))
     parser.add_argument("--max-steps", type=int, default=default(12))
     parser.add_argument("--context-tokens", type=int,
-                        default=default(DEFAULT_CONTEXT_TOKENS),
+                        default=default(local.server.context_tokens
+                                        if local.server.context_tokens is not None
+                                        else DEFAULT_CONTEXT_TOKENS),
                         help="Context window compaction plans against; 0 disables it")
     parser.add_argument("--workspace", default=default("."))
     parser.add_argument("--no-stream", action="store_true", default=default(False))
     parser.add_argument("--no-auth", action="store_true", default=default(False),
                         help="Serve the browser UI with no token (trusted network only)")
     parser.add_argument("--allow-host", action="append",
-                        default=default(list(DEFAULT_ALLOW_HOSTS)),
+                        default=default(list(local.server.allow_hosts)),
                         metavar="NAME[:PORT]",
                         help="Extra Host header to accept, for a proxy in front "
-                             f"(repeatable; default: {', '.join(DEFAULT_ALLOW_HOSTS)})")
+                             f"(repeatable; default from config/local.json: {hosts})")
     parser.add_argument("--system-prompt", default=default(None))
     parser.add_argument("--tools", default=default(None))
     parser.add_argument("--verbose", action="store_true", default=default(False))
 
 
 def main() -> int:
+    try:
+        local = load_local_config()
+    except ConfigError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
     parser = argparse.ArgumentParser(
         description="Attach to, or manage, a miniagent server.")
     sub = parser.add_subparsers(dest="command", required=True)
 
     start = sub.add_parser("start", help="Start the server in the background")
-    _add_server_args(start)
+    _add_server_args(start, local)
 
     serve = sub.add_parser("serve", help="Start the server if needed, then attach")
-    _add_server_args(serve)
+    _add_server_args(serve, local)
     serve.add_argument("--takeover", action="store_true")
     serve.add_argument("task", nargs="?", help="First message")
 
@@ -673,7 +685,7 @@ def main() -> int:
 
     restart = sub.add_parser(
         "restart", help="Stop the server, then start it again with the same flags")
-    _add_server_args(restart, explicit_only=True)
+    _add_server_args(restart, local, explicit_only=True)
     restart.add_argument("--now", action="store_true",
                          help="Do not wait for a running turn before stopping")
 
@@ -692,7 +704,7 @@ def main() -> int:
         if args.command == "attach":
             return _attach(args)
         if args.command == "restart":
-            _restart(args)
+            _restart(args, local)
             return 0
         if args.command == "stop":
             return _stop(args)

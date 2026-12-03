@@ -20,6 +20,8 @@ from .config import (
     DEFAULT_PROMPT_PATH,
     DEFAULT_TOOLS_PATH,
     ConfigError,
+    LocalConfig,
+    load_local_config,
     load_text,
 )
 from .harness import Agent
@@ -28,8 +30,10 @@ from .tools import build_toolbox
 
 # Ollama serves an OpenAI-compatible API under /v1. Model capabilities are
 # reported by `GET /api/tags`; gemma4:12b lists "tools", which this harness needs.
-OLLAMA_BASE_URL = os.environ.get("MINIAGENT_BASE_URL", "http://10.20.30.99:11434/v1")
-OLLAMA_MODEL = os.environ.get("MINIAGENT_MODEL", "gemma4:12b")
+# These are generic fallbacks only: a LAN endpoint or a different model belongs
+# in the gitignored config/local.json (or MINIAGENT_BASE_URL / MINIAGENT_MODEL).
+OLLAMA_BASE_URL = "http://localhost:11434/v1"
+OLLAMA_MODEL = "gemma4:12b"
 
 OPENAI_BASE_URL = "https://api.openai.com/v1"
 OPENAI_MODEL = "gpt-4o-mini"
@@ -49,7 +53,7 @@ class BuiltAgent:
 
 def build_agent(
     *,
-    provider: str = "ollama",
+    provider: str | None = None,
     model: str | None = None,
     base_url: str | None = None,
     api_key: str | None = None,
@@ -70,7 +74,9 @@ def build_agent(
     prompt_text = load_text(prompt_path)
     toolbox = build_toolbox(Path(workspace), tools_path)
 
-    base_url, model, api_key = _connect(provider, model, base_url, api_key)
+    local = load_local_config()
+    provider = provider or local.provider.name or "ollama"
+    base_url, model, api_key = _connect(provider, model, base_url, api_key, local)
 
     agent = Agent(
         provider=OpenAICompatibleProvider(
@@ -92,14 +98,28 @@ def build_agent(
 
 
 def _connect(provider: str, model: str | None, base_url: str | None,
-             api_key: str | None) -> tuple[str, str, str | None]:
-    """Provider defaults, in one place. Adding one starts here."""
+             api_key: str | None,
+             local: LocalConfig) -> tuple[str, str, str | None]:
+    """Provider defaults, in one place. Adding one starts here.
+
+    Precedence is explicit argument, then environment, then `config/local.json`,
+    then the generic fallback. That is the same ordering every entry point uses
+    for its own defaults.
+    """
+    resolved_base = (base_url or os.environ.get("MINIAGENT_BASE_URL")
+                     or local.provider.base_url)
+    resolved_model = (model or os.environ.get("MINIAGENT_MODEL")
+                      or local.provider.model)
     if provider == "ollama":
         # Ollama ignores the key, but the Authorization header must be present.
-        return (base_url or OLLAMA_BASE_URL, model or OLLAMA_MODEL,
+        return (resolved_base or OLLAMA_BASE_URL,
+                resolved_model or OLLAMA_MODEL,
                 api_key or "ollama")
     if provider == "openai":
+        api_key = (api_key or os.environ.get("MINIAGENT_API_KEY")
+                   or os.environ.get("OPENAI_API_KEY"))
         if not api_key:
             raise ConfigError("no API key: set OPENAI_API_KEY or pass --api-key")
-        return base_url or OPENAI_BASE_URL, model or OPENAI_MODEL, api_key
+        return (resolved_base or OPENAI_BASE_URL,
+                resolved_model or OPENAI_MODEL, api_key)
     raise ConfigError(f"unknown provider {provider!r}; use ollama or openai")

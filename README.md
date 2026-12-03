@@ -20,6 +20,8 @@ miniagent/
 ├── lease.py         # who is allowed to drive a conversation
 ├── session.py       # the long-lived form of the pieces above
 ├── users.py         # the user list, and cookie logins that name one
+├── cron.py          # scheduled proactive messages, re-read from cron/task.json
+├── oauth.py         # Google sign-in, authorization-code flow, no dependencies
 ├── server.py        # HTTP: commands, SSE, the web UI, sign-in
 ├── attachments/     # what a turn may carry besides text
 │   ├── protocol.py  #   what a format is
@@ -30,8 +32,17 @@ miniagent/
 │   └── formats/     #   one module per kind; dropping one in registers it
 ├── web/             # index.html, login.html, app.js, manifest, sw.js, icons/
 config/
-├── system_prompt.md   # the policy text sent as the system message
-├── tools.json         # the schemas the model reads to choose a tool
+├── sample.local.json        # generic machine settings; copy to local.json
+├── local.json               # this deployment's addresses and endpoint (gitignored)
+├── sample.system_prompt.md  # neutral template for system_prompt.md
+├── system_prompt.md         # policy text sent as the system message (gitignored)
+├── cron_prompt.md           # prompt for the scheduled-jobs agent
+└── tools.json               # the schemas the model reads to choose a tool
+cron/
+├── sample.task.json         # committed example schedule
+└── task.json                # the live schedule (gitignored)
+tools/
+└── tls-dev/                 # throwaway local-CA rig (retired)
 main.py              # CLI: a conversation with the agent
 agentctl.py          # start, stop and attach to the server
 ```
@@ -173,7 +184,7 @@ python3 agentctl.py serve                 # start if needed, then attach
 ```
 
 `start` accepts the same flags as `main.py`, plus the web UI options
-(`--host 10.20.30.170 --allow-host <name>`, see below). Running
+(`--host 192.168.1.20 --allow-host <name>`, see below). Running
 `python3 -m miniagent.server` directly is the foreground form: it blocks the
 terminal, and is meant for debugging the server itself.
 
@@ -181,7 +192,7 @@ To reach one server from both the machine itself and the LAN, bind every
 interface with `--host 0.0.0.0` (or `::`). The `Host` guard then also accepts
 the machine's own hostname and interface addresses, so
 `http://localhost:8765` and `http://<lan-ip>:8765` both work. A specific bind
-address only listens there: `--host 10.20.30.170` will not answer on
+address only listens there: `--host 192.168.1.20` will not answer on
 `localhost`. There is still no TLS or password, so keep this to a trusted
 network.
 
@@ -200,11 +211,11 @@ needs the server running to talk to the agent.
 ### HTTPS behind a reverse proxy (SWAG)
 
 The server stays plain HTTP and knows nothing about certificates; SWAG (nginx +
-Let's Encrypt) terminates TLS for `franky.binzhu1070.com` and proxies to it. The
+Let's Encrypt) terminates TLS for `agent.example.com` and proxies to it. The
 server must answer to the name the proxy forwards:
 
 ```
-python3 agentctl.py restart --host 0.0.0.0 --allow-host franky.binzhu1070.com
+python3 agentctl.py restart --host 0.0.0.0 --allow-host agent.example.com
 ```
 
 `--host 0.0.0.0` is only needed when SWAG runs on another machine or in a
@@ -219,7 +230,7 @@ the `Host` name and must not buffer `/events`, the SSE stream the page lives on:
 server {
     listen 443 ssl;
     listen [::]:443 ssl;
-    server_name franky.*;
+    server_name agent.example.com;
 
     include /config/nginx/ssl.conf;
 
@@ -228,7 +239,7 @@ server {
     location / {
         include /config/nginx/proxy.conf;
         include /config/nginx/resolver.conf;
-        set $upstream_app 10.20.30.170;
+        set $upstream_app 192.168.1.20;
         set $upstream_port 8765;
         set $upstream_proto http;
         proxy_pass $upstream_proto://$upstream_app:$upstream_port;
@@ -340,17 +351,17 @@ nothing installed. Put the JSON file the Google console downloads in the
 project root:
 
 ```
-client_secret_960290464207-….apps.googleusercontent.com.json
+client_secret_<client-id>.apps.googleusercontent.com.json
 ```
 
 It is gitignored, and it is a credential: the server reads it at startup and
 never serves it. `MINIAGENT_GOOGLE_CLIENT=/path/to/file.json` overrides where
 to look. In the console, the OAuth client is a **Web application** with
 
-* **Authorized JavaScript origins:** `https://franky.binzhu1070.com`
-* **Authorized redirect URIs:** `https://franky.binzhu1070.com/login/google`
+* **Authorized JavaScript origins:** `https://agent.example.com`
+* **Authorized redirect URIs:** `https://agent.example.com/login/google`
   (keep `http://localhost:8765/login/google` too if you still sign in locally)
-* **Authorized domains** on the consent screen: `binzhu1070.com`
+* **Authorized domains** on the consent screen: `example.com`
 
 Both URI lists must match the browser exactly, and the app has to be published
 (or the account added as a test user) before anyone else can sign in.
@@ -361,13 +372,13 @@ whatever its provider, because a button there would sign in with no password:
 
 ```
 users: 0 can sign in at /login
-sign-in: Google (https://franky.binzhu1070.com/login/google)
+sign-in: Google (https://agent.example.com/login/google)
 ```
 
 The URI printed there is the one the browser is sent back to, and the one that
 decides whether cookies carry `Secure`. The downloaded client file is only a
 snapshot of the console: when it lists several URIs an `https` one wins, and
-`MINIAGENT_GOOGLE_REDIRECT=https://franky.binzhu1070.com/login/google` settles
+`MINIAGENT_GOOGLE_REDIRECT=https://agent.example.com/login/google` settles
 it explicitly without re-downloading anything.
 
 **A Google sign-in is a way into an account you already have, not a way to
@@ -376,7 +387,7 @@ to disk. To let someone in, add a row with their email; the first time they
 sign in it gains their account's `sub`:
 
 ```json
-{"id": "carol", "name": "Carol", "email": "carol@gmail.com"}
+{"id": "carol", "name": "Carol Example", "email": "carol@example.com"}
 ```
 
 The `id` is this server's own key: it names the transcript and the uploads
@@ -385,8 +396,8 @@ in the account's `sub` as `subject`, and finds an existing row by `subject`
 first, then by the verified email, and refuses when neither matches:
 
 ```json
-{"id": "bin", "name": "Bin Zhu", "email": "…@gmail.com",
- "provider": "google", "subject": "107169972241489462584"}
+{"id": "carol", "name": "Carol Example", "email": "carol@example.com",
+ "provider": "google", "subject": "<google-sub>"}
 ```
 
 So a chat from the picker days, or an account you added by hand, is resumed
@@ -454,7 +465,7 @@ much smaller is fine — a working budget like 32k keeps every turn fast even on
 a model loaded with 256k. Ask the server what it is really running:
 
 ```bash
-curl -s http://10.20.30.99:11434/api/ps | grep -o '"context_length":[0-9]*'
+curl -s http://192.168.1.10:11434/api/ps | grep -o '"context_length":[0-9]*'
 ```
 
 ```bash
@@ -466,11 +477,13 @@ Compaction runs at the start of a turn, under the turn lock: nothing is
 mid-flight, the request about to be sent is the one that would have been too
 big, and a transcript restored from disk is trimmed before it is sent again.
 
-### Default: the Ollama box on the LAN
+### Default: Ollama
 
-`--provider ollama` is the default and points at `http://10.20.30.99:11434/v1`
-with model `gemma4:12b`. Ollama serves an OpenAI-compatible API under `/v1`,
-which is why the same provider class drives it and OpenAI alike:
+`--provider ollama` is the default. The generic fallback is
+`http://localhost:11434/v1` with model `gemma4:12b`; a LAN endpoint or a
+different default model belongs in the gitignored `config/local.json`. Ollama
+serves an OpenAI-compatible API under `/v1`, which is why the same provider
+class drives it and OpenAI alike:
 
 ```bash
 python3 main.py "list this folder and summarise what it does"
@@ -485,7 +498,7 @@ A model only works here if it was loaded with tool support. Check what the
 server reports:
 
 ```bash
-curl -s http://10.20.30.99:11434/api/tags | grep -o '"capabilities":[^]]*]'
+curl -s http://192.168.1.10:11434/api/tags | grep -o '"capabilities":[^]]*]'
 ```
 
 `gemma4:12b` lists `completion, vision, audio, tools, thinking`; the `tools`
@@ -510,17 +523,41 @@ Useful flags: `--max-steps` (budget), `--workspace` (tool sandbox root),
 
 ### Configuration files
 
-Two things are configuration, not logic, and live in `config/`:
+Configuration lives in `config/`; the live schedule lives in `cron/`:
 
 | File | What it is | Why it is a file |
 | --- | --- | --- |
-| `system_prompt.md` | the policy text sent as the system message | you tune it constantly; diffs should be readable |
+| `sample.local.json` | a generic template for `local.json` | shows the shape without committing real addresses |
+| `local.json` | this machine's bind address, allowed host names, provider endpoint, model, and Google redirect | local to one deployment, so it is gitignored |
+| `sample.system_prompt.md` | a neutral template for `system_prompt.md` | lets a fresh clone start without committing one deployment's persona |
+| `system_prompt.md` | the policy text sent as the system message | you tune it constantly; kept out of the repo so the persona stays local |
 | `tools.json` | name, description, parameters for each tool | this is the JSON the model reads when choosing |
+| `cron/sample.task.json` | a generic example schedule | the live schedule is personal and stays in `cron/task.json` (gitignored) |
 
-Both are loaded at startup and passed explicitly into `Agent` / `build_toolbox`.
-A missing, empty, or malformed file is a **startup error** (`ConfigError`, exit
-2), never a silent fall back to built-in defaults — otherwise you spend an hour
-wondering why your prompt edits do nothing.
+The prompt and tool files are loaded at startup and passed explicitly into
+`Agent` / `build_toolbox`. A missing, empty, or malformed file is a **startup
+error** (`ConfigError`, exit 2), never a silent fall back to built-in defaults —
+otherwise you spend an hour wondering why your prompt edits do nothing.
+
+Start machine-local copies from the templates:
+
+```bash
+cp config/sample.local.json config/local.json
+cp config/sample.system_prompt.md config/system_prompt.md
+cp cron/sample.task.json cron/task.json
+```
+
+The system prompt is required: without `config/system_prompt.md` (or a
+`--system-prompt` path) startup fails with `ConfigError`.
+
+For values it defines, precedence is CLI flag, then `MINIAGENT_*` environment
+variable, then `config/local.json`, then the generic fallback. The file is
+optional: without it the server stays on `127.0.0.1:8765` and points at
+`http://localhost:11434/v1`. A malformed `local.json` is a startup error, so a
+typo is never silently ignored.
+
+The live `cron/task.json` is gitignored for the same reason; `cron/sample.task.json`
+is the committed shape.
 
 ```bash
 python3 main.py --system-prompt /tmp/strict.md "..."

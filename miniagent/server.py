@@ -58,7 +58,12 @@ from .attachments import (
     capabilities,
 )
 from .compaction import DEFAULT_CONTEXT_TOKENS, Compactor
-from .config import DEFAULT_CRON_PROMPT_PATH, PROJECT_ROOT, ConfigError
+from .config import (
+    DEFAULT_CRON_PROMPT_PATH,
+    PROJECT_ROOT,
+    ConfigError,
+    load_local_config,
+)
 from .conversation import Conversation, FileTranscriptStore
 from .cron import Cron
 from .session import Session
@@ -504,8 +509,8 @@ class Handler(BaseHTTPRequestHandler):
                                   bool(profile.get("email_verified")))
             if known is None:
                 return self._google_failed(
-                    f"{who['email'] or 'that Google account'} is not a user on "
-                    "this server — add it to users.json and restart"
+                    "you are authenticated, but you do not have an account on "
+                    "this server. Access denied"
                 )
             # The id in `users.json` stays the key: it names the transcript and
             # the uploads directory, so it does not move when the sign-in
@@ -1094,18 +1099,35 @@ def _allowed_hosts(host: str, port: int, extra: list[str]) -> set[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Machine-local defaults come from config/local.json. Reading them before
+    # argparse lets the flags and their help text describe this deployment.
+    try:
+        local = load_local_config()
+    except ConfigError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
     parser = argparse.ArgumentParser(
         prog="python -m miniagent.server",
         description="Run the agent as a server with one long-lived session.",
     )
-    parser.add_argument("--host", default="127.0.0.1",
-                        help="Bind address (default 127.0.0.1; no TLS, so keep it local). "
-                             "Use 0.0.0.0 to answer on localhost and the LAN address both")
-    parser.add_argument("--port", type=int, default=8765, help="0 picks a free port")
+    parser.add_argument("--host", default=local.server.host or "127.0.0.1",
+                        help="Bind address (default from config/local.json, else "
+                             "127.0.0.1; no TLS, so keep it local). Use 0.0.0.0 to "
+                             "answer on localhost and the LAN address both")
+    parser.add_argument("--port", type=int,
+                        default=(local.server.port if local.server.port is not None
+                                 else 8765),
+                        help="0 picks a free port")
     parser.add_argument("--runtime-dir", default=None)
-    parser.add_argument("--provider", choices=["ollama", "openai"], default="ollama")
-    parser.add_argument("--model", default=os.environ.get("MINIAGENT_MODEL"))
-    parser.add_argument("--base-url", default=os.environ.get("MINIAGENT_BASE_URL"))
+    parser.add_argument("--provider", choices=["ollama", "openai"],
+                        default=local.provider.name or "ollama")
+    parser.add_argument("--model",
+                        default=os.environ.get("MINIAGENT_MODEL")
+                        or local.provider.model)
+    parser.add_argument("--base-url",
+                        default=os.environ.get("MINIAGENT_BASE_URL")
+                        or local.provider.base_url)
     parser.add_argument("--api-key",
                         default=os.environ.get("MINIAGENT_API_KEY")
                         or os.environ.get("OPENAI_API_KEY"))
@@ -1113,8 +1135,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--workspace", default=".")
     parser.add_argument("--no-stream", action="store_true")
     parser.add_argument("--context-tokens", type=int,
-                        default=os.environ.get("MINIAGENT_CONTEXT_TOKENS",
-                                               DEFAULT_CONTEXT_TOKENS),
+                        default=os.environ.get(
+                            "MINIAGENT_CONTEXT_TOKENS",
+                            local.server.context_tokens
+                            if local.server.context_tokens is not None
+                            else DEFAULT_CONTEXT_TOKENS),
                         help="Context window to plan against; history is summarised "
                              "at 80%% of it. 0 disables compaction.")
     parser.add_argument("--system-prompt", default=None)
@@ -1123,15 +1148,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-auth", action="store_true",
                         help="Compatibility flag. The web UI always signs in through "
                              "/login now; the bearer token stays required by agentctl.")
-    parser.add_argument("--allow-host", action="append", default=[], metavar="NAME[:PORT]",
+    parser.add_argument("--allow-host", action="append",
+                        default=list(local.server.allow_hosts),
+                        metavar="NAME[:PORT]",
                         help="Extra Host header to accept, for a proxy in front "
-                             "(repeatable)")
+                             "(repeatable; default from config/local.json)")
     args = parser.parse_args(argv)
 
     # Read before the bind, so a malformed client file is an error at startup
     # rather than a login page that has quietly lost its Google door.
     try:
-        google = oauth.load()
+        google = oauth.load(default_path=local.google.client_secret,
+                            redirect=local.google.redirect)
     except ConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

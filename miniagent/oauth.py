@@ -95,21 +95,26 @@ class Client:
         return urllib.parse.urlsplit(self.redirect_uri).scheme == "https"
 
 
-def load(path: str | Path | None = None) -> Client | None:
+def load(path: str | Path | None = None,
+         default_path: str | Path | None = None,
+         redirect: str | None = None) -> Client | None:
     """Read the console's JSON file, or return `None` when there is none.
 
     An explicit path wins, then `MINIAGENT_GOOGLE_CLIENT`, then the project
-    root (the console's own filename, or `client_secret.json`). `None` is not
-    an error: it is a server without Google sign-in.
+    root (the console's own filename, or `client_secret.json`).
+    `default_path` is the value from `config/local.json`, so it sits between
+    the environment and the project-root search. `None` is not an error: it is
+    a server without Google sign-in.
 
     The file may list several redirect URIs (localhost for development, the
     public name for deployment). `MINIAGENT_GOOGLE_REDIRECT` picks one
-    explicitly; otherwise an `https` URI wins, because a client with both is a
-    deployment behind TLS, not a laptop. The file is only a snapshot of the
-    console, so the override may name a URI this copy has not seen yet — the
-    console, not the file, is what Google checks.
+    explicitly, then `redirect` from `config/local.json`; otherwise an `https`
+    URI wins, because a client with both is a deployment behind TLS, not a
+    laptop. The file is only a snapshot of the console, so the override may
+    name a URI this copy has not seen yet — the console, not the file, is what
+    Google checks.
     """
-    target = _resolve(path)
+    target = _resolve(path, default_path)
     if target is None:
         return None
     try:
@@ -134,20 +139,22 @@ def load(path: str | Path | None = None) -> Client | None:
     return Client(
         client_id=client_id,
         client_secret=client_secret,
-        redirect_uri=_pick_redirect(redirects, target),
+        redirect_uri=_pick_redirect(redirects, target, redirect),
         auth_uri=str(section.get("auth_uri") or AUTH_URI),
         token_uri=str(section.get("token_uri") or TOKEN_URI),
     )
 
 
-def _pick_redirect(redirects: list[str], source: Path) -> str:
+def _pick_redirect(redirects: list[str], source: Path,
+                   default: str | None = None) -> str:
     """Which of the file's URIs the browser is sent back to.
 
     Both are valid graphs, and picking wrongly is silent until Google answers
     `redirect_uri_mismatch` or the browser lands on a host it cannot reach, so
     the choice is made in one place and printed at startup.
     """
-    wanted = os.environ.get("MINIAGENT_GOOGLE_REDIRECT", "").strip()
+    wanted = (os.environ.get("MINIAGENT_GOOGLE_REDIRECT", "").strip()
+              or (default or "").strip())
     if wanted:
         parts = urllib.parse.urlsplit(wanted)
         if parts.scheme not in {"http", "https"} or not parts.netloc:
@@ -165,12 +172,18 @@ def _pick_redirect(redirects: list[str], source: Path) -> str:
     return redirects[0]
 
 
-def _resolve(path: str | Path | None) -> Path | None:
+def _resolve(path: str | Path | None,
+             default_path: str | Path | None = None) -> Path | None:
     if path:
         return Path(path)
     named = os.environ.get("MINIAGENT_GOOGLE_CLIENT")
     if named:
         return Path(named)
+    if default_path:
+        # A path in config/local.json is written relative to the project root,
+        # not to wherever the command happened to be run from.
+        configured = Path(default_path)
+        return configured if configured.is_absolute() else PROJECT_ROOT / configured
     plain = PROJECT_ROOT / "client_secret.json"
     if plain.is_file():
         return plain

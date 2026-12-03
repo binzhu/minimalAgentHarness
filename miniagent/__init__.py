@@ -28,7 +28,10 @@ from .attachments import (
 from .config import (
     DEFAULT_PROMPT_PATH,
     DEFAULT_TOOLS_PATH,
+    LOCAL_CONFIG_PATH,
     ConfigError,
+    LocalConfig,
+    load_local_config,
     load_text,
     load_tool_schemas,
 )
@@ -75,7 +78,9 @@ __all__ = [
     "EventBus",
     "FileTranscriptStore",
     "LEASE_TTL",
+    "LOCAL_CONFIG_PATH",
     "Lease",
+    "LocalConfig",
     "MAX_DOC_BYTES",
     "MAX_IMAGE_BYTES",
     "MAX_TURN_FILES",
@@ -95,6 +100,7 @@ __all__ = [
     "build_toolbox",
     "capabilities",
     "estimate_tokens",
+    "load_local_config",
     "load_text",
     "load_tool_schemas",
 ]

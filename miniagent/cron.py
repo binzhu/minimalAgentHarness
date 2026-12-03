@@ -29,7 +29,8 @@ Best effort by design, which is why it is all skips rather than queues:
   a fresh chance.
 
 `cron/task.json` is re-read every tick, so editing tasks or the interval needs
-no restart.
+no restart. It is gitignored because the schedule is personal;
+`cron/sample.task.json` is the committed example.
 """
 
 from __future__ import annotations

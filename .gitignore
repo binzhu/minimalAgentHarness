@@ -2,6 +2,11 @@ notes/*
 __pycache__
 .miniagent/
 config/system_prompt.md
+# Machine-specific settings: LAN address, public host name, model endpoint.
+# Copy config/sample.local.json to config/local.json and edit that copy.
+config/local.json
+# The live schedule is personal. cron/sample.task.json is the committed shape.
+cron/task.json
 # The Google OAuth client the console downloads. It holds a secret, so it is a
 # credential like a password, not configuration to commit.
 client_secret*.json

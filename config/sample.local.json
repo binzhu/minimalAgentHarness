@@ -1,0 +1,17 @@
+{
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8765,
+    "allow_hosts": [],
+    "context_tokens": 8192
+  },
+  "provider": {
+    "name": "ollama",
+    "base_url": "http://localhost:11434/v1",
+    "model": "gemma4:12b"
+  },
+  "google": {
+    "client_secret": null,
+    "redirect": null
+  }
+}

@@ -2,7 +2,7 @@
 # Mint a throwaway CA and a server certificate for testing the PWA on a phone.
 #
 #   tools/tls-dev/gen.sh              # uses the LAN address it detects
-#   tools/tls-dev/gen.sh 10.20.30.17  # or name it explicitly
+#   tools/tls-dev/gen.sh 192.168.1.20 # or name it explicitly
 #   tools/tls-dev/gen.sh --force      # also re-mint the CA (phone must re-trust)
 #
 # Everything is written to $MINIAGENT_TLS_DIR (default: <repo>/.miniagent/tls),
@@ -35,7 +35,7 @@ if [ -z "$lan" ]; then
     awk '{for (i = 1; i <= NF; i++) if ($i == "src") { print $(i + 1); exit }}')
 fi
 if [ -z "$lan" ]; then
-  echo "gen.sh: cannot detect a LAN address; pass one: gen.sh 10.20.30.170" >&2
+  echo "gen.sh: cannot detect a LAN address; pass one: gen.sh 192.168.1.20" >&2
   exit 1
 fi
 

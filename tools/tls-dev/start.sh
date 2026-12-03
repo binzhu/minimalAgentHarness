@@ -26,7 +26,7 @@ if [ -z "$lan" ]; then
     awk '{for (i = 1; i <= NF; i++) if ($i == "src") { print $(i + 1); exit }}')
 fi
 if [ -z "$lan" ]; then
-  echo "start.sh: cannot detect a LAN address; pass one: start.sh 10.20.30.170" >&2
+  echo "start.sh: cannot detect a LAN address; pass one: start.sh 192.168.1.20" >&2
   exit 1
 fi
 

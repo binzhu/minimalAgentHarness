@@ -1,8 +1,8 @@
 {
-  "interval": "5m",
+  "interval": "30m",
   "tasks": [
     {
-      "id": "good-morning",
+      "id": "morning-greeting",
       "user": "all",
       "when": {
         "at": "09:00"
@@ -10,8 +10,8 @@
       "action": "Send the user one short good-morning message. One or two sentences, warm but not gushing, nothing else."
     },
     {
-      "id": "saturday-status",
-      "user": "bin",
+      "id": "weekly-summary",
+      "user": "all",
       "when": {
         "at": "17:00",
         "day": "sat"

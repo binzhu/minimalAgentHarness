@@ -23,7 +23,13 @@ import argparse
 import os
 import sys
 
-from miniagent import DEFAULT_PROMPT_PATH, DEFAULT_TOOLS_PATH, Agent, ConfigError
+from miniagent import (
+    DEFAULT_PROMPT_PATH,
+    DEFAULT_TOOLS_PATH,
+    Agent,
+    ConfigError,
+    load_local_config,
+)
 from miniagent.app import build_agent
 
 BOLD, DIM, RESET = "\033[1m", "\033[2m", "\033[0m"
@@ -122,13 +128,26 @@ def show_context(agent: Agent) -> None:
 
 
 def main() -> int:
+    # Local values are read before argparse so its defaults and its help text
+    # describe this machine, not a generic one.
+    try:
+        local = load_local_config()
+    except ConfigError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
     parser = argparse.ArgumentParser(description="A minimal agent harness.")
     parser.add_argument("task", nargs="?",
                         help="First message. Omit it to start with an empty conversation")
-    parser.add_argument("--provider", choices=["ollama", "openai"], default="ollama",
-                        help="'ollama' = LAN Ollama with local defaults")
-    parser.add_argument("--model", default=os.environ.get("MINIAGENT_MODEL"))
-    parser.add_argument("--base-url", default=os.environ.get("MINIAGENT_BASE_URL"))
+    parser.add_argument("--provider", choices=["ollama", "openai"],
+                        default=local.provider.name or "ollama",
+                        help="'ollama' = Ollama endpoint from config/local.json")
+    parser.add_argument("--model",
+                        default=os.environ.get("MINIAGENT_MODEL")
+                        or local.provider.model)
+    parser.add_argument("--base-url",
+                        default=os.environ.get("MINIAGENT_BASE_URL")
+                        or local.provider.base_url)
     parser.add_argument("--api-key", default=os.environ.get("MINIAGENT_API_KEY") or os.environ.get("OPENAI_API_KEY"))
     parser.add_argument("--max-steps", type=int, default=12)
     parser.add_argument("--workspace", default=".", help="Directory the tools are confined to")
