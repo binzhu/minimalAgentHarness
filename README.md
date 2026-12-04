@@ -176,10 +176,14 @@ python3 agentctl.py stop                  # graceful; waits for a running turn
 python3 agentctl.py stop --now            # don't wait
 ```
 
-`restart` relaunches the server with the flags it was started with, so a
-server on a LAN address stays there; any flag you pass overrides the remembered
-one (`restart --now --port 9000`). Pass a flag only to change it — restarting
-with no arguments is the same server, not `start`'s defaults.
+`restart` re-reads `config/local.json`, so editing the endpoint, model, host or
+context there takes effect on the next restart. The server reads that file
+itself and `agentctl` passes only flags it was actually given, so a normal
+launch is just `python3 -m miniagent.server` and `ps` shows overrides rather
+than a copy of the config. Flags the file cannot express (`--workspace`,
+`--max-steps`, `--system-prompt`, `--tools`) are carried over from the running
+server when they differ from their defaults, and any flag you pass overrides
+both (`restart --now --port 9000`).
 
 Attaching is a separate, explicit command — closing that terminal leaves the
 session running:
@@ -190,7 +194,8 @@ python3 agentctl.py serve                 # start if needed, then attach
 ```
 
 `start` accepts the same flags as `main.py`, plus the web UI options
-(`--host 192.168.1.20 --allow-host <name>`, see below). Running
+(`--host 192.168.1.20 --allow-host <name>`, see below), and passes on only the
+ones you give it — everything else comes from `config/local.json`. Running
 `python3 -m miniagent.server` directly is the foreground form: it blocks the
 terminal, and is meant for debugging the server itself.
 

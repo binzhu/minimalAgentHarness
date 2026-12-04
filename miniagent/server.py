@@ -1279,8 +1279,8 @@ def main(argv: list[str] | None = None) -> int:
         pid=os.getpid(),
         model=built.model,
         started_at=operator.session.started_at,
-        # How this server was launched, so `agentctl restart` can relaunch it
-        # the same way instead of falling back to `start`'s defaults.
+        # How this server was launched, so `agentctl restart` can carry over
+        # flags `config/local.json` cannot express (config itself is re-read).
         flags=sys.argv[1:],
         version=1,
     )

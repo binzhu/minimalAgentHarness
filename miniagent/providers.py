@@ -22,10 +22,12 @@ fragments on the way there through `on_delta(kind, text)`.
 from __future__ import annotations
 
 import json
+import socket
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from typing import Callable, Protocol
+from urllib.parse import urlsplit
 
 DeltaHandler = Callable[[str, str], None]  # (kind: "content"|"reasoning", fragment)
 
@@ -109,6 +111,10 @@ class OpenAICompatibleProvider:
         # first request, and each loop step is a fresh round trip.
         self.timeout = timeout
         self.stream = stream
+        # A separate, short budget for the TCP handshake. `urlopen`'s timeout
+        # also covers reads, so a host that drops SYNs would otherwise leave
+        # the page on its typing dots until the kernel gives up (minutes).
+        self.connect_timeout = 5.0
 
     # -- public API --------------------------------------------------------- #
 
@@ -170,6 +176,7 @@ class OpenAICompatibleProvider:
         thoughts: list[str] = []
         calls: dict[int, dict] = {}  # index -> {id, name, arguments}
 
+        self._check_reachable()
         try:
             with urllib.request.urlopen(self._request(payload), timeout=self.timeout) as response:
                 # Each event is a line like `data: {...}`, then a blank line;
@@ -254,7 +261,29 @@ class OpenAICompatibleProvider:
             method="POST",
         )
 
+    def _check_reachable(self) -> None:
+        """Fail quickly when the endpoint is a black hole.
+
+        One short TCP connect separates "is anything there?" from "is the
+        model still thinking?". The latter keeps the generous `timeout`; the
+        former becomes a prompt ProviderError the chat can show.
+        """
+        parts = urlsplit(self.base_url)
+        if not parts.hostname:
+            return
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+        try:
+            with socket.create_connection(
+                (parts.hostname, port), timeout=self.connect_timeout
+            ):
+                pass
+        except OSError as exc:
+            raise ProviderError(
+                f"could not reach {self.base_url}: {exc}"
+            ) from exc
+
     def _post(self, payload: dict) -> dict:
+        self._check_reachable()
         try:
             with urllib.request.urlopen(self._request(payload), timeout=self.timeout) as response:
                 return json.loads(response.read().decode("utf-8"))

@@ -9,7 +9,7 @@ the whole point — closing your terminal must not close the session.
     python3 agentctl.py serve                 # start if needed, then attach
     python3 agentctl.py serve "summarise this repo"
     python3 agentctl.py status                # state, owner, context size
-    python3 agentctl.py restart               # stop, then start again, same flags
+    python3 agentctl.py restart               # stop, then start from config/local.json
     python3 agentctl.py stop                  # graceful: waits for the turn
     python3 agentctl.py stop --now            # don't wait
 
@@ -413,25 +413,24 @@ def _session_loop(base: str, token: str, lease: str, since: int,
 
 
 def _server_argv(args) -> list[str]:
-    argv = [sys.executable, "-m", "miniagent.server",
-            "--host", args.host, "--port", str(args.port),
-            "--provider", args.provider, "--max-steps", str(args.max_steps),
-            "--workspace", args.workspace]
-    for flag, value in (("--model", args.model), ("--base-url", args.base_url),
-                        ("--api-key", args.api_key),
-                        ("--system-prompt", args.system_prompt),
-                        ("--tools", args.tools)):
+    """Only the flags this launch was actually given. The server reads
+    `config/local.json` itself, so a normal start is just the module name and
+    `ps` shows the overrides someone asked for, not a copy of the config."""
+    argv = [sys.executable, "-m", "miniagent.server"]
+    for name in ("host", "port", "provider", "max_steps", "workspace",
+                 "context_tokens"):
+        value = getattr(args, name, None)
+        if value is not None:
+            argv += ["--" + name.replace("_", "-"), str(value)]
+    for name in ("model", "base_url", "api_key", "system_prompt", "tools"):
+        value = getattr(args, name, None)
         if value:
-            argv += [flag, value]
-    argv += ["--context-tokens", str(args.context_tokens)]
-    if args.no_auth:
-        argv.append("--no-auth")
-    for name in dict.fromkeys(args.allow_host):
-        argv += ["--allow-host", name]
-    if args.no_stream:
-        argv.append("--no-stream")
-    if args.verbose:
-        argv.append("--verbose")
+            argv += ["--" + name.replace("_", "-"), value]
+    for name in ("no_auth", "no_stream", "verbose"):
+        if getattr(args, name, False):
+            argv.append("--" + name.replace("_", "-"))
+    for host in getattr(args, "allow_host", None) or []:
+        argv += ["--allow-host", host]
     return argv
 
 
@@ -570,14 +569,41 @@ def _recorded_flags(info: dict) -> list[str]:
     return flags + (["--no-auth"] if code == 200 else [])
 
 
+# Settings `config/local.json` owns. They are never carried across a restart:
+# the server reads the current file itself, so editing the config and
+# restarting does what it says.
+_CONFIG_BACKED = frozenset({
+    "host", "port", "provider", "model", "base_url",
+    "context_tokens", "allow_host",
+})
+
+# Flags kept for compatibility that no longer change anything. They are not
+# remembered, so they do not turn up in `ps` forever after one old launch.
+_NOOP_FLAGS = frozenset({"no_auth"})
+
+
 def _merge_flags(args, recorded: list[str],
                  local: LocalConfig) -> argparse.Namespace:
-    """The old server's flags, with whatever was given on this command line
-    applied on top. `recorded` may hold flags this version no longer knows, so
-    parsing is lenient and unknown ones are dropped rather than fatal."""
-    parser = argparse.ArgumentParser(add_help=False)
-    _add_server_args(parser, local)
-    merged = parser.parse_known_args(recorded)[0]
+    """The flags to relaunch with, not a resolved copy of the config: whatever
+    this command line gave, plus the old server's flags that the config file
+    does not cover and that actually differ from the defaults. `recorded` may
+    hold flags this version no longer knows, so parsing is lenient and unknown
+    ones are dropped rather than fatal."""
+    explicit = argparse.ArgumentParser(add_help=False)
+    _add_server_args(explicit, local, explicit_only=True)
+    remembered = explicit.parse_known_args(recorded)[0]
+
+    fallback = argparse.ArgumentParser(add_help=False)
+    _add_server_args(fallback, local)
+    defaults = vars(fallback.parse_args([]))
+
+    merged = argparse.Namespace()
+    for name, value in vars(remembered).items():
+        if name in _CONFIG_BACKED or name in _NOOP_FLAGS:
+            continue
+        if defaults.get(name) == value:
+            continue  # a default an old launch recorded, not an instruction
+        setattr(merged, name, value)
     for name, value in vars(args).items():
         if name not in {"command", "now"}:  # restart's own options
             setattr(merged, name, value)
@@ -671,10 +697,10 @@ def main() -> int:
     sub = parser.add_subparsers(dest="command", required=True)
 
     start = sub.add_parser("start", help="Start the server in the background")
-    _add_server_args(start, local)
+    _add_server_args(start, local, explicit_only=True)
 
     serve = sub.add_parser("serve", help="Start the server if needed, then attach")
-    _add_server_args(serve, local)
+    _add_server_args(serve, local, explicit_only=True)
     serve.add_argument("--takeover", action="store_true")
     serve.add_argument("task", nargs="?", help="First message")
 
@@ -684,7 +710,7 @@ def main() -> int:
     attach.add_argument("task", nargs="?", help="First message")
 
     restart = sub.add_parser(
-        "restart", help="Stop the server, then start it again with the same flags")
+        "restart", help="Stop the server, then start it again from config/local.json")
     _add_server_args(restart, local, explicit_only=True)
     restart.add_argument("--now", action="store_true",
                          help="Do not wait for a running turn before stopping")

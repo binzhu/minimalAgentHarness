@@ -16,6 +16,7 @@ retries, streaming, persistence, sub-agents, and cost accounting.
 from __future__ import annotations
 
 import json
+import sys
 import time
 from dataclasses import dataclass, field
 from math import ceil
@@ -317,6 +318,9 @@ class Agent:
                     reasoning_effort=reasoning_effort,
                 )
             except ProviderError as exc:
+                # The event is for the page; a failed turn is rolled back there,
+                # so the server log is the durable record of why it failed.
+                print(f"provider error: {exc}", file=sys.stderr, flush=True)
                 self._emit("error", message=str(exc))
                 return AgentResult(
                     text="", messages=self.messages, steps=step,

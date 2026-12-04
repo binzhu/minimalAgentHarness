@@ -456,7 +456,15 @@
       turn = null;
       // A failed turn is rolled back on the server, so what is on screen is no
       // longer what the transcript holds; re-read rather than patch it up.
-      if (!ev.ok) resync();
+      // The error event that arrived just before this one is part of what the
+      // re-read replaces, so pass it along to be drawn after the transcript.
+      // A provider failure's raw text is a URL and a socket exception; that is
+      // in the server log now, and the chat gets a sentence a person can read.
+      if (!ev.ok) {
+        resync(ev.stop_reason === "provider_error"
+          ? "Model provider failed."
+          : ev.error);
+      }
     },
 
     reset() {
@@ -541,7 +549,7 @@
   // The only way back to the server's state: read the transcript, then listen
   // from where it says to start. Used on load, after a gap, after a rolled-back
   // turn, and when the stream drops (a restarted server reuses sequence numbers).
-  async function resync() {
+  async function resync(failure) {
     if (resyncing || closing) return;
     resyncing = true;
     setState("loading", "busy");
@@ -554,6 +562,10 @@
       turn = null;
       setBusy(!!data.busy);
       setState(data.busy ? "working" : "ready", data.busy ? "busy" : "ok");
+      // A failed turn is rolled back, so the transcript has no trace of why
+      // it failed. Keep the message the server sent with `turn_end` visible
+      // after the log has been replaced.
+      if (failure) append(el("div", "msg error", failure));
       log.scrollTop = log.scrollHeight;
       // While a turn runs, `since` is the start of that turn and the transcript
       // stops short of it — so the turn arrives once, from the stream.
