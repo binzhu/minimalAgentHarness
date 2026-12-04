@@ -45,6 +45,7 @@ tools/
 └── tls-dev/                 # throwaway local-CA rig (retired)
 websearch/
 ├── base.py                  # the interface: SearchRequest, SearchResult, SearchProvider
+├── contextdev.py            # Context.dev backend (one file per provider)
 ├── serpapi.py               # SerpApi backend (one file per provider)
 ├── registry.py              # provider name → class
 ├── sample.config.json       # committed template; copy to config.json
@@ -655,17 +656,23 @@ on load so the unused blocks can stay as comments:
 {
   "serper": { "api_key": "..." }
   // "serp": { "api_key": "..." }
+  // "contextdev": { "api_key": "" }
 }
 ```
 
-Two providers are implemented: `serper` (serper.dev) and `serp` (SerpApi).
-They are different services with different keys — a Serper key is 40 hex
-characters and goes to serper.dev; a SerpApi key is 32 and comes from
-serpapi.com. A key from one is rejected by the other.
+Three providers are implemented: `serper` (serper.dev), `serp` (SerpApi), and
+`contextdev` (context.dev). They are different services with different keys —
+a Serper key is 40 hex characters and goes to serper.dev; a SerpApi key is 32
+and comes from serpapi.com; a Context.dev key comes from
+context.dev/dashboard/api-keys. A key from one is rejected by the others.
+Context.dev is the exception to the blank-key rule: its Web Search answers
+keyless requests too (rate limited, basic options), so an empty `contextdev`
+block is still a working backend.
 
 A blank `api_key`, or no file at all, means the tool is simply not offered —
-the model never sees a tool that cannot run. Two blocks, an unknown block or
-key, or malformed JSON is a startup error instead. Adding a provider is one
+the model never sees a tool that cannot run — except for Context.dev, which
+works without a key. Two blocks, an unknown block or key, or malformed JSON is
+a startup error instead. Adding a provider is one
 file in `websearch/` plus one line in `registry.py`; the schema in
 `config/tools.json` does not change.
 

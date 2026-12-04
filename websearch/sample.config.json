@@ -19,4 +19,11 @@
   // "serp": {
   //   "api_key": ""
   // }
+
+  // Context.dev — dashboard: https://context.dev/dashboard/api-keys
+  // Web Search has a keyless free tier, so this block works with an empty
+  // api_key; a key raises limits and draws from the account's credits.
+  // "contextdev": {
+  //   "api_key": ""
+  // }
 }

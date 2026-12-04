@@ -65,6 +65,9 @@ class SearchProvider(ABC):
 
     name: ClassVar[str] = ""
     settings_keys: ClassVar[tuple[str, ...]] = ()
+    # False for a backend that has a usable keyless tier: an empty block then
+    # means "configured, without a key" instead of "not set up yet".
+    requires_api_key: ClassVar[bool] = True
 
     def __init__(self, settings: dict[str, Any]) -> None:
         self.settings = settings

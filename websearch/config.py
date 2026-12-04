@@ -9,7 +9,8 @@ Rules, all enforced rather than guessed:
 
 * no file at all → web search is simply not offered (the tool is absent);
 * exactly one provider block → that is the backend;
-* a block whose `api_key` is still empty → not configured yet, same as no file;
+* a block whose `api_key` is still empty → not configured yet, same as no file
+  (unless the provider declares a keyless tier, as Context.dev does);
 * two blocks, an unknown block, an unknown key, or bad JSON → `SearchConfigError`,
   because that is a mistake, not a default.
 """
@@ -66,7 +67,8 @@ def load_config(path: str | Path | None = None) -> tuple[dict[str, Any], str] | 
         raise SearchConfigError(
             f"{target}: unknown {name} setting(s): {', '.join(unknown_keys)}"
         )
-    if not str(settings.get("api_key") or "").strip():
+    if (PROVIDERS[name].requires_api_key
+            and not str(settings.get("api_key") or "").strip()):
         return None  # the block is there as a template, the key is not pasted yet
     return settings, name
 

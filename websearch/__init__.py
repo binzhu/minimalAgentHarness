@@ -4,6 +4,7 @@ The model sees a single `web_search` tool and never learns which vendor answers
 it — switching backends is a configuration edit, not a prompt change. The parts:
 
 * `base.py`      — `SearchRequest` / `SearchResult` / `SearchProvider` (the interface)
+* `contextdev.py` — the Context.dev implementation
 * `serpapi.py`   — the SerpApi implementation
 * `serper.py`    — the Serper.dev implementation
 * `registry.py`  — provider name → class; adding a backend is one line here
