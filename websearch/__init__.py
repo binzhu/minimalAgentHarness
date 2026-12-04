@@ -7,8 +7,9 @@ it — switching backends is a configuration edit, not a prompt change. The part
 * `contextdev.py` — the Context.dev implementation
 * `serpapi.py`   — the SerpApi implementation
 * `serper.py`    — the Serper.dev implementation
+* `searxng.py`   — the self-hosted SearXNG implementation
 * `registry.py`  — provider name → class; adding a backend is one line here
-* `config.py`    — reads `config.json`, which names the provider to use
+* `config.py`    — reads `config.json`; its `"provider"` flag picks the backend
 
 `build_provider()` is the whole entry point:
 

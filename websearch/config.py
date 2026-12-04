@@ -1,18 +1,22 @@
-"""Reads `websearch/config.json`, where the backend is chosen by uncommenting.
+"""Reads `websearch/config.json`, where the backend is chosen by one flag.
 
-JSON has no comments, but the file people edit by hand badly wants them, so
-whole-line `//` comments are stripped before parsing. That keeps the "uncomment
-the provider you want" habit without a JSON5 dependency, and it cannot damage a
-value: only a line whose first non-space characters are `//` is dropped.
+Every provider block stays enabled, credentials included; the `"provider"` key
+names the one in use. Switching backends is changing that single value, with no
+commenting or uncommenting. JSON has no comments, but the file people edit by
+hand badly wants them, so whole-line `//` comments are stripped before parsing.
+That cannot damage a value: only a line whose first non-space characters are
+`//` is dropped.
 
 Rules, all enforced rather than guessed:
 
-* no file at all → web search is simply not offered (the tool is absent);
-* exactly one provider block → that is the backend;
-* a block whose `api_key` is still empty → not configured yet, same as no file
-  (unless the provider declares a keyless tier, as Context.dev does);
-* two blocks, an unknown block, an unknown key, or bad JSON → `SearchConfigError`,
-  because that is a mistake, not a default.
+* no file at all, or an empty object → web search is simply not offered;
+* `"provider"` must name a key in `registry.PROVIDERS`, and its block must exist;
+* a selected block whose `api_key` is still empty → not configured yet, same as
+  no file (unless the provider declares a keyless tier, as Context.dev and
+  SearXNG do);
+* an unknown top-level key, an unknown provider, an unknown setting, a missing
+  provider block, or bad JSON → `SearchConfigError`, because that is a mistake,
+  not a default.
 """
 
 from __future__ import annotations
@@ -46,27 +50,41 @@ def load_config(path: str | Path | None = None) -> tuple[dict[str, Any], str] | 
     if not raw:
         return None
 
-    unknown = sorted(set(raw) - set(PROVIDERS))
+    unknown = sorted(set(raw) - set(PROVIDERS) - {"provider"})
     if unknown:
         raise SearchConfigError(
             f"{target}: unknown provider block(s): {', '.join(unknown)}. "
             f"Known: {', '.join(sorted(PROVIDERS))}"
         )
-    if len(raw) > 1:
+
+    name = raw.get("provider")
+    if not isinstance(name, str) or not name.strip():
         raise SearchConfigError(
-            f"{target}: uncomment exactly one provider block; found "
-            f"{', '.join(sorted(raw))}"
+            f'{target}: add "provider": "<name>" to choose the backend. '
+            f"Known: {', '.join(sorted(PROVIDERS))}"
+        )
+    name = name.strip()
+    if name not in PROVIDERS:
+        raise SearchConfigError(
+            f'{target}: unknown provider {name!r}. '
+            f"Known: {', '.join(sorted(PROVIDERS))}"
         )
 
-    name, settings = next(iter(raw.items()))
+    if name not in raw:
+        raise SearchConfigError(f"{target}: no {name!r} block to configure it")
+    settings = raw[name]
     if not isinstance(settings, dict):
         raise SearchConfigError(f"{target}: {name!r} must be an object")
-    allowed = PROVIDERS[name].settings_keys
-    unknown_keys = sorted(set(settings) - set(allowed))
-    if unknown_keys:
-        raise SearchConfigError(
-            f"{target}: unknown {name} setting(s): {', '.join(unknown_keys)}"
-        )
+
+    for block, values in raw.items():
+        if block == "provider" or not isinstance(values, dict):
+            continue
+        unknown_keys = sorted(set(values) - set(PROVIDERS[block].settings_keys))
+        if unknown_keys:
+            raise SearchConfigError(
+                f"{target}: unknown {block} setting(s): {', '.join(unknown_keys)}"
+            )
+
     if (PROVIDERS[name].requires_api_key
             and not str(settings.get("api_key") or "").strip()):
         return None  # the block is there as a template, the key is not pasted yet

@@ -2,28 +2,37 @@
   // Web search backend. Copy this file to config.json (gitignored) and edit
   // the copy. Whole-line // comments are allowed and are stripped on load.
   //
-  // Choose the backend by leaving exactly ONE provider block uncommented and
-  // filling in its key. While "api_key" is empty the web_search tool is not
-  // offered; two blocks, or an unknown key, stops startup with an error.
+  // Every provider block stays enabled, credentials included. Change the one
+  // "provider" value to switch backends — no commenting blocks in or out.
+  // An empty api_key for the selected provider means the web_search tool is
+  // not offered; an unknown key, a missing selected block, or bad JSON stops
+  // startup with an error.
   //
   // Adding a provider: create websearch/<vendor>.py subclassing
-  // SearchProvider, add it to registry.py, then add its block (commented when
-  // it is not the one in use) here.
+  // SearchProvider, add it to registry.py, then add its block here.
+
+  "provider": "searxng",
+
+  // SearXNG — your own instance; JSON format must be enabled in its
+  // settings.yml (search.formats includes "json"). No API key.
+  "searxng": {
+    "base_url": "http://localhost:8080"
+  },
 
   // Serper.dev — dashboard: https://serper.dev/api-key
   "serper": {
     "api_key": ""
-  }
+  },
 
   // SerpApi — dashboard: https://serpapi.com/manage-api-key
-  // "serp": {
-  //   "api_key": ""
-  // }
+  "serp": {
+    "api_key": ""
+  },
 
   // Context.dev — dashboard: https://context.dev/dashboard/api-keys
   // Web Search has a keyless free tier, so this block works with an empty
   // api_key; a key raises limits and draws from the account's credits.
-  // "contextdev": {
-  //   "api_key": ""
-  // }
+  "contextdev": {
+    "api_key": ""
+  }
 }

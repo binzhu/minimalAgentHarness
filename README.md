@@ -46,10 +46,11 @@ tools/
 websearch/
 ├── base.py                  # the interface: SearchRequest, SearchResult, SearchProvider
 ├── contextdev.py            # Context.dev backend (one file per provider)
+├── searxng.py               # self-hosted SearXNG backend (one file per provider)
 ├── serpapi.py               # SerpApi backend (one file per provider)
 ├── registry.py              # provider name → class
 ├── sample.config.json       # committed template; copy to config.json
-└── config.json              # chosen provider and its API key (gitignored)
+└── config.json              # all credentials + the selected provider (gitignored)
 main.py              # CLI: a conversation with the agent
 agentctl.py          # start, stop and attach to the server
 ```
@@ -545,8 +546,8 @@ Configuration lives in `config/`; the live schedule lives in `cron/`:
 | `system_prompt.md` | the policy text sent as the system message | you tune it constantly; kept out of the repo so the persona stays local |
 | `tools.json` | name, description, parameters for each tool | this is the JSON the model reads when choosing |
 | `cron/sample.task.json` | a generic example schedule | the live schedule is personal and stays in `cron/task.json` (gitignored) |
-| `websearch/sample.config.json` | a template naming the search backend | shows the shape without committing an API key |
-| `websearch/config.json` | which search provider to use, and its key | an API key is a credential, so it stays out of the repo |
+| `websearch/sample.config.json` | a template with every provider enabled and one selected | shows the shape without committing an API key |
+| `websearch/config.json` | every provider's settings plus the `"provider"` flag | API keys are credentials, so they stay out of the repo |
 
 The prompt and tool files are loaded at startup and passed explicitly into
 `Agent` / `build_toolbox`. A missing, empty, or malformed file is a **startup
@@ -648,33 +649,36 @@ The model sees one tool, `web_search`, and never learns which vendor answers
 it. `websearch/base.py` defines the interface — `SearchRequest`,
 `SearchResult`, `SearchProvider` — and each provider is one file implementing
 it (`miniagent/tools.py` only builds the configured one at startup). Choose
-by editing the gitignored `websearch/config.json`: leave exactly one provider
-block uncommented and paste its key, and whole-line `//` comments are stripped
-on load so the unused blocks can stay as comments:
+by editing the gitignored `websearch/config.json`. Every provider block stays
+enabled, credentials included; the `"provider"` value names the one in use, so
+switching backends is a one-word edit rather than commenting blocks in and out.
+Whole-line `//` comments are stripped on load:
 
 ```json
 {
-  "serper": { "api_key": "..." }
-  // "serp": { "api_key": "..." }
-  // "contextdev": { "api_key": "" }
+  "provider": "searxng",
+  "searxng": { "base_url": "http://localhost:8080" },
+  "serper": { "api_key": "..." },
+  "serp": { "api_key": "..." },
+  "contextdev": { "api_key": "" }
 }
 ```
 
-Three providers are implemented: `serper` (serper.dev), `serp` (SerpApi), and
-`contextdev` (context.dev). They are different services with different keys —
-a Serper key is 40 hex characters and goes to serper.dev; a SerpApi key is 32
-and comes from serpapi.com; a Context.dev key comes from
-context.dev/dashboard/api-keys. A key from one is rejected by the others.
-Context.dev is the exception to the blank-key rule: its Web Search answers
-keyless requests too (rate limited, basic options), so an empty `contextdev`
-block is still a working backend.
+Four providers are implemented: `searxng` (your own instance), `serper`
+(serper.dev), `serp` (SerpApi), and `contextdev` (context.dev). The hosted ones
+are different services with different keys — a Serper key is 40 hex characters
+and goes to serper.dev; a SerpApi key is 32 and comes from serpapi.com; a
+Context.dev key comes from context.dev/dashboard/api-keys. A key from one is
+rejected by the others. SearXNG needs no key: set `base_url` to the instance
+root, and enable JSON in its `settings.yml` (`search.formats` must include
+`json`).
 
-A blank `api_key`, or no file at all, means the tool is simply not offered —
-the model never sees a tool that cannot run — except for Context.dev, which
-works without a key. Two blocks, an unknown block or key, or malformed JSON is
-a startup error instead. Adding a provider is one
-file in `websearch/` plus one line in `registry.py`; the schema in
-`config/tools.json` does not change.
+A blank `api_key` on the selected provider, or no file at all, means the tool
+is simply not offered — the model never sees a tool that cannot run — except
+for Context.dev and SearXNG, which work without a key. An unknown provider, a
+missing selected block, an unknown setting, or malformed JSON is a startup
+error instead. Adding a provider is one file in `websearch/` plus one line in
+`registry.py`; the schema in `config/tools.json` does not change.
 
 ---
 
