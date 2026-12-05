@@ -72,11 +72,26 @@ def build_agent(
     prompt_path = Path(system_prompt) if system_prompt else DEFAULT_PROMPT_PATH
     tools_path = Path(tools) if tools else DEFAULT_TOOLS_PATH
     prompt_text = load_text(prompt_path)
-    toolbox = build_toolbox(Path(workspace), tools_path)
 
     local = load_local_config()
     provider = provider or local.provider.name or "ollama"
     base_url, model, api_key = _connect(provider, model, base_url, api_key, local)
+
+    def subagent_provider() -> OpenAICompatibleProvider:
+        """A fresh connection for a tool that runs its own agent (browser_use).
+
+        Not streamed: nobody is watching the sub-agent's deltas, and the tool
+        returns only its summary. A separate instance per call keeps the
+        sub-agent from sharing transport state with the main loop.
+        """
+        return OpenAICompatibleProvider(
+            model=model, api_key=api_key, base_url=base_url, stream=False
+        )
+
+    toolbox = build_toolbox(
+        Path(workspace), tools_path,
+        provider_factory=subagent_provider, on_event=on_event,
+    )
 
     agent = Agent(
         provider=OpenAICompatibleProvider(

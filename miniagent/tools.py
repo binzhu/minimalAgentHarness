@@ -42,12 +42,18 @@ from websearch import (
     format_results,
 )
 
-from .config import DEFAULT_TOOLS_PATH, ConfigError, load_tool_schemas
+from .config import (
+    DEFAULT_BROWSER_PROMPT_PATH,
+    DEFAULT_TOOLS_PATH,
+    ConfigError,
+    load_text,
+    load_tool_schemas,
+)
 
 # Tools that are declared in config/tools.json but whose implementation depends
 # on machine-local configuration. Declared and absent means "not set up on this
 # machine", not a broken install, so it is skipped rather than fatal.
-OPTIONAL_TOOLS = frozenset({"web_search"})
+OPTIONAL_TOOLS = frozenset({"web_search", "browser_use"})
 
 
 class ToolError(RuntimeError):
@@ -79,6 +85,10 @@ class Toolbox:
         self.workspace = Path(workspace).resolve()
         self.max_output = max_output
         self._tools: dict[str, Tool] = {}
+        # Set by the session once it owns the agent: a tool that runs a
+        # sub-agent (browser_use) reports progress on the same channel the
+        # loop does. Optional, because the CLI and tests build toolboxes too.
+        self.on_event: Callable[[str, dict[str, Any]], None] | None = None
 
     # -- registration ------------------------------------------------------- #
 
@@ -94,6 +104,10 @@ class Toolbox:
     @property
     def names(self) -> list[str]:
         return list(self._tools)
+
+    def get(self, name: str) -> Tool | None:
+        """One registered tool, for a capability that reuses another's hands."""
+        return self._tools.get(name)
 
     # -- dispatch ----------------------------------------------------------- #
 
@@ -222,7 +236,82 @@ def _search_tool() -> Callable[..., str] | None:
     return web_search
 
 
-def _implementations(box: Toolbox) -> dict[str, Callable[..., str]]:
+def _browser_tool(
+    box: Toolbox,
+    provider_factory: Callable[[], Any] | None,
+) -> Callable[..., str] | None:
+    """The `browser_use` implementation, or None when the selected engine can't run.
+
+    The main agent gets a summary; the browsing transcript is thrown away
+    (`browseruse/custom/agent.py` or `browseruse/browser_use/agent.py`). Both
+    engines need a `browseruse/config.json` and a provider. The custom engine
+    also needs a Chrome-family executable; the browser-use engine needs the
+    `browser_use` package, and can resolve a browser on its own. A missing
+    piece skips the schema, the same way `web_search` is skipped without a key.
+    """
+    # Imported here, not at module scope: `browseruse.custom.agent` imports
+    # this module's `Toolbox`, and the harness imports it in turn. Deferring
+    # one hop keeps that cycle out of import time.
+    from browseruse import (
+        ENGINE_BROWSER_USE,
+        BrowserConfigError,
+        BrowserError,
+        find_chrome,
+        load_config,
+        run_browser_task,
+    )
+
+    try:
+        config = load_config()
+        if config is None:
+            return None
+        if config.engine == ENGINE_BROWSER_USE:
+            # `find_spec` does not import the package; the adapter imports it
+            # lazily so a missing install is a clear message, not a crash.
+            import importlib.util
+
+            if importlib.util.find_spec("browser_use") is None:
+                print("browser use: engine is 'browser-use' but the browser_use "
+                      "package is not installed; browser_use is not offered",
+                      file=sys.stderr, flush=True)
+                return None
+        executable = find_chrome(config.chrome)
+    except BrowserConfigError as exc:
+        raise ConfigError(f"browser use: {exc}") from exc
+    if config.engine != ENGINE_BROWSER_USE and executable is None:
+        print("browser use: no Chrome or Chromium found; browser_use is not "
+              "offered", file=sys.stderr, flush=True)
+        return None
+    if provider_factory is None:
+        return None
+    prompt = load_text(DEFAULT_BROWSER_PROMPT_PATH)
+    # The browsing agent may search for a page to open before it opens one.
+    search = box.get("web_search")
+
+    def browser_use(task: str, url: str | None = None) -> str:
+        if not str(task or "").strip():
+            raise ToolError("task is empty")
+        try:
+            return run_browser_task(
+                task,
+                provider=provider_factory(),
+                workspace=box.workspace,
+                config=config,
+                chrome_executable=executable,
+                system_prompt=prompt,
+                start_url=str(url).strip() if url else None,
+                extra_tools=[search] if search is not None else (),
+                on_event=box.on_event,
+            )
+        except BrowserError as exc:
+            raise ToolError(str(exc)) from None
+
+    return browser_use
+
+
+def _implementations(box: Toolbox,
+                     provider_factory: Callable[[], Any] | None = None
+                     ) -> dict[str, Callable[..., str]]:
     def list_dir(path: str = ".") -> str:
         target = box._resolve(path)
         if not target.is_dir():
@@ -350,6 +439,9 @@ def _implementations(box: Toolbox) -> dict[str, Callable[..., str]]:
     search = _search_tool()
     if search is not None:
         implementations["web_search"] = search
+    browser = _browser_tool(box, provider_factory)
+    if browser is not None:
+        implementations["browser_use"] = browser
     return implementations
 
 
@@ -357,10 +449,17 @@ def build_toolbox(
     workspace: Path,
     schemas_path: str | Path | None = None,
     max_output: int = 4000,
+    provider_factory: Callable[[], Any] | None = None,
+    on_event: Callable[[str, dict[str, Any]], None] | None = None,
 ) -> Toolbox:
-    """Build a toolbox by binding `config/tools.json` to the implementations above."""
+    """Build a toolbox by binding `config/tools.json` to the implementations above.
+
+    `provider_factory` builds a fresh provider for tools that run a sub-agent;
+    `on_event` is where that sub-agent's progress is reported.
+    """
     box = Toolbox(workspace, max_output)
-    implementations = _implementations(box)
+    box.on_event = on_event
+    implementations = _implementations(box, provider_factory)
     path = Path(schemas_path) if schemas_path is not None else DEFAULT_TOOLS_PATH
 
     for spec in load_tool_schemas(path):

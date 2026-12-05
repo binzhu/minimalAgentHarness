@@ -1,0 +1,58 @@
+{
+  // Browser tool configuration. Copy this file to config.json (gitignored) and
+  // edit the copy. Whole-line // comments are allowed and stripped on load.
+  //
+  // engine: "custom" runs the built-in, dependency-free CDP driver.
+  // "browser-use" runs the third-party package instead (optional install:
+  //   pip install browser-use     # Python 3.11+)
+  // Both engines expose the same browser_use(task, url?) tool and return one
+  // short summary; only the implementation behind it changes.
+  //
+  // chrome: full path to Chrome, Chromium, Edge or Brave. Leave it empty to
+  // search $CHROME_PATH and the usual install locations. The custom engine is
+  // not offered when nothing is found; the browser-use engine may resolve a
+  // browser itself.
+  //
+  // headless: true runs with no window. false is useful when debugging, and
+  // needs a desktop session.
+  //
+  // timeout_seconds: per page operation for the custom engine, including
+  // waiting for a load.
+  "engine": "custom",
+  "chrome": "",
+  "headless": true,
+  "timeout_seconds": 30,
+
+  "custom": {
+    // max_steps: the browsing sub-agent's budget before it reports what it has.
+    // max_page_chars: how much page text one snapshot may carry.
+    //
+    // user_agent: "" keeps Chrome's own. Setting a normal Chrome UA is useful
+    // when a site serves different markup to a headless browser. It does not
+    // defeat a server-side block such as Google's "unusual traffic" page.
+    // headers: extra HTTP headers on every request, e.g. Accept-Language.
+    "max_steps": 8,
+    "max_page_chars": 6000,
+    "user_agent": "",
+    "headers": {}
+  },
+
+  "browser-use": {
+    // max_steps: model requests for the whole browse (browser-use 1.0 counts
+    // Python cells, not page actions). timeout_seconds is the whole run.
+    // use_vision/judge: off keeps it text-only and avoids a screenshot plus an
+    // extra judge request; turn them on for sites that need visual matching.
+    //
+    // model/api_key/base_url: empty means "use the main agent's provider".
+    // Set them to browse with a different (for example cheaper) model. For a
+    // local OpenAI-compatible server, api_key can be any non-empty string
+    // unless that server is configured with its own key.
+    "max_steps": 30,
+    "timeout_seconds": 600,
+    "use_vision": false,
+    "judge": false,
+    "model": "",
+    "api_key": "",
+    "base_url": ""
+  }
+}

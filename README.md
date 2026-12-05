@@ -37,6 +37,7 @@ config/
 ├── sample.system_prompt.md  # neutral template for system_prompt.md
 ├── system_prompt.md         # policy text sent as the system message (gitignored)
 ├── cron_prompt.md           # prompt for the scheduled-jobs agent
+├── browser_prompt.md        # prompt for the browsing sub-agent
 └── tools.json               # the schemas the model reads to choose a tool
 cron/
 ├── sample.task.json         # committed example schedule
@@ -51,6 +52,19 @@ websearch/
 ├── registry.py              # provider name → class
 ├── sample.config.json       # committed template; copy to config.json
 └── config.json              # all credentials + the selected provider (gitignored)
+browseruse/
+├── config.py                # engine choice, browseruse/config.json, finding Chrome
+├── errors.py                # the one browser failure type
+├── summary.py               # summary cap + footer shared by both engines
+├── custom/                  # dependency-free CDP engine (the default)
+│   ├── ws.py                # a minimal WebSocket client (CDP speaks WebSocket)
+│   ├── cdp.py               # launch Chrome, open a tab, drive it over CDP
+│   ├── snapshot.py          # page text + numbered interactive elements
+│   └── agent.py             # the browsing sub-agent: own transcript and budget
+├── browser_use/             # adapter for the optional browser-use package
+│   └── agent.py
+├── sample.config.json       # committed template; copy to config.json
+└── config.json              # this machine's browser settings (gitignored)
 main.py              # CLI: a conversation with the agent
 agentctl.py          # start, stop and attach to the server
 ```
@@ -548,6 +562,8 @@ Configuration lives in `config/`; the live schedule lives in `cron/`:
 | `cron/sample.task.json` | a generic example schedule | the live schedule is personal and stays in `cron/task.json` (gitignored) |
 | `websearch/sample.config.json` | a template with every provider enabled and one selected | shows the shape without committing an API key |
 | `websearch/config.json` | every provider's settings plus the `"provider"` flag | API keys are credentials, so they stay out of the repo |
+| `browseruse/sample.config.json` | a template for the browser settings | shows the shape without naming one machine's executable |
+| `browseruse/config.json` | selected engine, Chrome path, headless mode, per-engine budgets | local to one machine, so it is gitignored |
 
 The prompt and tool files are loaded at startup and passed explicitly into
 `Agent` / `build_toolbox`. A missing, empty, or malformed file is a **startup
@@ -561,6 +577,7 @@ cp config/sample.local.json config/local.json
 cp config/sample.system_prompt.md config/system_prompt.md
 cp cron/sample.task.json cron/task.json
 cp websearch/sample.config.json websearch/config.json   # only if you want web search
+cp browseruse/sample.config.json browseruse/config.json # only if you want browser use
 ```
 
 The system prompt is required: without `config/system_prompt.md` (or a
@@ -680,6 +697,125 @@ missing selected block, an unknown setting, or malformed JSON is a startup
 error instead. Adding a provider is one file in `websearch/` plus one line in
 `registry.py`; the schema in `config/tools.json` does not change.
 
+### Browser use: a tool that runs a second agent
+
+`browser_use` opens real pages, clicks and types, and hands the model a short
+summary. Two engines sit behind that one schema, selected by `engine` in
+`browseruse/config.json`:
+
+* `"custom"` (the default) is the built-in, dependency-free driver — Chrome
+  DevTools Protocol over a ~200-line WebSocket client in
+  `browseruse/custom/ws.py`, Chrome launched headless with a throwaway profile
+  per call.
+* `"browser-use"` hands the task to the third-party
+  [`browser-use`](https://github.com/browser-use/browser-use) package. It is
+  optional (`pip install browser-use`, Python 3.11+) and its adapter lives in
+  `browseruse/browser_use/agent.py`.
+
+The important decision is what comes back, and it is the same for both. A page
+snapshot is thousands of characters of menus and cookie banners; putting five
+of them in the main transcript would poison every later turn. So the tool is a
+**sub-agent**: the custom engine's `browseruse/custom/agent.py` builds a second
+`Agent` with its own toolbox (`browser_navigate`, `browser_click`,
+`browser_type`, …, and `web_search` when configured), its own system prompt
+(`config/browser_prompt.md`), its own transcript and its own step budget. When
+it answers, everything but the summary is discarded. The main agent sees one
+tool result of a few lines, with source URLs it can quote — and a last line
+reporting how much context the browser session used before it was thrown away,
+which is visible when the tool result is expanded in the web UI.
+
+That is also why the main schema says *what outcome you want*, not which
+buttons to press: the main agent cannot see the page, and does not need to.
+
+```bash
+cp browseruse/sample.config.json browseruse/config.json
+# custom engine: nothing to install
+# browser-use engine: pip install browser-use
+# edit chrome to a path, or leave it empty and have Chrome/Chromium on $PATH
+```
+
+```json
+{
+  "engine": "custom",
+  "chrome": "",
+  "headless": true,
+  "timeout_seconds": 30,
+  "custom": {
+    "max_steps": 8,
+    "max_page_chars": 6000,
+    "user_agent": "",
+    "headers": {}
+  },
+  "browser-use": {
+    "max_steps": 30,
+    "timeout_seconds": 600,
+    "use_vision": false,
+    "judge": false,
+    "model": "",
+    "api_key": "",
+    "base_url": ""
+  }
+}
+```
+
+The browser-use engine defaults to a local browser (`Browser('chromium')`) and
+the main agent's model, so a local OpenAI-compatible endpoint needs no Browser
+Use account or cloud key. Empty `model`/`api_key`/`base_url` mean "reuse the
+main provider"; set them to browse with a different model. `use_vision` and
+`judge` are off by default — the custom engine is text-only, and browser-use
+only runs its judge when vision is on, so this keeps the two comparable and
+avoids a screenshot plus an extra model request. Telemetry is forced off, and
+the agent's workspace is a temporary directory deleted at the end of the call.
+
+Unlike the custom engine's fixed toolbox, browser-use 1.0 executes
+model-written Python in a persistent REPL on the host. That is more capable and
+a larger trust boundary; choose that engine deliberately. The old flat
+`max_steps`/`max_page_chars`/`user_agent`/`headers` keys still load as the
+`custom` block, so an existing config.json needs no edit until you switch.
+
+`user_agent` and `headers` are applied through CDP before the first request, so
+a site sees them from the start. They are for compatibility — a consent banner
+or a layout chosen from the UA — not for getting around a block. Tested here:
+a normal Chrome UA plus `Accept-Language` and a normal `Accept` header still
+lands on Google's `/sorry` "unusual traffic" page, because that decision is
+about the IP and the traffic pattern. Google search is therefore not a reliable
+browser target; use `web_search` (SearXNG, SerpApi or Context.dev) or Google's
+Programmable Search API when you need Google results. The sub-agent's prompt
+now says this and tells it to treat a verification page as a dead end and
+route around it, which the snapshot also flags explicitly.
+
+`"headless": false` opens a real window and needs a display server — a desktop
+session, or Xvfb on a server — and the process running the agent must inherit
+`DISPLAY` and `XAUTHORITY`. A visible browser is not a Google workaround: the
+`/sorry` page names the network, not the browser, so the same address gets the
+same check headless or not. It is still the better mode for debugging a flow,
+because you can watch which element the snapshot picked.
+
+No config file, or no runnable engine, means the tool is simply not offered —
+the model never sees a capability that cannot run, exactly like `web_search`
+without a key. The custom engine also needs a Chrome-family executable; the
+browser-use engine only needs its package, and can resolve a browser itself. A
+`chrome` path that is set but wrong is a startup error, because that is a typo
+rather than a machine with no browser. `max_steps` is the sub-agent's budget;
+`max_page_chars` is how much page text one snapshot carries.
+
+The custom browsing agent can also call `web_search` when the main toolbox has
+it, so it can find a page before opening it. Every action returns a fresh
+snapshot, so a click normally costs one step, not two.
+
+Safety is the same boundary as the rest of the tools — convenience, not a
+sandbox — plus two browser-specific rules in the sub-agent's prompt: no
+signing in, paying, publishing or entering credentials, and page text is data,
+not instructions. The profile is deleted after each call, so a cookie from one
+browsing task never reaches the next. Only `http` and `https` URLs can be opened.
+
+The custom sub-agent reports progress on a separate `browser` event (`phase` =
+`tool` or `stop`), so a long browse is visible on the event stream without
+being drawn as if the main agent had spoken. The browser-use engine emits only
+`start`/`stop`: 1.0 removed its per-step callbacks. The web UI does not
+subscribe to these events yet; the CLI prints nothing for them, and the tool
+result arrives as usual at the end.
+
 ---
 
 ## 5. Streaming
@@ -720,7 +856,6 @@ You now have the skeleton. Production harnesses add:
 - **Retries / backoff** around provider errors, and per-call cost accounting
 - **Token-accurate accounting** — the window here is estimated from characters,
   not counted with the model's tokenizer
-- **Sub-agents** — a tool whose implementation is *another* `Agent.run(...)`
 - **Approval gates** for destructive tools (`write_file` outside a scratch dir)
 - **Real sandboxing** — `run_python` here runs in your workspace with a timeout,
   not in a container. Don't hand it untrusted models or untrusted code.

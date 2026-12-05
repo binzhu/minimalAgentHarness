@@ -25,6 +25,9 @@ DEFAULT_PROMPT_PATH = PROJECT_ROOT / "config" / "system_prompt.md"
 # the way of that.
 DEFAULT_CRON_PROMPT_PATH = PROJECT_ROOT / "config" / "cron_prompt.md"
 DEFAULT_TOOLS_PATH = PROJECT_ROOT / "config" / "tools.json"
+# The browsing sub-agent's policy. Like cron_prompt.md this is committed:
+# it describes a capability, not one deployment's persona.
+DEFAULT_BROWSER_PROMPT_PATH = PROJECT_ROOT / "config" / "browser_prompt.md"
 # Local deployment values (LAN address, host names, provider endpoint) live
 # outside the repository. `sample.local.json` documents the shape; `local.json`
 # is the copy this machine actually uses and is gitignored.

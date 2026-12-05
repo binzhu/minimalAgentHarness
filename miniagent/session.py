@@ -70,8 +70,11 @@ class Session:
         self._shutting_down = False
 
         # The observability seam already existed on Agent; the session is simply
-        # another consumer of it, and turns it into the event stream.
+        # another consumer of it, and turns it into the event stream. The
+        # toolbox gets the same channel, for tools that run a sub-agent and
+        # want to report progress while the main loop waits.
         agent.on_event = self._on_agent_event
+        agent.toolbox.on_event = self._on_agent_event
 
     # -- events ------------------------------------------------------------- #
 
