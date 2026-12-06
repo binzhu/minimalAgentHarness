@@ -99,7 +99,7 @@ class AgentResult:
     text: str
     messages: list[dict]
     steps: int
-    stop_reason: str  # "final_answer" | "max_steps" | "provider_error"
+    stop_reason: str  # "final_answer" | "max_steps" | "provider_error" | "cancelled"
     error: str | None = None
 
 
@@ -235,6 +235,17 @@ class Agent:
             # `time` is for the transcript and the UI; the model must never see
             # a field its API does not define.
             clean = {key: value for key, value in message.items() if key != "time"}
+            # An assistant message with no text and no tool calls is not a
+            # message any chat endpoint takes back: Ollama answers
+            # `content: null` with HTTP 400 ("invalid message content type:
+            # <nil>"). Turns used to leave one behind when a stop landed
+            # before the first token, so skip it here — that both keeps it
+            # off the wire and heals a transcript already stored with one,
+            # without losing the rest of the conversation.
+            if (clean.get("role") == "assistant"
+                    and not clean.get("content")
+                    and not clean.get("tool_calls")):
+                continue
             content = clean.get("content")
             if not isinstance(content, list):
                 wire.append(clean)
@@ -275,9 +286,15 @@ class Agent:
 
     def run(self, task: str, images: list[str] | None = None,
             files: list[dict] | None = None,
-            reasoning_effort: str | None = None) -> AgentResult:
+            reasoning_effort: str | None = None,
+            cancel: Callable[[], bool] | None = None) -> AgentResult:
         """One turn. `reasoning_effort="none"` asks the provider to skip
-        thinking for this turn's requests, when the backend can do that."""
+        thinking for this turn's requests, when the backend can do that.
+
+        `cancel` is polled between steps and inside the streaming read, so a
+        turn can end early. What it already produced stays in the transcript:
+        the next message continues from it rather than repeating the question.
+        """
         # The conversation *is* the agent's memory: the whole list goes to the
         # provider on every turn, so the model can stay stateless. Calling run()
         # again continues this transcript instead of starting over.
@@ -311,11 +328,16 @@ class Agent:
         last_signature: tuple[str, str] | None = None
 
         for step in range(1, self.max_steps + 1):
+            # 0. A stop between steps costs nothing to honour: nothing has been
+            #    asked yet, and the turn so far is already in the transcript.
+            if cancel is not None and cancel():
+                return self._stopped(step - 1)
+
             # 1. Ask the model what to do next.
             try:
                 reply: AssistantMessage = self.provider.complete(
                     self._wire_messages(), tools, on_delta=self._on_delta,
-                    reasoning_effort=reasoning_effort,
+                    reasoning_effort=reasoning_effort, cancel=cancel,
                 )
             except ProviderError as exc:
                 # The event is for the page; a failed turn is rolled back there,
@@ -329,11 +351,35 @@ class Agent:
 
             reply_message = reply.to_message()
             reply_message["time"] = time.time()
-            self.messages.append(reply_message)
+            # A reply with no text and no tool calls is not a message. That is
+            # what a stop before the first token produces; a model that
+            # answered only in its reasoning channel produces a variant where
+            # the text is real but on the other channel, so it is kept as the
+            # content. Storing `content: null` here would make the *next*
+            # request fail (Ollama: HTTP 400 "invalid message content type:
+            # <nil>"), which is how a stop used to poison the conversation.
+            if reply_message.get("content") is None and not reply.tool_calls:
+                reply_message["content"] = reply.reasoning or ""
+            stored = bool(reply_message.get("content")) or bool(reply.tool_calls)
+            if stored:
+                self.messages.append(reply_message)
             self._emit("assistant", step=step, content=reply.content,
                        reasoning=reply.reasoning,
                        tool_calls=[tc.name for tc in reply.tool_calls],
                        time=reply_message["time"])
+
+            # 1b. A stop that arrived while the model was answering. The text
+            #     is kept; the tool calls are dropped, because they cannot be
+            #     run now and a call without results is not a transcript any
+            #     model server will accept next turn. A step that produced no
+            #     answer text — only thinking, or nothing at all — leaves no
+            #     message behind, so the turn stays as valid as it was.
+            if cancel is not None and cancel():
+                if reply.tool_calls:
+                    reply_message.pop("tool_calls", None)
+                if stored and not reply.content:
+                    self.messages.pop()
+                return self._stopped(step)
 
             # 2. No tool calls means the model considers itself finished.
             if not reply.tool_calls:
@@ -366,7 +412,9 @@ class Agent:
 
         # 4. Ran out of budget. A harness that cannot stop is a bug, so this is
         #    a normal outcome, not an exception.
-        self._emit("stop", reason="max_steps", steps=self.max_steps)
-        return AgentResult(
-            text="", messages=self.messages, steps=self.max_steps, stop_reason="max_steps"
-        )
+        return self._stopped(self.max_steps, "max_steps")
+
+    def _stopped(self, steps: int, reason: str = "cancelled") -> AgentResult:
+        """End the turn where it stands, keeping what it produced."""
+        self._emit("stop", reason=reason, steps=steps)
+        return AgentResult("", self.messages, steps, reason)

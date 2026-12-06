@@ -30,6 +30,7 @@ from typing import Callable, Protocol
 from urllib.parse import urlsplit
 
 DeltaHandler = Callable[[str, str], None]  # (kind: "content"|"reasoning", fragment)
+CancelCheck = Callable[[], bool]  # True once the caller wants the stream to end
 
 
 class ProviderError(RuntimeError):
@@ -81,6 +82,7 @@ class Provider(Protocol):
         tools: list[dict],
         on_delta: DeltaHandler | None = None,
         reasoning_effort: str | None = None,
+        cancel: CancelCheck | None = None,
     ) -> AssistantMessage: ...
 
 
@@ -124,6 +126,7 @@ class OpenAICompatibleProvider:
         tools: list[dict],
         on_delta: DeltaHandler | None = None,
         reasoning_effort: str | None = None,
+        cancel: CancelCheck | None = None,
     ) -> AssistantMessage:
         payload: dict = {"model": self.model, "messages": messages}
         if tools:
@@ -140,7 +143,10 @@ class OpenAICompatibleProvider:
             payload["reasoning_effort"] = reasoning_effort
 
         if self.stream:
-            return self._streamed(payload, on_delta)
+            return self._streamed(payload, on_delta, cancel)
+        # A buffered request is one blocking read until the model is finished,
+        # so there is nothing here to interrupt mid-answer: `cancel` is honoured
+        # by the loop that called us, before and after this request.
         return self._buffered(payload)
 
     # -- buffered: one response at the end ---------------------------------- #
@@ -169,12 +175,14 @@ class OpenAICompatibleProvider:
 
     # -- streamed: server-sent events, accumulated here --------------------- #
 
-    def _streamed(self, payload: dict, on_delta: DeltaHandler | None) -> AssistantMessage:
+    def _streamed(self, payload: dict, on_delta: DeltaHandler | None,
+                  cancel: CancelCheck | None = None) -> AssistantMessage:
         payload["stream"] = True
 
         text: list[str] = []
         thoughts: list[str] = []
         calls: dict[int, dict] = {}  # index -> {id, name, arguments}
+        stopped = False
 
         self._check_reachable()
         try:
@@ -182,6 +190,12 @@ class OpenAICompatibleProvider:
                 # Each event is a line like `data: {...}`, then a blank line;
                 # the stream ends with `data: [DONE]`.
                 for raw_line in response:
+                    # Checked per event, not per token: leaving the loop closes
+                    # the response, which is the only signal a model server has
+                    # that nobody is reading. It is best effort on its side.
+                    if cancel is not None and cancel():
+                        stopped = True
+                        break
                     line = raw_line.decode("utf-8", "replace").strip()
                     if not line.startswith("data:"):
                         continue
@@ -211,6 +225,13 @@ class OpenAICompatibleProvider:
             raise ProviderError(f"HTTP {exc.code} from {self.base_url}: {detail}") from exc
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise ProviderError(f"stream from {self.base_url} broke: {exc}") from exc
+
+        # A tool call is executable only once its whole argument string has
+        # arrived. A stream cut in the middle of one leaves a fragment, and a
+        # message with calls but no results is a transcript the next request
+        # would be rejected for — so a stopped stream keeps its text only.
+        if stopped:
+            calls.clear()
 
         tool_calls = [
             ToolCall(

@@ -68,6 +68,9 @@ class Session:
         # from `_turn_seq`, so the user message is not shown twice.
         self._turn_msg_start = 0
         self._shutting_down = False
+        # Set by `stop_turn`, polled by the turn thread. Cleared when a turn
+        # starts, so a stop that lands just after one ends cannot end the next.
+        self._cancel = threading.Event()
 
         # The observability seam already existed on Agent; the session is simply
         # another consumer of it, and turns it into the event stream. The
@@ -172,12 +175,27 @@ class Session:
             # this?"), so emptiness is about having nothing at all to say.
             if not text.strip() and not images and not files:
                 return {"ok": False, "reason": "empty", "message": "empty message"}
+            self._cancel.clear()
             self._busy = True
             self._turn_seq = self.events.seq
             self._turn_msg_start = len(self.agent.messages)
         threading.Thread(target=self._turn, args=(text, images, files),
                          name="turn", daemon=True).start()
         return {"ok": True, "seq": self._turn_seq}
+
+    def stop_turn(self) -> dict:
+        """Ask the running turn to end early.
+
+        Idempotent on purpose: the click and the turn's own ending race, so a
+        stop that arrives after the answer is a no-op, not an error. The turn
+        thread honours it between steps and inside a streaming read; a buffered
+        (non-streaming) provider finishes its one request first.
+        """
+        with self._lock:
+            if not self._busy:
+                return {"ok": True, "stopping": False}
+            self._cancel.set()
+            return {"ok": True, "stopping": True}
 
     def _turn(self, text: str, images: list[str], files: list[dict]) -> None:
         # Before the first request, not after the turn: compacting at the start
@@ -197,7 +215,8 @@ class Session:
         error: str | None = None
         try:
             result = self.agent.run(text, images=images, files=files,
-                                    reasoning_effort=self.reasoning_effort)
+                                    reasoning_effort=self.reasoning_effort,
+                                    cancel=self._cancel.is_set)
             steps = result.steps
             stop_reason = result.stop_reason
             ok = result.stop_reason == "final_answer"
@@ -208,7 +227,13 @@ class Session:
             ok = False
             self.emit("error", message=error)
 
-        if not ok:
+        # A cancelled turn is kept: whatever the model had written stays in the
+        # transcript, so the next message continues from it instead of asking
+        # the question again. `ok` therefore means "what the page drew is what
+        # the transcript holds", not "the model finished" — which is exactly
+        # what the page uses it for (a failed turn is re-read, this one is not).
+        kept = ok or stop_reason == "cancelled"
+        if not kept:
             # Rollback invariant: a turn that did not end in an answer is
             # removed whole. Popping only the trailing user message is not
             # enough — a failed multi-step turn can end on tool results, and
@@ -222,7 +247,7 @@ class Session:
             self._idle.notify_all()
         self.emit(
             "turn_end",
-            ok=ok,
+            ok=kept,
             stop_reason=stop_reason,
             steps=steps,
             messages=len(self.agent.messages),

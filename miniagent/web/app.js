@@ -7,6 +7,7 @@
   const textEl = document.getElementById("text");
   const hintEl = document.getElementById("hint");
   const sendBtn = document.getElementById("send");
+  const stopBtn = document.getElementById("stop");
   const thumbsEl = document.getElementById("thumbs");
   const attachBtn = document.getElementById("attach");
   const cameraBtn = document.getElementById("camera");
@@ -197,6 +198,16 @@
     if (!busy) hintEl.textContent = "";
   }
 
+  // The stop control belongs to the "working" state, not to the composer lock:
+  // an uploading message, or one the server rejected, is not a response to
+  // interrupt. So it is shown with the pill and hidden when the turn ends,
+  // rather than whenever the composer happens to be disabled. `start` re-arms
+  // it after a click disabled it.
+  function showStop(value) {
+    stopBtn.hidden = !value;
+    stopBtn.disabled = false;
+  }
+
   function hint(text) {
     hintEl.textContent = text;
   }
@@ -219,6 +230,27 @@
       row.append(img);
     }
     return row;
+  }
+
+  // Assistant text is markdown, but it is never markup: markdown.js builds
+  // DOM nodes with textContent, so model output cannot become HTML. A blob
+  // carries its raw source behind a copy button, and `update` re-renders the
+  // accumulated source while a turn streams.
+  function markdownBlob(text) {
+    return window.MarkdownView.create(text || "");
+  }
+
+  // Tool output is not markdown (it is a command's stdout), so it stays in a
+  // <pre>; it still gets a copy button next to its summary.
+  function toolBlock(summary, result) {
+    const details = el("details", "tool");
+    const head = el("summary");
+    head.append(el("span", null, summary));
+    head.append(window.MarkdownView.copyButton(() => result, "copy",
+      "copy the tool result"));
+    details.append(head);
+    details.append(el("pre", null, result));
+    return details;
   }
 
   // A document part carries its own label (name, pages, how it was read), so
@@ -293,14 +325,15 @@
       append(box);
     }
     const box = el("div", "msg agent");
-    const answer = el("div", "answer");
-    box.append(answer);
+    const answer = markdownBlob("");
+    box.append(answer.node);
     append(box);
     turn = {
-      box, answer, tools: el("div", "tools"), typing: null,
+      box, view: answer, raw: "", stepBreak: false,
+      tools: el("div", "tools"), typing: null,
       reasoning: null, reasoningBody: null,
       stepStreamed: false, stepReasoned: false, sawContent: false,
-      lastAssistant: "", when, at: null,
+      stopped: false, lastAssistant: "", when, at: null,
     };
     box.append(turn.tools);
     startTyping();
@@ -328,6 +361,24 @@
     turn.typing = null;
   }
 
+  // The answer is one markdown document for the whole turn, so every delta
+  // re-renders it rather than appending a second fragment. Replacing the DOM
+  // resets the scroll position, so follow the bottom only if the reader was
+  // already there.
+  function streamAnswer(text) {
+    if (!turn) return;
+    // A turn can span several model steps, each with its own answer fragment.
+    // Separate them so the last line of one step does not become the first
+    // line of the next (which would join two markdown paragraphs).
+    if (turn.stepBreak && turn.raw.trim()) turn.raw += "\n\n";
+    turn.stepBreak = false;
+    turn.raw += String(text || "");
+    turn.sawContent = true;
+    const bottom = nearBottom();
+    turn.view.update(turn.raw);
+    if (bottom) log.scrollTop = log.scrollHeight;
+  }
+
   function ensureReasoning() {
     if (turn.reasoning) return;
     const details = el("details", "reasoning");
@@ -352,14 +403,11 @@
       } else if (message.role === "assistant") {
         if (!message.content) continue;
         const box = el("div", "msg agent");
-        box.append(el("div", "answer", message.content));
+        box.append(markdownBlob(message.content).node);
         stamp(box, message.time);
         append(box);
       } else if (message.role === "tool") {
-        const details = el("details", "tool");
-        details.append(el("summary", null, "tool result"));
-        details.append(el("pre", null, message.content));
-        append(details);
+        append(toolBlock("tool result", message.content));
       }
     }
   }
@@ -370,6 +418,7 @@
     start(ev) {
       beginTurn(ev.task || "", ev.images || [], ev.files || [], ev.time);
       setBusy(true);
+      showStop(true);
       setState("working", "busy");
     },
 
@@ -381,9 +430,8 @@
         addText(turn.reasoningBody, ev.text);
         turn.stepReasoned = true;
       } else {
-        addText(turn.answer, ev.text);
+        streamAnswer(ev.text);
         turn.stepStreamed = true;
-        turn.sawContent = true;
       }
     },
 
@@ -394,7 +442,7 @@
       // has to be drawn here.
       let drew = false;
       if (!turn.stepStreamed && ev.content) {
-        addText(turn.answer, ev.content);
+        streamAnswer(ev.content);
         drew = true;
       }
       if (!turn.stepReasoned && ev.reasoning) {
@@ -410,14 +458,12 @@
       // Step boundary: the next step streams into its own answer fragment.
       turn.stepStreamed = false;
       turn.stepReasoned = false;
+      turn.stepBreak = true;
     },
 
     tool_result(ev) {
       if (!turn) beginTurn("");
-      const details = el("details", "tool");
-      details.append(el("summary", null, (ev.name || "tool") + " · result"));
-      details.append(el("pre", null, ev.result));
-      turn.tools.append(details);
+      turn.tools.append(toolBlock((ev.name || "tool") + " · result", ev.result));
     },
 
     tool_skipped(ev) {
@@ -431,12 +477,25 @@
       // `final` repeats the last step's content, which was already drawn either
       // as deltas or by `assistant`. Draw it only when neither happened.
       if (!turn.sawContent && text && text !== turn.lastAssistant) {
-        addText(turn.answer, text);
+        streamAnswer(text);
         stopTyping();
       }
     },
 
     stop(ev) {
+      // `cancelled` is the stop button; `max_steps` is the step budget.
+      // The dots promise more text, so they go: in their place, a line inside
+      // the bubble saying the answer ended early. It is drawn, not transcript,
+      // so a reload shows the answer alone.
+      stopTyping();
+      if (ev.reason === "cancelled") {
+        if (!turn) return;
+        turn.stopped = true;
+        const bottom = nearBottom();
+        turn.box.append(el("div", "note", "response was stopped"));
+        if (bottom) log.scrollTop = log.scrollHeight;
+        return;
+      }
       append(el("div", "note", "stopped after " + ev.steps + " steps (" + ev.reason + ")"));
     },
 
@@ -446,12 +505,21 @@
 
     turn_end(ev) {
       setBusy(false);
+      showStop(false);
       setState("ready", "ok");
       stopTyping();  // a turn that produced no text must not leave dots behind
       // A turn that said nothing (a failed one) gets no timestamp under an
       // empty bubble. Otherwise the stamp goes last, below any tool results.
-      if (turn && turn.box.textContent.trim()) {
+      // The copy button's label is text too, so ask the turn what it actually
+      // produced instead of asking the box (an empty failed turn shows none).
+      // A stopped turn is kept even with no text: the note is the bubble.
+      if (turn && (turn.raw.trim() || turn.tools.children.length ||
+                   turn.reasoning || turn.stopped)) {
         stamp(turn.box, turn.at || turn.when);
+      } else if (turn) {
+        // A failed turn that drew nothing leaves an invisible box; drop it
+        // rather than leave a gap in the transcript.
+        turn.box.remove();
       }
       turn = null;
       // A failed turn is rolled back on the server, so what is on screen is no
@@ -472,6 +540,7 @@
       turn = null;
       closing = false;
       setBusy(false);
+      showStop(false);
     },
 
     compact() {
@@ -489,6 +558,7 @@
       closing = true;
       closeStream();
       setBusy(false);
+      showStop(false);
       setState("stopped", "bad");
       append(el("div", "note", ev.message || "server stopped"));
     },
@@ -561,6 +631,7 @@
       renderTranscript(data.messages || []);
       turn = null;
       setBusy(!!data.busy);
+      showStop(!!data.busy);
       setState(data.busy ? "working" : "ready", data.busy ? "busy" : "ok");
       // A failed turn is rolled back, so the transcript has no trace of why
       // it failed. Keep the message the server sent with `turn_end` visible
@@ -949,6 +1020,26 @@
       return;
     }
     send(text);
+  });
+
+  // Stopping is a request, not a command: the turn ends where the model is,
+  // and the `stop`/`turn_end` events — not this click — are what settle the
+  // page. Only a failed request re-enables the button; otherwise `turn_end`
+  // does, via setBusy(false).
+  stopBtn.addEventListener("click", async () => {
+    stopBtn.disabled = true;
+    hint("stopping…");
+    try {
+      const response = await fetch("/stop", { method: "POST" });
+      if (response.status === 401) return signedOut();
+      if (!response.ok) {
+        stopBtn.disabled = false;
+        hint("could not stop (" + response.status + ")");
+      }
+    } catch (err) {
+      stopBtn.disabled = false;
+      hint("server unreachable");
+    }
   });
 
   attachBtn.addEventListener("click", () => fileInput.click());

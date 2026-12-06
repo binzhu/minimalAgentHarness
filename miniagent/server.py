@@ -88,6 +88,7 @@ def _ui_text(name: str) -> str:
 # walk: there is no path from a request to a file it does not name here.
 WEB_ASSETS = {
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/markdown.js": ("markdown.js", "text/javascript; charset=utf-8"),
     # The installed-app trio. The manifest and icons are what make the page
     # installable; `sw.js` is served from the root so its scope is the whole
     # site (a worker under `/icons/` would only control that folder).
@@ -946,6 +947,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._result(self.session.start_turn(
                 str(body.get("text") or ""), images, files
             ))
+
+        if route == "/stop":
+            # Ending a turn is not running one, so this takes no lease: any
+            # window showing the conversation may end its answer. Always 202,
+            # because the click and the turn's own ending race by design.
+            if self._operator() and not self.session.verify(lease):
+                return self._lease_lost()
+            return self._result(self.session.stop_turn(), ok_code=202)
 
         if route == "/reasoning":
             # Not a turn: it decides how the *next* turn asks the model, so it
