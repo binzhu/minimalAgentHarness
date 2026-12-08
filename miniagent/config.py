@@ -33,6 +33,13 @@ DEFAULT_BROWSER_PROMPT_PATH = PROJECT_ROOT / "config" / "browser_prompt.md"
 # is the copy this machine actually uses and is gitignored.
 LOCAL_CONFIG_PATH = PROJECT_ROOT / "config" / "local.json"
 
+# The model providers this harness knows how to talk to. Each is an
+# OpenAI-compatible endpoint that differs only in its defaults, so a provider is
+# a block in local.json plus a branch in `app._connect` — not a new class.
+# `mainProvider` names the block in use, the way websearch/config.json's
+# `"provider"` names a search backend.
+KNOWN_PROVIDERS = ("ollama", "openai", "strata")
+
 
 class ConfigError(RuntimeError):
     """A configuration file is missing, unreadable, or malformed."""
@@ -50,11 +57,11 @@ class ServerSettings:
 
 @dataclass(frozen=True)
 class ProviderSettings:
-    """The model endpoint this deployment talks to."""
+    """One provider block: an endpoint, the model on it, and its key."""
 
-    name: str | None = None
     base_url: str | None = None
     model: str | None = None
+    api_key: str | None = None
 
 
 @dataclass(frozen=True)
@@ -75,8 +82,16 @@ class LocalConfig:
     """
 
     server: ServerSettings = field(default_factory=ServerSettings)
-    provider: ProviderSettings = field(default_factory=ProviderSettings)
+    main_provider: str | None = None
+    api_key: str | None = None
+    providers: dict[str, ProviderSettings] = field(default_factory=dict)
     google: GoogleSettings = field(default_factory=GoogleSettings)
+
+    def provider_settings(self, name: str | None = None) -> ProviderSettings:
+        """The block for `name` (default: the selected one), or empty settings."""
+        return self.providers.get(
+            name or self.main_provider or "ollama", ProviderSettings()
+        )
 
 
 def load_local_config(path: str | Path | None = None) -> LocalConfig:
@@ -96,11 +111,47 @@ def load_local_config(path: str | Path | None = None) -> LocalConfig:
 
     server = _settings_section(raw, "server", target,
                                ("host", "port", "allow_hosts", "context_tokens"))
-    provider = _settings_section(raw, "provider", target,
-                                 ("name", "base_url", "model"))
     google = _settings_section(raw, "google", target,
                                ("client_secret", "redirect"))
-    _reject_unknown(raw, ("server", "provider", "google"), target)
+    _reject_unknown(
+        raw, ("server", "mainProvider", "apiKey", "google", *KNOWN_PROVIDERS),
+        target,
+    )
+
+    # Every provider block stays in the file, credentials included; only
+    # `mainProvider` picks the one in use, so switching backends is a one-value
+    # edit rather than commenting blocks in and out.
+    providers: dict[str, ProviderSettings] = {}
+    for name in KNOWN_PROVIDERS:
+        if name not in raw:
+            continue
+        block = _settings_section(raw, name, target,
+                                  ("base_url", "model", "api_key"))
+        providers[name] = ProviderSettings(
+            base_url=_optional_str(block, "base_url", name, target),
+            model=_optional_str(block, "model", name, target),
+            api_key=_optional_str(block, "api_key", name, target),
+        )
+
+    api_key = raw.get("apiKey")
+    if api_key is not None:
+        if not isinstance(api_key, str) or not api_key.strip():
+            raise ConfigError(f'{target}: "apiKey" must be a non-empty string')
+        api_key = api_key.strip()
+
+    main_provider = raw.get("mainProvider")
+    if main_provider is not None:
+        if not isinstance(main_provider, str) or not main_provider.strip():
+            raise ConfigError(
+                f'{target}: "mainProvider" must be a non-empty string')
+        main_provider = main_provider.strip()
+        if main_provider not in KNOWN_PROVIDERS:
+            raise ConfigError(
+                f"{target}: unknown mainProvider {main_provider!r}. "
+                f"Known: {', '.join(KNOWN_PROVIDERS)}")
+        if main_provider not in providers:
+            raise ConfigError(
+                f"{target}: no {main_provider!r} block to configure it")
 
     return LocalConfig(
         server=ServerSettings(
@@ -111,11 +162,9 @@ def load_local_config(path: str | Path | None = None) -> LocalConfig:
             context_tokens=_optional_int(server, "context_tokens", "server",
                                          target, minimum=0),
         ),
-        provider=ProviderSettings(
-            name=_optional_str(provider, "name", "provider", target),
-            base_url=_optional_str(provider, "base_url", "provider", target),
-            model=_optional_str(provider, "model", "provider", target),
-        ),
+        main_provider=main_provider,
+        api_key=api_key,
+        providers=providers,
         google=GoogleSettings(
             client_secret=_optional_str(google, "client_secret", "google",
                                         target),

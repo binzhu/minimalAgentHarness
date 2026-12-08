@@ -3,12 +3,21 @@
     "host": "127.0.0.1",
     "port": 8765,
     "allow_hosts": [],
-    "context_tokens": 8192
+    "context_tokens": 262144
   },
-  "provider": {
-    "name": "ollama",
+  "mainProvider": "ollama",
+  "apiKey": null,
+  "ollama": {
     "base_url": "http://localhost:11434/v1",
     "model": "gemma4:12b"
+  },
+  "openai": {
+    "base_url": "https://api.openai.com/v1",
+    "model": "gpt-4o-mini"
+  },
+  "strata": {
+    "base_url": "http://localhost:8080/v1",
+    "model": "qwen4-35b-a3b-balanced"
   },
   "google": {
     "client_secret": null,

@@ -19,6 +19,7 @@ from typing import Any, Callable
 from .config import (
     DEFAULT_PROMPT_PATH,
     DEFAULT_TOOLS_PATH,
+    KNOWN_PROVIDERS,
     ConfigError,
     LocalConfig,
     load_local_config,
@@ -37,6 +38,12 @@ OLLAMA_MODEL = "gemma4:12b"
 
 OPENAI_BASE_URL = "https://api.openai.com/v1"
 OPENAI_MODEL = "gpt-4o-mini"
+
+# Strata serves the OpenAI-compatible API and its own web app on one port, and
+# `GET /v1/models` names the model it has loaded. Like the others this is only a
+# generic fallback: the LAN address and model belong in config/local.json.
+STRATA_BASE_URL = "http://localhost:8080/v1"
+STRATA_MODEL = "qwen4-35b-a3b-balanced"
 
 
 @dataclass(frozen=True)
@@ -74,7 +81,7 @@ def build_agent(
     prompt_text = load_text(prompt_path)
 
     local = load_local_config()
-    provider = provider or local.provider.name or "ollama"
+    provider = provider or local.main_provider or "ollama"
     base_url, model, api_key = _connect(provider, model, base_url, api_key, local)
 
     def subagent_provider() -> OpenAICompatibleProvider:
@@ -121,20 +128,33 @@ def _connect(provider: str, model: str | None, base_url: str | None,
     then the generic fallback. That is the same ordering every entry point uses
     for its own defaults.
     """
+    settings = local.provider_settings(provider) if provider in KNOWN_PROVIDERS \
+        else None
+    if settings is None:
+        raise ConfigError(
+            f"unknown provider {provider!r}; use {', '.join(KNOWN_PROVIDERS)}")
     resolved_base = (base_url or os.environ.get("MINIAGENT_BASE_URL")
-                     or local.provider.base_url)
+                     or settings.base_url)
     resolved_model = (model or os.environ.get("MINIAGENT_MODEL")
-                      or local.provider.model)
+                      or settings.model)
+    # A key given for this run or this machine wins over the one in the
+    # selected block, the way every other setting is resolved.
+    resolved_key = (api_key or os.environ.get("MINIAGENT_API_KEY")
+                    or local.api_key or settings.api_key)
     if provider == "ollama":
         # Ollama ignores the key, but the Authorization header must be present.
         return (resolved_base or OLLAMA_BASE_URL,
                 resolved_model or OLLAMA_MODEL,
-                api_key or "ollama")
+                resolved_key or "ollama")
+    if provider == "strata":
+        # Strata also ignores the key; it just expects a bearer token.
+        return (resolved_base or STRATA_BASE_URL,
+                resolved_model or STRATA_MODEL,
+                resolved_key or "strata")
     if provider == "openai":
-        api_key = (api_key or os.environ.get("MINIAGENT_API_KEY")
-                   or os.environ.get("OPENAI_API_KEY"))
-        if not api_key:
+        resolved_key = resolved_key or os.environ.get("OPENAI_API_KEY")
+        if not resolved_key:
             raise ConfigError("no API key: set OPENAI_API_KEY or pass --api-key")
         return (resolved_base or OPENAI_BASE_URL,
-                resolved_model or OPENAI_MODEL, api_key)
-    raise ConfigError(f"unknown provider {provider!r}; use ollama or openai")
+                resolved_model or OPENAI_MODEL, resolved_key)
+    raise ConfigError("internal: no branch for provider " + repr(provider))

@@ -313,3 +313,133 @@ class OpenAICompatibleProvider:
             raise ProviderError(f"HTTP {exc.code} from {self.base_url}: {detail}") from exc
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
             raise ProviderError(f"could not reach {self.base_url}: {exc}") from exc
+
+
+# --------------------------------------------------------------------------- #
+# The context window a model server reports
+# --------------------------------------------------------------------------- #
+
+# One lookup per process per endpoint+model: this runs while a user's session
+# is being built, so a second tab must not pay for the same request. `None` is
+# cached too — a server that cannot answer now is not asked again on every
+# login; the caller keeps the budget it was configured with.
+_CONTEXT_SPEC: dict[tuple[str, str], int | None] = {}
+
+
+def model_context(base_url: str, model: str, api_key: str,
+                  timeout: float = 4.0) -> int | None:
+    """What the endpoint says `model`'s context window is, or `None`.
+
+    Two shapes are common:
+
+    * an OpenAI-style `GET /models`, which many servers answer with ids only
+      but some (Strata) annotate with the loaded window: `context_length`,
+      `max_model_len`, `max_context_length`, `limit.context`, `meta.n_ctx`;
+    * Ollama, whose `/v1/models` lists ids only. `GET /api/ps` reports the
+      window a running model was actually loaded with (it follows
+      `num_ctx`/`OLLAMA_CONTEXT_LENGTH`), `POST /api/show` reports a pinned
+      `num_ctx`, and the trained maximum is the last resort. This is the
+      window the server was configured to serve, not the model's ceiling.
+
+    Best effort by design: a server that is down, slow, or answers in an
+    unknown shape returns `None`, and the caller keeps its configured budget.
+    """
+    key = (base_url.rstrip("/"), model)
+    if key in _CONTEXT_SPEC:
+        return _CONTEXT_SPEC[key]
+    spec = _context_from_model_list(key[0], model, api_key, timeout)
+    if spec is None:
+        spec = _context_from_ollama(key[0], model, api_key, timeout)
+    _CONTEXT_SPEC[key] = spec
+    return spec
+
+
+def _context_from_model_list(root: str, model: str, api_key: str,
+                             timeout: float) -> int | None:
+    payload = _fetch_json(f"{root}/models", api_key, timeout)
+    rows = payload.get("data") if isinstance(payload, dict) else payload
+    if not isinstance(rows, list):
+        return None
+    for row in rows:
+        if not isinstance(row, dict) or row.get("id") != model:
+            continue
+        meta = row.get("meta") if isinstance(row.get("meta"), dict) else {}
+        limit = row.get("limit") if isinstance(row.get("limit"), dict) else {}
+        # `meta.n_ctx` first: it is the window this server has loaded, which
+        # is what a request is actually measured against.
+        for value in (meta.get("n_ctx"), row.get("context_length"),
+                      row.get("max_model_len"), row.get("max_context_length"),
+                      limit.get("context"), row.get("context_window")):
+            tokens = _tokens(value)
+            if tokens:
+                return tokens
+    return None
+
+
+def _context_from_ollama(root: str, model: str, api_key: str,
+                         timeout: float) -> int | None:
+    base = root[:-3] if root.endswith("/v1") else root
+    # What the model is loaded with right now. This is the narrowest answer to
+    # "how much context can this server give me", so it wins when present;
+    # `/api/ps` is empty until something has been loaded, which is why the
+    # configured and trained values are still asked for below.
+    running = _fetch_json(f"{base}/api/ps", api_key, timeout)
+    rows = running.get("models") if isinstance(running, dict) else None
+    for row in rows or []:
+        if not isinstance(row, dict) or model not in {row.get("name"),
+                                                      row.get("model")}:
+            continue
+        meta = row.get("meta") if isinstance(row.get("meta"), dict) else {}
+        for value in (row.get("context_length"), meta.get("n_ctx")):
+            tokens = _tokens(value)
+            if tokens:
+                return tokens
+    payload = _fetch_json(f"{base}/api/show", api_key, timeout,
+                          body={"model": model})
+    if not isinstance(payload, dict):
+        return None
+    for line in str(payload.get("parameters") or "").splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[0] == "num_ctx":
+            tokens = _tokens(parts[1])
+            if tokens:
+                return tokens
+    info = payload.get("model_info")
+    if not isinstance(info, dict):
+        return None
+    values = [tokens for tokens in
+              (_tokens(value) for key, value in info.items()
+               if key.endswith("context_length")) if tokens]
+    return max(values) if values else None
+
+
+def _fetch_json(url: str, api_key: str, timeout: float,
+                body: dict | None = None) -> object | None:
+    """One small JSON request; any failure is just "no answer"."""
+    request = urllib.request.Request(
+        url,
+        data=None if body is None else json.dumps(body).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+        },
+        method="GET" if body is None else "POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _tokens(value: object) -> int | None:
+    """A positive token count from JSON or Ollama's parameter text."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, str) and value.strip().isdigit():
+        value = int(value.strip())
+    if isinstance(value, int) and value > 0:
+        return value
+    if isinstance(value, float) and value > 0:
+        return int(value)
+    return None

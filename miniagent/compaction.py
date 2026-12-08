@@ -38,12 +38,12 @@ from typing import Any
 from .harness import content_chars, estimate_tokens
 from .providers import Provider
 
-# The window to plan against. There is no portable way to ask a model server
-# how much context it was loaded with — Ollama's `num_ctx` default is far
-# smaller than a model's trained maximum — so this is a starting point, not a
-# fact. Set it with `--context-tokens` (or MINIAGENT_CONTEXT_TOKENS) to match
-# the deployment; 0 turns compaction off entirely.
-DEFAULT_CONTEXT_TOKENS = 8192
+# The window to plan against when nothing more specific is configured. A user
+# row's `maxContext: "max"` asks the endpoint at session start instead
+# (`providers.model_context`): the window the model is loaded/served with where
+# the server reports it, falling back to the model's trained spec. Set this
+# with `--context-tokens` (or MINIAGENT_CONTEXT_TOKENS); 0 turns compaction off.
+DEFAULT_CONTEXT_TOKENS = 262144
 
 # Compact at 80%: enough headroom that the next turn's tool output, plus the
 # answer, still fits before anything is refused.

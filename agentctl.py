@@ -37,6 +37,7 @@ from pathlib import Path
 from main import BOLD, DIM, RESET, render
 from miniagent.compaction import DEFAULT_CONTEXT_TOKENS
 from miniagent.config import (
+    KNOWN_PROVIDERS,
     PROJECT_ROOT,
     ConfigError,
     LocalConfig,
@@ -654,14 +655,12 @@ def _add_server_args(parser: argparse.ArgumentParser, local: LocalConfig,
     parser.add_argument("--port", type=int,
                         default=default(local.server.port
                                         if local.server.port is not None else 8765))
-    parser.add_argument("--provider", choices=["ollama", "openai"],
-                        default=default(local.provider.name or "ollama"))
+    parser.add_argument("--provider", choices=list(KNOWN_PROVIDERS),
+                        default=default(local.main_provider or "ollama"))
     parser.add_argument("--model",
-                        default=default(os.environ.get("MINIAGENT_MODEL")
-                                        or local.provider.model))
+                        default=default(os.environ.get("MINIAGENT_MODEL")))
     parser.add_argument("--base-url",
-                        default=default(os.environ.get("MINIAGENT_BASE_URL")
-                                        or local.provider.base_url))
+                        default=default(os.environ.get("MINIAGENT_BASE_URL")))
     parser.add_argument("--api-key",
                         default=default(os.environ.get("MINIAGENT_API_KEY")
                                         or os.environ.get("OPENAI_API_KEY")))

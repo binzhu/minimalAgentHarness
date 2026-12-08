@@ -331,7 +331,7 @@ server again resumes them:
 ```
 $ python3 agentctl.py restart
 resumed: 42 messages from /…/.miniagent/transcripts/default.json
-context: compacting at 6,553 of 8,192 tokens
+context: compacting at 209,715 of 262,144 tokens
 ```
 
 `/reset` clears the chat and deletes the file. Only message text and attachment
@@ -361,7 +361,26 @@ cookie, and every request after that acts as that user:
 ```
 
 Each user gets their own `Agent`, `Session`, context budget and event stream,
-built the first time they are seen. The bearer token is separate on purpose:
+built the first time they are seen. A row's `maxContext` sets that budget:
+
+```json
+{"users": [
+  {"id": "alice", "name": "Alice", "maxContext": 32768},
+  {"id": "bob",   "name": "Bob",   "maxContext": "max"},
+  {"id": "carol", "name": "Carol"}
+]}
+```
+
+The number is the window to plan against, and compaction fires at 80% of it,
+so `32768` summarises at 26,214 tokens. `"max"` asks the model server, when
+that user's session is built, what window it serves the model with — Strata's
+`/v1/models` and Ollama's `/api/ps` (loaded window, with `/api/show` as the
+fallback) both answer — so a model or window change needs a restart, not a
+config edit here. Leaving the field out keeps the server-wide `--context-tokens`,
+and `0` turns compaction off for that person. A value that is neither a
+non-negative number nor `"max"` is ignored, and the default is used instead.
+
+The bearer token is separate on purpose:
 it is `agentctl`'s door and always acts as the operator's `default`
 conversation, so a terminal and a browser can share a session without signing
 anyone out. `agentctl status` and the CLI therefore report the operator chat,
@@ -474,7 +493,7 @@ context   42 messages, 29,412 chars ~ 7,353 tokens (estimate)
   tool results              9    21,047 chars  ~ 5,262 tok
   total                          29,412 chars  ~ 7,353 tok
 
-compacted at 6,553 of 8,192 tokens (80%)
+will compact at 209,715 of 262,144 tokens (80%)
 ```
 
 The summary is written by the model itself — one extra call, no tools — and
@@ -487,7 +506,9 @@ the call that produced it. A failed summary leaves the transcript exactly as it
 was and reports the error.
 
 `--context-tokens` (or `MINIAGENT_CONTEXT_TOKENS`) is the window to plan
-against. It must not be larger than what the model server actually serves, and
+against for users whose row has no `maxContext` (see *Users* above, where
+`"max"` asks the model endpoint instead). It must not be larger than what the
+model server actually serves, and
 much smaller is fine — a working budget like 32k keeps every turn fast even on
 a model loaded with 256k. Ask the server what it is really running:
 
@@ -496,7 +517,7 @@ curl -s http://192.168.1.10:11434/api/ps | grep -o '"context_length":[0-9]*'
 ```
 
 ```bash
-python3 agentctl.py restart --context-tokens 32768   # plan against 32k
+python3 agentctl.py restart --context-tokens 262144  # plan against 256k
 python3 agentctl.py restart --context-tokens 0       # never compact
 ```
 
@@ -504,13 +525,27 @@ Compaction runs at the start of a turn, under the turn lock: nothing is
 mid-flight, the request about to be sent is the one that would have been too
 big, and a transcript restored from disk is trimmed before it is sent again.
 
-### Default: Ollama
+### Providers: Ollama, OpenAI, Strata
 
-`--provider ollama` is the default. The generic fallback is
-`http://localhost:11434/v1` with model `gemma4:12b`; a LAN endpoint or a
-different default model belongs in the gitignored `config/local.json`. Ollama
-serves an OpenAI-compatible API under `/v1`, which is why the same provider
-class drives it and OpenAI alike:
+`mainProvider` in `config/local.json` names the block in use, the way
+`websearch/config.json`'s `"provider"` names a search backend. Every provider
+block stays in the file, so switching backends is a one-value edit:
+
+```json
+"mainProvider": "strata",
+"apiKey": "strata",
+"ollama": { "base_url": "http://localhost:11434/v1", "model": "gemma4:12b" },
+"strata": { "base_url": "http://localhost:8080/v1",
+            "model": "qwen4-35b-a3b-balanced" }
+```
+
+`--provider` overrides the flag for one run, and `--model` / `--base-url`
+override the selected block. Without a config file the fallbacks are
+`http://localhost:11434/v1` (`gemma4:12b`), `https://api.openai.com/v1`
+(`gpt-4o-mini`) and `http://localhost:8080/v1` (`qwen4-35b-a3b-balanced`). All
+three are OpenAI-compatible `/v1` endpoints, which is why one provider class
+drives them. Ollama and Strata ignore the key, but the `Authorization` header
+must be present; OpenAI needs a real one:
 
 ```bash
 python3 main.py "list this folder and summarise what it does"
@@ -518,8 +553,9 @@ python3 main.py --model qwen2.5-coder:14b "write fizzbuzz.py and run it"
 ```
 
 Override with `--base-url`, `--model`, `--api-key`, or the `MINIAGENT_BASE_URL` /
-`MINIAGENT_MODEL` / `MINIAGENT_API_KEY` env vars. Ollama ignores the key, but the
-`Authorization` header must be present.
+`MINIAGENT_MODEL` / `MINIAGENT_API_KEY` env vars. The key comes from the flag,
+then the environment, then the top-level `apiKey` beside `mainProvider`, and
+finally a block's own `api_key` (one file can then hold a key per backend).
 
 A model only works here if it was loaded with tool support. Check what the
 server reports:
@@ -555,7 +591,7 @@ Configuration lives in `config/`; the live schedule lives in `cron/`:
 | File | What it is | Why it is a file |
 | --- | --- | --- |
 | `sample.local.json` | a generic template for `local.json` | shows the shape without committing real addresses |
-| `local.json` | this machine's bind address, allowed host names, provider endpoint, model, and Google redirect | local to one deployment, so it is gitignored |
+| `local.json` | this machine's bind address, allowed host names, provider blocks plus the `mainProvider` flag, and Google redirect | local to one deployment, so it is gitignored |
 | `sample.system_prompt.md` | a neutral template for `system_prompt.md` | lets a fresh clone start without committing one deployment's persona |
 | `system_prompt.md` | the policy text sent as the system message | you tune it constantly; kept out of the repo so the persona stays local |
 | `tools.json` | name, description, parameters for each tool | this is the JSON the model reads when choosing |

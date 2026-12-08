@@ -182,13 +182,26 @@ def _clean(user: dict) -> dict | None:
     # first time they sign in. Empty for a demo or hand-added row, which is
     # why email is kept as the second way back to the same row.
     subject = str(user.get("subject") or "").strip()
-    return {
+    record = {
         "id": user_id,
         "name": name[:120],
         "email": email[:200],
         "provider": provider[:40],
         "subject": subject[:255],
     }
+    # How much context this person's session plans against. A number is the
+    # window itself — compaction fires at 80% of it, like --context-tokens —
+    # and "max" asks the model server what it reports at session start. Absent
+    # keeps the server's budget, and 0 turns compaction off for this user.
+    # A malformed value is dropped rather than rejecting the row: this file is
+    # server-written state, and hiding someone from the login page over a typo
+    # in an optional setting would be worse than falling back to the default.
+    wanted = user.get("maxContext")
+    if isinstance(wanted, str) and wanted.strip().lower() == "max":
+        record["maxContext"] = "max"
+    elif isinstance(wanted, int) and not isinstance(wanted, bool) and wanted >= 0:
+        record["maxContext"] = wanted
+    return record
 
 
 class LoginStore:

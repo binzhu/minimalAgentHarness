@@ -60,12 +60,14 @@ from .attachments import (
 from .compaction import DEFAULT_CONTEXT_TOKENS, Compactor
 from .config import (
     DEFAULT_CRON_PROMPT_PATH,
+    KNOWN_PROVIDERS,
     PROJECT_ROOT,
     ConfigError,
     load_local_config,
 )
 from .conversation import Conversation, FileTranscriptStore
 from .cron import Cron
+from .providers import model_context
 from .session import Session
 from .users import COOKIE_NAME, LoginStore, SESSION_TTL, UserStore
 
@@ -1132,14 +1134,12 @@ def main(argv: list[str] | None = None) -> int:
                                  else 8765),
                         help="0 picks a free port")
     parser.add_argument("--runtime-dir", default=None)
-    parser.add_argument("--provider", choices=["ollama", "openai"],
-                        default=local.provider.name or "ollama")
+    parser.add_argument("--provider", choices=list(KNOWN_PROVIDERS),
+                        default=local.main_provider or "ollama")
     parser.add_argument("--model",
-                        default=os.environ.get("MINIAGENT_MODEL")
-                        or local.provider.model)
+                        default=os.environ.get("MINIAGENT_MODEL"))
     parser.add_argument("--base-url",
-                        default=os.environ.get("MINIAGENT_BASE_URL")
-                        or local.provider.base_url)
+                        default=os.environ.get("MINIAGENT_BASE_URL"))
     parser.add_argument("--api-key",
                         default=os.environ.get("MINIAGENT_API_KEY")
                         or os.environ.get("OPENAI_API_KEY"))
@@ -1224,6 +1224,38 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     transcripts = FileTranscriptStore(runtime.dir / "transcripts")
+    # Built before `make_chat` because a user's context budget is read from it
+    # the first time that user's chat is built. `make_server` gets this same
+    # store, so an OAuth callback's upsert is seen by the next chat.
+    users = UserStore(runtime.dir / "users.json", seed=[] if google else None)
+
+    def context_budget(chat_id: str, provider) -> tuple[int, str]:
+        """The window this user's session plans against, and where it came from.
+
+        `maxContext` on the user record is the window itself: compaction fires
+        at 80% of it, like `--context-tokens`. A number pins it; `"max"` asks
+        the model server what it reports for the loaded model at session
+        start, so a model swap needs no edit here; an absent field keeps the
+        server's budget. 0 turns compaction off for that user, as the flag
+        does. The lookup is best effort: an endpoint that cannot answer falls
+        back to the server budget with a warning rather than failing a login.
+        """
+        wanted = (users.get(chat_id) or {}).get("maxContext")
+        if wanted == "max":
+            spec = model_context(
+                getattr(provider, "base_url", ""),
+                getattr(provider, "model", ""),
+                getattr(provider, "api_key", ""),
+            )
+            if spec:
+                return spec, "maxContext max (model reports)"
+            print(f"warning: {chat_id}: the model server reported no context "
+                  f"window; using --context-tokens {args.context_tokens:,}",
+                  file=sys.stderr)
+            return args.context_tokens, "server default (model spec missing)"
+        if isinstance(wanted, int):
+            return wanted, f"maxContext {wanted:,}"
+        return args.context_tokens, "server default"
 
     def make_chat(chat_id: str, seeded: BuiltAgent | None = None) -> Chat:
         """Build one user's agent, conversation and uploads.
@@ -1245,9 +1277,15 @@ def main(argv: list[str] | None = None) -> int:
         # Keep the bytes the restored transcript still names and drop what a
         # previous run left behind — nothing can reach those any more.
         uploads.retain(conversation.attachment_ids())
-        compactor = None
-        if args.context_tokens > 0:
-            compactor = Compactor(agent.provider, args.context_tokens)
+        limit, why = context_budget(chat_id, agent.provider)
+        compactor = Compactor(agent.provider, limit) if limit > 0 else None
+        if chat_id != "default":
+            if compactor is None:
+                print(f"context: {chat_id} {why}: compaction off", flush=True)
+            else:
+                print(f"context: {chat_id} {why}: compacting at "
+                      f"{compactor.trigger_tokens:,} of "
+                      f"{compactor.limit_tokens:,} tokens", flush=True)
         session = Session(agent, conversation=conversation, compactor=compactor)
         if conversation.messages:
             head = "resumed" if chat_id == "default" else f"resumed {chat_id}"
@@ -1261,8 +1299,7 @@ def main(argv: list[str] | None = None) -> int:
     chats.add("default", operator)
     try:
         httpd = make_server(chats, args.host, args.port, verbose=args.verbose,
-                            users=UserStore(runtime.dir / "users.json",
-                                            seed=[] if google else None),
+                            users=users,
                             logins=LoginStore(runtime.dir / "sessions.json"),
                             google=google)
     except OSError as exc:

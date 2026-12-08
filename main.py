@@ -31,6 +31,7 @@ from miniagent import (
     load_local_config,
 )
 from miniagent.app import build_agent
+from miniagent.config import KNOWN_PROVIDERS
 
 BOLD, DIM, RESET = "\033[1m", "\033[2m", "\033[0m"
 
@@ -139,15 +140,16 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="A minimal agent harness.")
     parser.add_argument("task", nargs="?",
                         help="First message. Omit it to start with an empty conversation")
-    parser.add_argument("--provider", choices=["ollama", "openai"],
-                        default=local.provider.name or "ollama",
-                        help="'ollama' = Ollama endpoint from config/local.json")
+    parser.add_argument("--provider", choices=list(KNOWN_PROVIDERS),
+                        default=local.main_provider or "ollama",
+                        help="Provider block from config/local.json "
+                             "(its `mainProvider` unless overridden)")
     parser.add_argument("--model",
-                        default=os.environ.get("MINIAGENT_MODEL")
-                        or local.provider.model)
+                        default=os.environ.get("MINIAGENT_MODEL"),
+                        help="Override the selected provider block's model")
     parser.add_argument("--base-url",
-                        default=os.environ.get("MINIAGENT_BASE_URL")
-                        or local.provider.base_url)
+                        default=os.environ.get("MINIAGENT_BASE_URL"),
+                        help="Override the selected provider block's base URL")
     parser.add_argument("--api-key", default=os.environ.get("MINIAGENT_API_KEY") or os.environ.get("OPENAI_API_KEY"))
     parser.add_argument("--max-steps", type=int, default=12)
     parser.add_argument("--workspace", default=".", help="Directory the tools are confined to")

@@ -680,7 +680,7 @@
       // one number here that changes what happens next.
       lines.push(
         "",
-        "compacted at " + num(context.compact_at) + " of " +
+        "will compact at " + num(context.compact_at) + " of " +
           num(context.limit_tokens) + " tokens (" +
           Math.round((context.compact_at / context.limit_tokens) * 100) + "%)"
       );
