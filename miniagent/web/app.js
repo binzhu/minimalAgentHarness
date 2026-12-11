@@ -16,6 +16,9 @@
   const modeBtn = document.getElementById("mode");
   const effortBtn = document.getElementById("effort");
   const effortLabel = document.getElementById("effortLabel");
+  const effortBtnEl = document.getElementById("effortBtn");
+  const effortPop = document.getElementById("effortPop");
+  const effortPopLabel = document.getElementById("effortPopLabel");
   const whoEl = document.getElementById("who");
   const logoutBtn = document.getElementById("logout");
 
@@ -408,7 +411,10 @@
       return box;
     }
     if (message.role === "assistant") {
-      if (!message.content) return null;
+      // A step that only thought and called a tool has no content, but its
+      // thinking is still worth showing on reload — skip only when there is
+      // truly nothing to render.
+      if (!message.content && !message.reasoning && !message.tool_calls) return null;
       const box = el("div", "msg agent");
       // A stored thinking channel is drawn collapsed, same as the live turn's.
       if (message.reasoning) {
@@ -417,7 +423,7 @@
         details.append(el("div", "thinking", message.reasoning));
         box.append(details);
       }
-      box.append(markdownBlob(message.content).node);
+      if (message.content) box.append(markdownBlob(message.content).node);
       stamp(box, message.time);
       return box;
     }
@@ -1261,6 +1267,7 @@
   function renderEffort() {
     effortBtn.value = String(Math.max(0, EFFORTS.indexOf(effort)));
     effortLabel.textContent = effort;
+    effortPopLabel.textContent = effort;
   }
 
   async function loadEffort() {
@@ -1278,7 +1285,9 @@
 
   // Drag updates the name immediately; only letting go sends the setting.
   effortBtn.addEventListener("input", () => {
-    effortLabel.textContent = EFFORTS[Number(effortBtn.value)] || DEFAULT_EFFORT;
+    const name = EFFORTS[Number(effortBtn.value)] || DEFAULT_EFFORT;
+    effortLabel.textContent = name;
+    effortPopLabel.textContent = name;
   });
 
   effortBtn.addEventListener("change", async () => {
@@ -1302,6 +1311,29 @@
       hint("server unreachable");
       renderEffort();
     }
+  });
+
+  // The slider lives in a popup: the button opens it, a click outside or
+  // Escape closes it. Dragging the slider itself must not close it.
+  function setEffortPop(open) {
+    effortPop.hidden = !open;
+    effortBtnEl.setAttribute("aria-expanded", String(open));
+  }
+
+  effortBtnEl.addEventListener("click", (event) => {
+    event.stopPropagation();
+    setEffortPop(effortPop.hidden);
+  });
+
+  document.addEventListener("click", (event) => {
+    if (!effortPop.hidden && !effortPop.contains(event.target)
+            && event.target !== effortBtnEl) {
+      setEffortPop(false);
+    }
+  });
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !effortPop.hidden) setEffortPop(false);
   });
 
   textEl.addEventListener("keydown", (event) => {

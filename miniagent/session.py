@@ -465,7 +465,10 @@ class Session:
                  # Display-only: the page replays the thinking channel after a
                  # reload. It never goes back to the model (`_wire_messages`
                  # strips it) and never counts toward the context budget.
-                 "reasoning": message.get("reasoning")}
+                 "reasoning": message.get("reasoning"),
+                 # A step that only thought and called a tool has no content;
+                 # the page needs to know there was a call to render the step.
+                 "tool_calls": message.get("tool_calls")}
                 for message in source
                 if message.get("role") != "system"
             ]

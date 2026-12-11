@@ -234,16 +234,30 @@
     display: flex; align-items: center; justify-content: space-between;
     gap: .6rem; flex-wrap: wrap;
   }
-  /* Qwen4 exposes four thinking levels, so the switch is a slider rather
-     than an on/off button. The label names the level the slider is on. */
-  .effort {
-    display: inline-flex; align-items: center; gap: .4rem;
+  /* Qwen4 exposes four thinking levels. The slider is hidden by default and
+     opens as a popup from the thinking button, so the composer bar stays
+     quiet until the setting is wanted. */
+  .effort-wrap { position: relative; display: inline-flex; }
+  .effort-btn {
+    display: inline-flex; align-items: center; gap: .35rem;
+    font-size: .8rem; color: var(--dim); padding: .3rem .6rem;
+  }
+  .effort-btn .lvl { color: var(--text); }
+  .effort-pop {
+    position: absolute; bottom: calc(100% + .45rem); left: 0; z-index: 30;
+    display: flex; flex-direction: column; gap: .45rem;
+    min-width: 13rem; padding: .6rem .7rem;
+    background: #171a22; border: 1px solid var(--line); border-radius: .55rem;
+    box-shadow: 0 .5rem 1.4rem rgba(0, 0, 0, .45);
     font-size: .8rem; color: var(--dim);
   }
-  .effort input[type="range"] {
-    width: 5.5rem; accent-color: #6ba4ff; cursor: pointer;
+  .effort-pop[hidden] { display: none; }
+  .effort-pop input[type="range"] {
+    width: 100%; accent-color: #6ba4ff; cursor: pointer;
   }
-  .effort span { min-width: 2.8rem; }
+  .effort-pop .row { display: flex; align-items: center; justify-content: space-between; }
+  .effort-pop .lvl { color: var(--text); font-weight: 600; }
+  .effort-pop .hintline { font-size: .7rem; }
   #hint { color: var(--dim); font-size: .8rem; }
   button {
     font: inherit; padding: .35rem .9rem; border-radius: .45rem; cursor: pointer;
@@ -270,12 +284,20 @@
       <!-- One conversation-wide setting, kept on the server so every window
            agrees. Qwen4's levels are off, low, high and xhigh; high is what
            the model uses when a request does not ask. -->
-      <label class="effort" title="how much Qwen4 thinks before answering">
-        thinking
-        <input id="effort" type="range" min="0" max="3" step="1" value="2"
-               aria-label="thinking effort">
-        <span id="effortLabel">high</span>
-      </label>
+      <span class="effort-wrap">
+        <button id="effortBtn" class="ghost effort-btn" type="button"
+                aria-haspopup="dialog" aria-expanded="false"
+                title="how much Qwen4 thinks before answering">
+          🧠 <span id="effortLabel" class="lvl">high</span>
+        </button>
+        <div id="effortPop" class="effort-pop" role="dialog"
+             aria-label="thinking effort" hidden>
+          <div class="row"><span>thinking</span><span id="effortPopLabel" class="lvl">high</span></div>
+          <input id="effort" type="range" min="0" max="3" step="1" value="2"
+                 aria-label="thinking effort">
+          <div class="row hintline"><span>off</span><span>xhigh</span></div>
+        </div>
+      </span>
       <span id="hint"></span>
     </span>
     <span class="actions">
