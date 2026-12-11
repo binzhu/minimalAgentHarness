@@ -288,8 +288,8 @@ class Agent:
             files: list[dict] | None = None,
             reasoning_effort: str | None = None,
             cancel: Callable[[], bool] | None = None) -> AgentResult:
-        """One turn. `reasoning_effort="none"` asks the provider to skip
-        thinking for this turn's requests, when the backend can do that.
+        """One turn. `reasoning_effort` is Qwen4's `off`/`low`/`high`/`xhigh`
+        thinking level for this turn's requests; `off` skips the reasoning pass.
 
         `cancel` is polled between steps and inside the streaming read, so a
         turn can end early. What it already produced stays in the transcript:

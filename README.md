@@ -483,8 +483,8 @@ exist to stop other pages driving this one.
 ### Auto compaction
 
 Every turn resends the transcript, so it grows while the model's window does
-not. When the next request would pass 80% of the window, the older messages are
-replaced by a summary before the turn starts:
+not. When a finished turn leaves the context past 80% of the window, the older
+messages are replaced by a summary:
 
 ```
 you      /context
@@ -510,6 +510,11 @@ labelled message so the model and the log can tell it from something you said,
 and the tail is cut on a user message so a tool result is never separated from
 the call that produced it. A failed summary leaves the transcript exactly as it
 was and reports the error.
+
+The log says so when it happens: "Conversation compacted. I still remember the
+key things we talked about." That line is drawn only — it rides with the
+`compact` event, and is never appended to the transcript, persisted, or given
+to the model.
 
 The messages that were dropped are not thrown away. Every compaction writes
 them to `memory/<user>/archive/0001.jsonl` first, with the summary beside it in
@@ -545,9 +550,12 @@ python3 agentctl.py restart --context-tokens 262144  # plan against 256k
 python3 agentctl.py restart --context-tokens 0       # never compact
 ```
 
-Compaction runs at the start of a turn, under the turn lock: nothing is
-mid-flight, the request about to be sent is the one that would have been too
-big, and a transcript restored from disk is trimmed before it is sent again.
+Compaction runs after the turn, once the answer has been streamed and saved:
+the trigger measures the context the response left behind, not the one the
+question arrived with. While the summary is being written the session refuses a
+new turn rather than rewrite the transcript under it, and the page already has
+the answer on screen. A transcript restored from disk is still sent once as it
+is; compaction happens after that first answer rather than before the question.
 
 ### Providers: Ollama, OpenAI, Strata
 
@@ -593,6 +601,10 @@ entry is the one the harness needs. `llama2:7b` lists only `completion` and will
 never call a tool, however the prompt is worded. Thinking models also return a
 separate `reasoning` channel — the harness prints it as `thinking` and keeps it
 out of the transcript.
+
+Qwen4 accepts a reasoning effort of `off`, `low`, `high` or `xhigh`; `high` is
+what it uses when nothing is sent. The page's **thinking** slider picks one for
+the conversation, and the choice goes on the wire as `reasoning_effort`.
 
 ### Other endpoints
 

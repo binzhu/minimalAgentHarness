@@ -132,13 +132,12 @@ class OpenAICompatibleProvider:
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
-        # Per request, because turning thinking off is a property of the
+        # Per request, because the thinking level is a property of the
         # caller's job, not of the model: a background job that only has to
-        # relay one sentence should not pay for a reasoning pass. "none" is
-        # the value this needs and the one Ollama's OpenAI-compatible endpoint
-        # honours (`think: false` is accepted there and then ignored); it is
-        # sent only when asked for, since a model without reasoning support
-        # may reject the field outright.
+        # relay one sentence should not pay for a reasoning pass. Qwen4's
+        # chat template takes `off`, `low`, `high` and `xhigh` (`high` when
+        # absent); the field is sent only when asked for, since a model without
+        # reasoning support may reject it outright.
         if reasoning_effort is not None:
             payload["reasoning_effort"] = reasoning_effort
 
@@ -170,7 +169,11 @@ class OpenAICompatibleProvider:
         return AssistantMessage(
             content=raw.get("content") or None,
             tool_calls=tool_calls,
-            reasoning=raw.get("reasoning") or None,
+            # Strata/Qwen4 names the channel `reasoning_content`; Ollama and
+            # others use `reasoning`. Accept both rather than dropping the
+            # thinking of whichever backend is loaded.
+            reasoning=(raw.get("reasoning")
+                       or raw.get("reasoning_content") or None),
         )
 
     # -- streamed: server-sent events, accumulated here --------------------- #
@@ -214,10 +217,15 @@ class OpenAICompatibleProvider:
                             text.append(delta["content"])
                             if on_delta:
                                 on_delta("content", delta["content"])
-                        if delta.get("reasoning"):
-                            thoughts.append(delta["reasoning"])
+                        # Same two spellings as the buffered path: Strata's
+                        # Qwen4 streams `reasoning_content`, while Ollama and
+                        # friends stream `reasoning`.
+                        thought = (delta.get("reasoning")
+                                   or delta.get("reasoning_content"))
+                        if thought:
+                            thoughts.append(thought)
                             if on_delta:
-                                on_delta("reasoning", delta["reasoning"])
+                                on_delta("reasoning", thought)
                         for fragment in delta.get("tool_calls") or []:
                             self._merge_tool_call(calls, fragment)
         except urllib.error.HTTPError as exc:

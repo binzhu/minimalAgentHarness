@@ -11,8 +11,8 @@ Five things live here, and four of them are delegated:
 * **events** — a sequence number, a replay ring, and fan-out (`events.py`),
 * **the transcript** — an agent plus where its messages are kept
   (`conversation.py`), which is the seam persistence and multi-chat grow from,
-* **the context budget** — summarise the older half before a turn that would
-  otherwise be too big (`compaction.py`),
+* **the context budget** — after a turn, summarise the older half once the
+  context it left behind is over the trigger (`compaction.py`),
 * **turns** — run one at a time, and roll back a turn that produced no answer.
 
 Deliberately absent: aborting a turn. A turn is seconds long and always ends
@@ -33,6 +33,13 @@ from .conversation import Conversation
 from .events import EventBus
 from .harness import Agent
 from .lease import LEASE_TTL, Lease
+
+
+# Shown in the log after a compaction, but never appended to the transcript and
+# never sent to the model: the summary is what it remembers, this is just for
+# the person watching.
+COMPACT_NOTICE = ("Conversation compacted. I still remember the key things "
+                  "we talked about.")
 
 
 class Session:
@@ -65,12 +72,16 @@ class Session:
         self._idle = threading.Condition(self._lock)
 
         self._busy = False
+        # A turn has ended but its post-turn compaction is still running. It
+        # keeps a new turn from starting under a transcript being rewritten,
+        # without making the finished turn look busy to the page.
+        self._compacting = False
         self._turn_seq = 0
-        # How the model is asked to answer in this conversation: `None` keeps
-        # the model server's own default, `"none"` turns its reasoning pass
-        # off. Per conversation, because it changes how this chat answers —
-        # and it starts as the default, so a chat behaves as it always did
-        # until someone clicks the switch.
+        # How much Qwen4 thinks in this conversation: `off`, `low`, `high` or
+        # `xhigh`; `None` leaves the field off the request, which the template
+        # treats as `high`. Per conversation, because it changes how this chat
+        # answers — and it starts unset, so a chat behaves as it always did
+        # until someone moves the slider.
         self.reasoning_effort: str | None = None
         # Where the running turn's messages start. A client that opens the page
         # mid-turn gets the transcript *without* that turn and replays it whole
@@ -141,11 +152,13 @@ class Session:
                 return {"ok": False, "reason": "shutting_down",
                         "message": "server is shutting down"}
             if self.lease.live():
-                if self._busy:
+                if self._busy or self._compacting:
                     return {
                         "ok": False,
                         "reason": "busy",
-                        "message": "turn in progress, please wait",
+                        "message": "compacting the conversation, please wait"
+                                   if self._compacting and not self._busy
+                                   else "turn in progress, please wait",
                         "holder": self._holder_info(),
                     }
                 self._detach_all("taken_over")
@@ -177,9 +190,11 @@ class Session:
         images = list(images or [])
         files = list(files or [])
         with self._lock:
-            if self._busy:
+            if self._busy or self._compacting:
                 return {"ok": False, "reason": "busy",
-                        "message": "turn in progress, please wait"}
+                        "message": "compacting the conversation, please wait"
+                        if self._compacting and not self._busy
+                        else "turn in progress, please wait"}
             # An attachment on its own is a complete question ("what is
             # this?"), so emptiness is about having nothing at all to say.
             if not text.strip() and not images and not files:
@@ -207,16 +222,6 @@ class Session:
             return {"ok": True, "stopping": True}
 
     def _turn(self, text: str, images: list[str], files: list[dict]) -> None:
-        # Before the first request, not after the turn: compacting at the start
-        # is what keeps this request from being the one the model refuses, and
-        # it also trims a transcript restored from disk before it is sent once.
-        # It also runs while _busy is held, so no second turn can start under
-        # a transcript that is being rewritten.
-        self._maybe_compact()
-        with self._lock:
-            # Compaction rewrote the transcript, so both boundaries move with it.
-            self._turn_msg_start = len(self.agent.messages)
-            self._turn_seq = self.events.seq
         turn_start = self._turn_msg_start
         ok = True
         stop_reason = "final_answer"
@@ -251,7 +256,12 @@ class Session:
 
         self._persist()
 
+        # The answer is on disk before anything else happens. Compaction now
+        # runs after the turn, on the transcript the response just produced:
+        # measure the whole context first, then summarise if it is over the
+        # trigger, so the user always gets their answer before housekeeping.
         with self._lock:
+            self._compacting = True
             self._busy = False
             self._idle.notify_all()
         self.emit(
@@ -262,6 +272,14 @@ class Session:
             messages=len(self.agent.messages),
             error=error,
         )
+        try:
+            if self._maybe_compact():
+                # The live file held the pre-compaction transcript until now.
+                self._persist()
+        finally:
+            with self._lock:
+                self._compacting = False
+                self._idle.notify_all()
 
     def say(self, text: str, stop_reason: str = "scheduled") -> dict:
         """Append a message as the agent, without running a turn.
@@ -281,9 +299,11 @@ class Session:
         if not text:
             return {"ok": False, "reason": "empty", "message": "empty message"}
         with self._lock:
-            if self._busy:
+            if self._busy or self._compacting:
                 return {"ok": False, "reason": "busy",
-                        "message": "turn in progress, please wait"}
+                        "message": "compacting the conversation, please wait"
+                                   if self._compacting and not self._busy
+                                   else "turn in progress, please wait"}
             if self._shutting_down:
                 return {"ok": False, "reason": "shutting_down",
                         "message": "server is shutting down"}
@@ -299,21 +319,23 @@ class Session:
         return {"ok": True}
 
     def set_reasoning_effort(self, effort: str | None) -> dict:
-        """Turn the reasoning pass off for this conversation, or back on.
+        """How much reasoning Qwen4 does before answering, for this chat.
 
-        Two values on purpose. A provider accepts a range of efforts, but this
-        switch is a yes/no about whether an answer should pay for thinking
-        first, and a free-form string would be a setting nobody could predict.
-        It applies to the next turn, so it is allowed while one is running.
+        Qwen4's chat template accepts exactly `off`, `low`, `high` and `xhigh`
+        (`high` when the request says nothing). The old `none`/`default` pair
+        was neither: `none` makes the template raise, which is why the switch
+        looked broken. `default` still means "let the model choose" and is
+        reported as `high`, the value it chooses. Applies to the next turn, so
+        it is allowed while one is running.
         """
         value = (effort or "").strip().lower()
         if value in {"", "default", "on", "auto"}:
-            value = None
-        elif value in {"none", "off"}:
-            value = "none"
-        else:
+            value = "high"
+        elif value == "none":
+            value = "off"   # tolerate an old page that has not reloaded
+        elif value not in {"off", "low", "high", "xhigh"}:
             return {"ok": False, "reason": "bad_effort",
-                    "message": 'effort must be "none" or "default"'}
+                    "message": 'effort must be "off", "low", "high" or "xhigh"'}
         with self._lock:
             self.reasoning_effort = value
         return {"ok": True, "reasoning_effort": value}
@@ -329,30 +351,36 @@ class Session:
         except Exception as exc:  # noqa: BLE001 - persistence is best-effort
             self.emit("error", message=f"could not persist the transcript: {exc}")
 
-    def _maybe_compact(self) -> None:
-        """Summarise the older part of the transcript when it is nearly full.
+    def _maybe_compact(self) -> bool:
+        """Summarise the older part of the transcript after a finished turn.
 
-        Runs at the start of a turn, while it holds the turn lock: nothing is
-        mid-flight, so rewriting the transcript cannot race a request, and no
-        client is left patching a transcript that changed under it — the
-        `compact` event tells every window to re-read it.
+        Runs after the answer is complete and persisted, so the trigger sees
+        the context the response actually left behind. `_compacting` keeps a
+        new turn from starting while the transcript is rewritten; the `compact`
+        event tells every window to re-read it, and the notice below is drawn
+        as a log line that never enters the transcript or the prompt.
         """
         if self.compactor is None:
-            return
+            return False
         tokens = self.agent.context_report().tokens
         if not self.compactor.needed(tokens):
-            return
+            return False
         try:
             result = self.compactor.compact(self.agent.messages, tokens)
         except Exception as exc:  # noqa: BLE001 - a summary is an optimisation
             self.emit("error", message=f"could not compact the transcript: {exc}")
-            return
+            return False
         if result is None:
-            return
-        self.emit("compact", **result.as_event())
+            return False
+        # The notice rides with the event that makes the page re-read the
+        # transcript: it is drawn as a log line after that re-read, not as an
+        # assistant message. It never enters `agent.messages`, so it is neither
+        # persisted nor sent to the model.
+        self.emit("compact", notice=COMPACT_NOTICE, **result.as_event())
         # A client that resyncs because of this event must resume *after* it,
         # or it would replay the event and resync again, forever.
         self._turn_seq = self.events.seq
+        return True
 
     def reset(self) -> dict:
         """End this conversation, archiving it first.
@@ -363,9 +391,11 @@ class Session:
         the only copy: the caller can retry, and the transcript is still there.
         """
         with self._lock:
-            if self._busy:
+            if self._busy or self._compacting:
                 return {"ok": False, "reason": "busy",
-                        "message": "turn in progress, please wait"}
+                        "message": "compacting the conversation, please wait"
+                                   if self._compacting and not self._busy
+                                   else "turn in progress, please wait"}
             try:
                 self._archive_final()
             except Exception as exc:  # noqa: BLE001 - losing the chat is worse
@@ -389,9 +419,10 @@ class Session:
 
     def wait_idle(self, timeout: float | None = None) -> bool:
         with self._idle:
-            if not self._busy:
+            if not self._busy and not self._compacting:
                 return True
-            return self._idle.wait_for(lambda: not self._busy, timeout)
+            return self._idle.wait_for(
+                lambda: not self._busy and not self._compacting, timeout)
 
     # -- reporting ---------------------------------------------------------- #
 

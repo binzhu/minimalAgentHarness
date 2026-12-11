@@ -323,7 +323,7 @@ class Cron:
         try:
             # No thinking: a job is one instruction, and a reasoning pass on it
             # is latency and, on a small model, invention.
-            result = self.operator.run(prompt, reasoning_effort="none")
+            result = self.operator.run(prompt, reasoning_effort="off")
         except Exception as exc:  # noqa: BLE001 - a job must not kill the ticker
             self.log(f"cron: {task_id} failed for {chat_id}: "
                      f"{type(exc).__name__}: {exc}")

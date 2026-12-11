@@ -234,6 +234,16 @@
     display: flex; align-items: center; justify-content: space-between;
     gap: .6rem; flex-wrap: wrap;
   }
+  /* Qwen4 exposes four thinking levels, so the switch is a slider rather
+     than an on/off button. The label names the level the slider is on. */
+  .effort {
+    display: inline-flex; align-items: center; gap: .4rem;
+    font-size: .8rem; color: var(--dim);
+  }
+  .effort input[type="range"] {
+    width: 5.5rem; accent-color: #6ba4ff; cursor: pointer;
+  }
+  .effort span { min-width: 2.8rem; }
   #hint { color: var(--dim); font-size: .8rem; }
   button {
     font: inherit; padding: .35rem .9rem; border-radius: .45rem; cursor: pointer;
@@ -257,11 +267,15 @@
             placeholder="message — Enter to send, Shift+Enter for a newline, paste an image"></textarea>
   <div class="bar">
     <span class="left">
-      <!-- One conversation-wide switch, kept on the server so every window
-           agrees. "default" is whatever the model server does on its own;
-           "off" asks for the answer without a reasoning pass first. -->
-      <button id="effort" class="ghost" type="button"
-              title="whether the model reasons before answering">thinking: default</button>
+      <!-- One conversation-wide setting, kept on the server so every window
+           agrees. Qwen4's levels are off, low, high and xhigh; high is what
+           the model uses when a request does not ask. -->
+      <label class="effort" title="how much Qwen4 thinks before answering">
+        thinking
+        <input id="effort" type="range" min="0" max="3" step="1" value="2"
+               aria-label="thinking effort">
+        <span id="effortLabel">high</span>
+      </label>
       <span id="hint"></span>
     </span>
     <span class="actions">

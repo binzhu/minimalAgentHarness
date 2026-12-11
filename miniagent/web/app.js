@@ -15,6 +15,7 @@
   const shotInput = document.getElementById("shot");
   const modeBtn = document.getElementById("mode");
   const effortBtn = document.getElementById("effort");
+  const effortLabel = document.getElementById("effortLabel");
   const whoEl = document.getElementById("who");
   const logoutBtn = document.getElementById("logout");
 
@@ -32,6 +33,10 @@
   let closing = false;  // the server told us it is going away
   let resyncing = false;
   let resyncTimer = null;
+  // Notes that arrived while a resync was replacing the log. They are drawn
+  // once it finishes, so a compaction notice is not wiped by the re-read that
+  // the compaction itself triggered.
+  let pendingNotes = [];
 
   // Images chosen for the next message. They stay in the page until the turn
   // is accepted: uploading is worth doing only once there is a turn to attach
@@ -654,6 +659,7 @@
       // the sentinel can bring it back by scrolling up. What is gone is the
       // live window it was read from.
       resetHistory();
+      pendingNotes = [];
       log.replaceChildren(historyTop);
       turn = null;
       closing = false;
@@ -661,10 +667,12 @@
       showStop(false);
     },
 
-    compact() {
+    compact(ev) {
       // The server replaced older messages with a summary, so what is on
       // screen no longer exists in the transcript. Re-read it; the summary
-      // arrives as the message the model will actually see.
+      // arrives as the message the model will actually see. The notice is
+      // drawn after that re-read, since it describes the new transcript.
+      queueNote(ev);
       resync();
     },
 
@@ -681,6 +689,28 @@
       append(el("div", "note", ev.message || "server stopped"));
     },
   };
+
+  function queueNote(ev) {
+    if (!ev.notice) return;
+    // Dedupe on sequence number: a compact event replayed after a resync is
+    // the same notice, not a second compaction.
+    pendingNotes = pendingNotes.filter((note) => note.seq !== ev.seq);
+    pendingNotes.push({ seq: ev.seq, message: ev.notice });
+  }
+
+  function flushNotes(since) {
+    const waiting = [];
+    for (const note of pendingNotes) {
+      // A note newer than this transcript has not been applied yet; the stream
+      // will replay its `compact` event, so keep it for the next re-read.
+      if (typeof note.seq === "number" && note.seq > since) {
+        waiting.push(note);
+        continue;
+      }
+      append(el("div", "note", note.message));
+    }
+    pendingNotes = waiting;
+  }
 
   // -- stream ------------------------------------------------------------- //
 
@@ -755,10 +785,14 @@
       // it failed. Keep the message the server sent with `turn_end` visible
       // after the log has been replaced.
       if (failure) append(el("div", "msg error", failure));
-      log.scrollTop = log.scrollHeight;
       // While a turn runs, `since` is the start of that turn and the transcript
       // stops short of it — so the turn arrives once, from the stream.
-      openStream(Number(data.since) || 0);
+      const since = Number(data.since) || 0;
+      openStream(since);
+      // A compaction notice describes the transcript just drawn, so it goes
+      // below it; drawing it before the re-read would let that wipe it.
+      flushNotes(since);
+      log.scrollTop = log.scrollHeight;
     } catch (err) {
       setState("offline", "bad");
       scheduleResync();
@@ -1106,10 +1140,11 @@
       }
       if (response.status === 401) return signedOut();
       setBusy(false);
-      // 409 is the lock, not an error: another window's turn is running.
-      // Nothing was cancelled and nothing was lost, so keep the text.
+      // 409 is the lock, not an error: another window's turn (or the
+      // compaction after one) is running. Nothing was cancelled and nothing
+      // was lost, so keep the text.
       if (response.status === 409) {
-        hint("another window is responding — send again when it finishes");
+        hint("the conversation is busy — send again in a moment");
       } else if (response.status === 503) {
         hint("server is shutting down");
       } else {
@@ -1204,17 +1239,21 @@
 
   // -- thinking ------------------------------------------------------------ //
 
-  // One setting for the whole conversation, so the server holds it and every
-  // window shows what the last one chose. "default" leaves it to the model
-  // server; "off" asks for the answer without a reasoning pass first, which on
-  // a small local model is often the difference between a sentence and a page.
-  let effort = null;
+  // Qwen4's chat template accepts exactly these four levels, in this order:
+  // off, low, high, xhigh. `high` is what it uses when a request does not ask,
+  // so that is where the slider sits before the server answers. One setting
+  // per conversation, held on the server so every window agrees.
+  const EFFORTS = ["off", "low", "high", "xhigh"];
+  const DEFAULT_EFFORT = "high";
+  let effort = DEFAULT_EFFORT;
+
+  function effortName(value) {
+    return EFFORTS.includes(value) ? value : DEFAULT_EFFORT;
+  }
 
   function renderEffort() {
-    effortBtn.textContent = "thinking: " + (effort === "none" ? "off" : "default");
-    effortBtn.title = effort === "none"
-      ? "answering without a reasoning pass — click for the model's default"
-      : "the model's own default — click to skip the reasoning pass";
+    effortBtn.value = String(Math.max(0, EFFORTS.indexOf(effort)));
+    effortLabel.textContent = effort;
   }
 
   async function loadEffort() {
@@ -1222,16 +1261,22 @@
       const response = await fetch("/reasoning", { cache: "no-store" });
       if (!response.ok) return;   // signed out; the page is going to /login
       const data = await response.json();
-      effort = data.reasoning_effort || null;
+      // null means the server has no explicit setting; Qwen4 then uses high.
+      effort = effortName(data.reasoning_effort);
     } catch (err) {
-      return;   // the switch still works, it just shows the default until used
+      return;   // the slider still works, it just shows the default until used
     }
     renderEffort();
   }
 
-  effortBtn.addEventListener("click", async () => {
+  // Drag updates the name immediately; only letting go sends the setting.
+  effortBtn.addEventListener("input", () => {
+    effortLabel.textContent = EFFORTS[Number(effortBtn.value)] || DEFAULT_EFFORT;
+  });
+
+  effortBtn.addEventListener("change", async () => {
     // Applies to the next turn, so it is not blocked by one that is running.
-    const wanted = effort === "none" ? "default" : "none";
+    const wanted = EFFORTS[Number(effortBtn.value)] || DEFAULT_EFFORT;
     try {
       const response = await fetch("/reasoning", {
         method: "POST",
@@ -1240,13 +1285,15 @@
       });
       if (!response.ok) {
         hint("could not change thinking (" + response.status + ")");
+        renderEffort();
         return;
       }
       const data = await response.json();
-      effort = data.reasoning_effort || null;
+      effort = effortName(data.reasoning_effort);
       renderEffort();
     } catch (err) {
       hint("server unreachable");
+      renderEffort();
     }
   });
 
