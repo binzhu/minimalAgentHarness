@@ -234,7 +234,12 @@ class Agent:
         for message in self.messages:
             # `time` is for the transcript and the UI; the model must never see
             # a field its API does not define.
-            clean = {key: value for key, value in message.items() if key != "time"}
+            # `time` is for the transcript and the UI; the model must never see
+            # a field its API does not define. `reasoning` is stored for the
+            # page to replay but is never sent back: providers treat the
+            # thinking channel as output-only.
+            clean = {key: value for key, value in message.items()
+                     if key not in ("time", "reasoning")}
             # An assistant message with no text and no tool calls is not a
             # message any chat endpoint takes back: Ollama answers
             # `content: null` with HTTP 400 ("invalid message content type:
@@ -351,6 +356,12 @@ class Agent:
 
             reply_message = reply.to_message()
             reply_message["time"] = time.time()
+            # The thinking channel is stored with the message so a page reload
+            # can show it again, but it is display-only: `context_report` and
+            # the compactor count `content` only, and `_wire_messages` strips
+            # it before the provider sees it.
+            if reply.reasoning:
+                reply_message["reasoning"] = reply.reasoning
             # A reply with no text and no tool calls is not a message. That is
             # what a stop before the first token produces; a model that
             # answered only in its reasoning channel produces a variant where

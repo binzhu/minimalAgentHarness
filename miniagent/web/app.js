@@ -410,6 +410,13 @@
     if (message.role === "assistant") {
       if (!message.content) return null;
       const box = el("div", "msg agent");
+      // A stored thinking channel is drawn collapsed, same as the live turn's.
+      if (message.reasoning) {
+        const details = el("details", "reasoning");
+        details.append(el("summary", null, "thinking"));
+        details.append(el("div", "thinking", message.reasoning));
+        box.append(details);
+      }
       box.append(markdownBlob(message.content).node);
       stamp(box, message.time);
       return box;
