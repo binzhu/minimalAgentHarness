@@ -2,7 +2,8 @@
    shows the composer when the server is not running.
 
    Only these files are intercepted. Everything else — /events (SSE), /turn,
-   /upload, /transcript, /status, /image/<id>, /file/<id> — goes to the network
+   /upload, /transcript, /history, /status, /image/<id>, /file/<id> — goes to
+   the network
    untouched: a cached answer there is a wrong answer, and an EventSource that
    a worker answers from disk never reconnects to the conversation. */
 

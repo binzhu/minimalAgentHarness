@@ -27,6 +27,7 @@ import threading
 import time
 from typing import Any
 
+from .archive import Archive
 from .compaction import Compactor
 from .conversation import Conversation
 from .events import EventBus
@@ -40,7 +41,8 @@ class Session:
     def __init__(self, agent: Agent, lease_ttl: float = LEASE_TTL,
                  conversation: Conversation | None = None,
                  events: EventBus | None = None,
-                 compactor: Compactor | None = None) -> None:
+                 compactor: Compactor | None = None,
+                 archive: Archive | None = None) -> None:
         self.agent = agent
         self.conversation = conversation or Conversation(agent)
         self.events = events or EventBus()
@@ -51,6 +53,13 @@ class Session:
         # refuses it, which is the right default for a caller that did not ask
         # for a context budget.
         self.compactor = compactor
+        # Where a transcript that is about to be discarded is written first.
+        # Compaction archives through its own reference; this one is what
+        # `reset()` writes through, so a conversation that never compacted is
+        # still on disk after the reset. It defaults to the compactor's, so a
+        # caller that wires one does not have to wire both.
+        self.archive = (archive if archive is not None
+                        else getattr(compactor, "archive", None))
 
         self._lock = threading.RLock()
         self._idle = threading.Condition(self._lock)
@@ -346,13 +355,37 @@ class Session:
         self._turn_seq = self.events.seq
 
     def reset(self) -> dict:
+        """End this conversation, archiving it first.
+
+        `Conversation.reset()` clears the messages and deletes the live file, so
+        without this the one copy of a chat that never compacted would be gone.
+        A reset that cannot archive is refused rather than allowed to destroy
+        the only copy: the caller can retry, and the transcript is still there.
+        """
         with self._lock:
             if self._busy:
                 return {"ok": False, "reason": "busy",
                         "message": "turn in progress, please wait"}
+            try:
+                self._archive_final()
+            except Exception as exc:  # noqa: BLE001 - losing the chat is worse
+                self.emit("error",
+                          message=f"could not archive the transcript: {exc}")
+                return {"ok": False, "reason": "archive_failed",
+                        "message": f"the transcript could not be archived: {exc}"}
             self.conversation.reset()
         self.emit("reset", messages=0)
         return {"ok": True}
+
+    def _archive_final(self) -> None:
+        """Write the live messages as one last segment. No summary: nothing
+        will load this conversation again."""
+        if self.archive is None:
+            return
+        messages = [message for message in self.agent.messages
+                    if message.get("role") != "system"]
+        if messages:
+            self.archive.write_final(messages)
 
     def wait_idle(self, timeout: float | None = None) -> bool:
         with self._idle:

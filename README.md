@@ -16,6 +16,7 @@ miniagent/
 ├── app.py           # flags → a runnable agent, shared by the CLI and the server
 ├── conversation.py  # a transcript and where it is kept (memory, or one JSON file)
 ├── compaction.py    # summarising history once it passes 80% of the window
+├── archive.py       # the messages compaction drops, on disk as numbered segments
 ├── events.py        # sequence numbers, replay ring, subscribers
 ├── lease.py         # who is allowed to drive a conversation
 ├── session.py       # the long-lived form of the pieces above
@@ -356,8 +357,13 @@ cookie, and every request after that acts as that user:
 ├── users.json               # who may sign in (seeded with Alice and Bob
 │                            #   when there is no Google client)
 ├── sessions.json            # cookie token → user id, mode 0600
-├── transcripts/alice.json   # one conversation per user
+├── transcripts/alice.json   # one conversation per user (the live window)
 └── uploads/alice/           # that conversation's files, unreachable from another
+
+memory/alice/                # everything compaction dropped (see Auto compaction)
+├── archive/0001.jsonl       #   one numbered segment per compaction
+├── summaries/0001.md        #   that compaction's summary
+└── index.jsonl              #   one line per segment: seq, from, to, messages
 ```
 
 Each user gets their own `Agent`, `Session`, context budget and event stream,
@@ -504,6 +510,24 @@ labelled message so the model and the log can tell it from something you said,
 and the tail is cut on a user message so a tool result is never separated from
 the call that produced it. A failed summary leaves the transcript exactly as it
 was and reports the error.
+
+The messages that were dropped are not thrown away. Every compaction writes
+them to `memory/<user>/archive/0001.jsonl` first, with the summary beside it in
+`summaries/0001.md` and one line appended to `index.jsonl`. The trigger is the
+compaction itself, so nothing runs on a clock and there is no state file: the
+next number is read from the folder. A reset archives the live window as one
+last segment (no summary — nobody will load it again) before it clears, which
+is the only case where a chat that never compacted would otherwise be lost.
+
+The page can scroll back through those segments: `GET /history?before=<seq>`
+returns whole segments newest first, and the sentinel at the top of the log
+loads one page at a time. Archived messages are display only — the model never
+sees them again except through the summary.
+
+Summarising starts from the newest messages only. The previous summary is not
+part of the briefing the model is given: a summary of a summary compounds its
+own mistakes. Earlier summaries stay in the transcript, so the model keeps the
+context, and each is also kept verbatim on disk under `summaries/`.
 
 `--context-tokens` (or `MINIAGENT_CONTEXT_TOKENS`) is the window to plan
 against for users whose row has no `maxContext` (see *Users* above, where

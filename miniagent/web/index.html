@@ -137,6 +137,16 @@
   /* When a message was sent, small and quiet under the bubble's text. */
   .stamp { margin-top: .3rem; font-size: .7rem; color: var(--dim); }
   .msg.user .stamp { text-align: right; }
+  /* Scroll-back. The sentinel sits above everything on purpose: when it comes
+     into view the reader has reached the top of the loaded pages. The label
+     above each archived segment says which dates it covers. */
+  .history-more {
+    align-self: center; font-size: .75rem; color: var(--dim);
+    padding: .25rem .6rem; border: 1px dashed var(--line); border-radius: 999px;
+  }
+  .history-more[hidden] { display: none; }
+  .history-label { align-self: center; text-transform: uppercase;
+                   letter-spacing: .06em; font-size: .7rem; }
   .reasoning { margin-bottom: .5rem; color: var(--dim); font-size: .85rem; }
   .reasoning summary { cursor: pointer; }
   .thinking { white-space: pre-wrap; overflow-wrap: anywhere; padding: .35rem 0 0 .55rem;

@@ -1,6 +1,8 @@
 notes/*
 __pycache__
 .miniagent/
+# Per-user compaction archives: runtime conversation content, not source.
+memory/*/
 config/system_prompt.md
 # Machine-specific settings: LAN address, public host name, model endpoint.
 # Copy config/sample.local.json to config/local.json and edit that copy.

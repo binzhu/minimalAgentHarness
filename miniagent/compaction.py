@@ -27,6 +27,18 @@ Four properties this keeps, because losing any one of them loses the chat:
 What it costs is one extra model call; what it loses is detail the model was
 unlikely to need again. Both are decisions made here rather than in the loop,
 so the loop keeps knowing nothing about context windows.
+
+Two smaller properties keep the notes from drifting:
+
+* **A summary is only ever a summary of new messages.** The previous summary
+  sits in the transcript like a message, but it is not part of the briefing
+  handed to the model: summarising a summary compounds whatever the first pass
+  got wrong. The earlier summaries stay in the transcript, so the model still
+  has them, and each one is also on disk under `summaries/`.
+* **The dropped messages are archived before they are dropped.** When an
+  archive is attached, the segment is written after the summary succeeds and
+  before the transcript is replaced (`archive.py`). A failed write raises, so
+  a compaction that did not record its messages does not happen.
 """
 
 from __future__ import annotations
@@ -35,6 +47,7 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
+from .archive import Archive
 from .harness import content_chars, estimate_tokens
 from .providers import Provider
 
@@ -62,6 +75,19 @@ PER_MESSAGE_CHARS = 4000
 # the log) can tell a summary from something the user actually said.
 SUMMARY_HEADER = "[summary of the earlier conversation — those messages were compacted]\n\n"
 
+
+def is_summary(message: dict) -> bool:
+    """Is this message one of this module's summaries, not something said?
+
+    The header is the marker, so a summary is recognisable in a transcript
+    restored from disk with nothing extra stored beside it.
+    """
+    content = message.get("content")
+    return (message.get("role") == "user"
+            and isinstance(content, str)
+            and content.startswith(SUMMARY_HEADER))
+
+
 INSTRUCTION = (
     "You are compacting a long working conversation so it can continue with "
     "less context. Rewrite the transcript below as a briefing for the "
@@ -84,6 +110,10 @@ class Compaction:
     tokens_before: int
     tokens_after: int
     summary_chars: int
+    # The archive segment this compaction wrote, when one is attached. The
+    # event carries it so a client, or the log, can say where the dropped
+    # messages went.
+    segment: int | None = None
 
     def as_event(self) -> dict[str, Any]:
         return {
@@ -92,6 +122,7 @@ class Compaction:
             "tokens_before": self.tokens_before,
             "tokens_after": self.tokens_after,
             "summary_chars": self.summary_chars,
+            "segment": self.segment,
         }
 
     @property
@@ -112,11 +143,15 @@ class Compactor:
     def __init__(self, provider: Provider,
                  limit_tokens: int = DEFAULT_CONTEXT_TOKENS,
                  threshold: float = COMPACT_AT,
-                 keep_tail: int = KEEP_TAIL) -> None:
+                 keep_tail: int = KEEP_TAIL,
+                 archive: Archive | None = None) -> None:
         self.provider = provider
         self.limit_tokens = limit_tokens
         self.threshold = threshold
         self.keep_tail = keep_tail
+        # Optional on purpose: a caller that never asked for a context budget
+        # should not start writing files, and a test needs no directory.
+        self.archive = archive
 
     @property
     def trigger_tokens(self) -> int:
@@ -144,18 +179,37 @@ class Compactor:
             return None
         older, tail = body[:cut], body[cut:]
 
-        summary = self._summarise(system + older)
+        # Earlier summaries are carried across untouched, never re-summarised:
+        # the notes the model already has are the best account of messages that
+        # are no longer in the window, and a summary of a summary drifts.
+        kept = [message for message in older if is_summary(message)]
+        dropped = [message for message in older if not is_summary(message)]
+        if not dropped:
+            # Nothing new to write notes about. Compaction would only cost a
+            # call to restate the summaries already carried, so leave it be.
+            return None
+
+        summary = self._summarise(system + dropped)
+        # Before the transcript loses these messages, put them on disk. If this
+        # raises, `compact()` raises, the session reports it, and the transcript
+        # is untouched — the archive cannot end up with a hole.
+        segment: int | None = None
+        if self.archive is not None:
+            entry = self.archive.write_segment(dropped, summary)
+            segment = entry["seq"] if entry else None
+
         before = len(messages)
         tokens_before = tokens_before or _estimate(messages)
-        messages[:] = system + [{"role": "user",
-                                 "content": SUMMARY_HEADER + summary,
-                                 "time": time.time()}] + tail
+        messages[:] = (system + kept + [{"role": "user",
+                                        "content": SUMMARY_HEADER + summary,
+                                        "time": time.time()}] + tail)
         return Compaction(
             before=before,
             after=len(messages),
             tokens_before=tokens_before,
             tokens_after=_estimate(messages),
             summary_chars=len(summary),
+            segment=segment,
         )
 
     # -- internals ---------------------------------------------------------- #
@@ -262,4 +316,4 @@ def _content_text(content: Any) -> str:
 
 
 __all__ = ["COMPACT_AT", "Compaction", "Compactor", "DEFAULT_CONTEXT_TOKENS",
-           "KEEP_TAIL", "PER_MESSAGE_CHARS"]
+           "KEEP_TAIL", "PER_MESSAGE_CHARS", "SUMMARY_HEADER", "is_summary"]

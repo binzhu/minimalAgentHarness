@@ -49,6 +49,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from . import oauth
 from .app import BuiltAgent, build_agent
+from .archive import Archive
 from .attachments import (
     DOC_MODES,
     MAX_TURN_FILES,
@@ -105,6 +106,11 @@ WEB_ASSETS = {
     "/favicon.ico": ("favicon.ico", "image/x-icon"),
 }
 HEARTBEAT = 15.0  # SSE comment interval; also how fast a dead peer is noticed
+
+# How many archived segments one scroll-back request may return. The page asks
+# for a few at a time; the cap is what keeps a hand-written query from
+# returning a year of conversation in one response.
+MAX_HISTORY_SEGMENTS = 20
 
 # Body caps. A turn carries text and image ids; an upload is the one request
 # that carries bytes, and base64 costs about a third more than the file itself.
@@ -726,6 +732,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, capabilities())
         if url.path == "/transcript":
             return self._json(200, self.session.transcript())
+        if url.path == "/history":
+            return self._history(url.query)
         if url.path == "/status":
             return self._json(200, self.session.status())
         if url.path == "/reasoning":
@@ -793,6 +801,35 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Disposition", f'inline; filename="{path.name}"')
         self.end_headers()
         self.wfile.write(body)
+
+    def _history(self, query: str) -> None:
+        """Whole archived segments, newest first, for the page's scroll-back.
+
+        Display only: these messages never re-enter the prompt. `before` is the
+        oldest sequence number the page already holds, so the cursor is the
+        number itself; omitting it starts at the newest segment.
+        """
+        params = parse_qs(query)
+        try:
+            before: int | None = int(params["before"][0])
+        except (KeyError, IndexError, ValueError):
+            before = None
+        try:
+            limit = int(params.get("limit", ["3"])[0])
+        except (IndexError, ValueError):
+            limit = 3
+        limit = max(1, min(limit, MAX_HISTORY_SEGMENTS))
+        archive = self.session.archive
+        if archive is None:
+            return self._json(200, {"segments": [], "more": False})
+        try:
+            segments = archive.history(before=before, limit=limit)
+        except OSError as exc:
+            return self._json(500, {"error": "archive_unreadable",
+                                    "message": str(exc)})
+        oldest = segments[-1]["seq"] if segments else None
+        more = bool(oldest is not None and archive.has_before(oldest))
+        self._json(200, {"segments": segments, "more": more})
 
     def _events(self, query: str) -> None:
         try:
@@ -1278,7 +1315,14 @@ def main(argv: list[str] | None = None) -> int:
         # previous run left behind — nothing can reach those any more.
         uploads.retain(conversation.attachment_ids())
         limit, why = context_budget(chat_id, agent.provider)
-        compactor = Compactor(agent.provider, limit) if limit > 0 else None
+        # The archive belongs to the user, not to the chat id, and lives in the
+        # tracked `memory/` folder so it can be read and grepped beside the
+        # hand-written notes. A segment is split only when it would be more
+        # than ~1.5x the window (bytes are ~4 per token).
+        archive = Archive(PROJECT_ROOT / "memory" / chat_id,
+                          max_bytes=int(limit * 6) if limit > 0 else 0)
+        compactor = (Compactor(agent.provider, limit, archive=archive)
+                     if limit > 0 else None)
         if chat_id != "default":
             if compactor is None:
                 print(f"context: {chat_id} {why}: compaction off", flush=True)
@@ -1286,7 +1330,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"context: {chat_id} {why}: compacting at "
                       f"{compactor.trigger_tokens:,} of "
                       f"{compactor.limit_tokens:,} tokens", flush=True)
-        session = Session(agent, conversation=conversation, compactor=compactor)
+        session = Session(agent, conversation=conversation, compactor=compactor,
+                          archive=archive)
         if conversation.messages:
             head = "resumed" if chat_id == "default" else f"resumed {chat_id}"
             print(f"{head}: {len(conversation.messages)} messages from "

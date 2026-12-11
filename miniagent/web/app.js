@@ -389,28 +389,142 @@
     turn.reasoning = details;
   }
 
+  // One message as one node, or nothing for a role the page does not draw.
+  // The live window and an archived segment go through this same path, so a
+  // page loaded from the archive looks like the conversation did.
+  function renderMessage(message) {
+    if (message.role === "user") {
+      const parts = partsOf(message.content);
+      const box = el("div", "msg user");
+      if (parts.text) box.append(document.createTextNode(parts.text));
+      if (parts.images.length) box.append(shots(parts.images));
+      if (parts.files.length) box.append(documents(parts.files));
+      stamp(box, message.time);
+      return box;
+    }
+    if (message.role === "assistant") {
+      if (!message.content) return null;
+      const box = el("div", "msg agent");
+      box.append(markdownBlob(message.content).node);
+      stamp(box, message.time);
+      return box;
+    }
+    if (message.role === "tool") {
+      return toolBlock("tool result", message.content);
+    }
+    return null;
+  }
+
   function renderTranscript(messages) {
-    log.replaceChildren();
+    // Archived pages already loaded stay above the live window: a turn_end or
+    // a compaction replaces the live part, and dropping the pages the reader
+    // loaded would make the scroll jump.
+    log.replaceChildren(historyTop, ...historyNodes());
     for (const message of messages) {
-      if (message.role === "user") {
-        const parts = partsOf(message.content);
-        const box = el("div", "msg user");
-        if (parts.text) box.append(document.createTextNode(parts.text));
-        if (parts.images.length) box.append(shots(parts.images));
-        if (parts.files.length) box.append(documents(parts.files));
-        stamp(box, message.time);
-        append(box);
-      } else if (message.role === "assistant") {
-        if (!message.content) continue;
-        const box = el("div", "msg agent");
-        box.append(markdownBlob(message.content).node);
-        stamp(box, message.time);
-        append(box);
-      } else if (message.role === "tool") {
-        append(toolBlock("tool result", message.content));
-      }
+      const node = renderMessage(message);
+      if (node) append(node);
     }
   }
+
+  // -- scroll-back -------------------------------------------------------- //
+
+  // Compaction drops messages; the archive keeps them. Those messages are
+  // display only — loading a page never puts anything back into the prompt.
+  // Pages are whole segments and are contiguous, so the cursor is just the
+  // lowest sequence number the page already holds.
+  const HISTORY_PAGE = 3;   // segments per request
+  const HISTORY_MAX = 10;   // pages kept in the DOM; the archive is on disk
+  const history = { pages: [], done: false, loading: false };
+  const historyTop = el("div", "history-more",
+    "scroll up to load earlier messages");
+
+  function historyNodes() {
+    return history.pages.flatMap((page) => page.nodes);
+  }
+
+  // A page is labelled from the segment header, not from a message's time:
+  // not every message is guaranteed to carry one.
+  function rangeText(segment) {
+    const first = Date.parse(segment.from || "");
+    const last = Date.parse(segment.to || "");
+    const from = Number.isNaN(first) ? "" : stampText(first / 1000);
+    const to = Number.isNaN(last) ? "" : stampText(last / 1000);
+    if (!from && !to) return "archived · segment " + segment.seq;
+    if (!from || from === to) return "archived · " + (to || from);
+    return "archived · " + from + " – " + to;
+  }
+
+  function renderSegment(segment) {
+    const nodes = [el("div", "note history-label", rangeText(segment))];
+    for (const message of segment.messages || []) {
+      const node = renderMessage(message);
+      if (node) nodes.push(node);
+    }
+    return nodes;
+  }
+
+  function resetHistory() {
+    history.pages = [];
+    history.done = false;
+    history.loading = false;
+    historyTop.hidden = false;
+  }
+
+  async function loadHistory() {
+    if (history.loading || history.done || closing) return;
+    history.loading = true;
+    try {
+      const before = history.pages.length
+        ? "&before=" + history.pages[0].seq
+        : "";
+      const response = await fetch(
+        "/history?limit=" + HISTORY_PAGE + before, { cache: "no-store" });
+      if (response.status === 401) return signedOut();
+      if (!response.ok) throw new Error(response.status + " " + response.statusText);
+      const data = await response.json();
+      const segments = data.segments || [];
+      if (!segments.length) {
+        history.done = true;
+        historyTop.hidden = true;
+        return;
+      }
+      // The server answers newest first; the page wants oldest first, above
+      // what it already holds. Hold the reader's place while the height grows.
+      const saved = log.scrollHeight - log.scrollTop;
+      const loaded = segments.slice().reverse().map((segment) =>
+        ({ seq: segment.seq, nodes: renderSegment(segment) }));
+      history.pages.unshift(...loaded);
+      const fragment = document.createDocumentFragment();
+      for (const node of loaded.flatMap((page) => page.nodes)) fragment.append(node);
+      // A newly loaded page is older than every loaded page, so it belongs
+      // directly under the sentinel. The reference has to be the sentinel: a
+      // node from `loaded` is not in the document yet.
+      historyTop.after(fragment);
+      log.scrollTop = log.scrollHeight - saved;
+      // Cap what the DOM carries. Drop the page nearest the live window: the
+      // reader is scrolling away from it, and recent context is still there.
+      while (history.pages.length > HISTORY_MAX) {
+        const page = history.pages.pop();
+        for (const node of page.nodes) node.remove();
+      }
+      if (!data.more) {
+        history.done = true;
+        historyTop.hidden = true;
+      }
+    } catch (err) {
+      // Keep what is loaded; the sentinel is still in the page, so leaving and
+      // re-entering it retries.
+    } finally {
+      history.loading = false;
+    }
+  }
+
+  // The sentinel is the first child of the log: when it enters the viewport,
+  // the reader has reached the top of what is loaded and wants an older page.
+  const historyWatch = new IntersectionObserver((entries) => {
+    if (entries.some((entry) => entry.isIntersecting)) loadHistory();
+  }, { root: log, rootMargin: "150px 0px 0px 0px" });
+  historyWatch.observe(historyTop);
 
   // -- events ------------------------------------------------------------- //
 
@@ -536,7 +650,11 @@
     },
 
     reset() {
-      log.replaceChildren();
+      // The conversation that just ended is a segment in the archive now, so
+      // the sentinel can bring it back by scrolling up. What is gone is the
+      // live window it was read from.
+      resetHistory();
+      log.replaceChildren(historyTop);
       turn = null;
       closing = false;
       setBusy(false);
