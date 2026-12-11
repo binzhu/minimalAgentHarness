@@ -34,6 +34,11 @@ from .events import EventBus
 from .harness import Agent
 from .lease import LEASE_TTL, Lease
 
+# How long a turn sent during the post-turn compaction window waits
+# for housekeeping to finish instead of being refused. The window is
+# one summarisation call; this is a ceiling, not a target.
+COMPACT_WAIT_SECONDS = 60.0
+
 
 # Shown in the log after a compaction, but never appended to the transcript and
 # never sent to the model: the summary is what it remembers, this is just for
@@ -189,16 +194,28 @@ class Session:
         """Begin one turn. Attachments are store references, not bytes."""
         images = list(images or [])
         files = list(files or [])
+        # An attachment on its own is a complete question ("what is
+        # this?"), so emptiness is about having nothing at all to say.
+        if not text.strip() and not images and not files:
+            return {"ok": False, "reason": "empty", "message": "empty message"}
         with self._lock:
-            if self._busy or self._compacting:
+            if self._shutting_down:
+                return {"ok": False, "reason": "shutting_down",
+                        "message": "server is shutting down"}
+            if self._compacting and not self._busy:
+                # The post-turn compaction window: the transcript is being
+                # summarised, not being answered. A message sent here used to
+                # be refused with 409 and left sitting in the composer — now it
+                # waits for housekeeping to finish, up to a ceiling. A full
+                # turn still refuses: two answers at once would interleave.
+                if not self._idle.wait_for(
+                        lambda: not self._compacting and not self._busy,
+                        COMPACT_WAIT_SECONDS):
+                    return {"ok": False, "reason": "busy",
+                            "message": "still compacting, please wait"}
+            elif self._busy:
                 return {"ok": False, "reason": "busy",
-                        "message": "compacting the conversation, please wait"
-                        if self._compacting and not self._busy
-                        else "turn in progress, please wait"}
-            # An attachment on its own is a complete question ("what is
-            # this?"), so emptiness is about having nothing at all to say.
-            if not text.strip() and not images and not files:
-                return {"ok": False, "reason": "empty", "message": "empty message"}
+                        "message": "turn in progress, please wait"}
             self._cancel.clear()
             self._busy = True
             self._turn_seq = self.events.seq
@@ -444,7 +461,11 @@ class Session:
             messages = [
                 {"role": message.get("role"),
                  "content": message.get("content") or "",
-                 "time": message.get("time")}
+                 "time": message.get("time"),
+                 # Display-only: the page replays the thinking channel after a
+                 # reload. It never goes back to the model (`_wire_messages`
+                 # strips it) and never counts toward the context budget.
+                 "reasoning": message.get("reasoning")}
                 for message in source
                 if message.get("role") != "system"
             ]
