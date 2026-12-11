@@ -9,9 +9,12 @@ The `engine` field chooses which implementation runs behind the one
 
 Everything shared by both engines (`chrome`, `headless`, `timeout_seconds`)
 lives at the top level; each engine's own knobs live under `"custom"` and
-`"browser-use"`. The old flat `max_steps`, `max_page_chars`, `user_agent` and
-`headers` keys are still accepted as the `custom` block, so an existing
-config.json keeps working with no edit.
+`"browser-use"`. The step budget is the exception: `miniagent/config.py`
+replaces both engines' `max_steps` from `server.browser_max_steps` in
+`config/local.json` (default 30), so one deployment value covers either engine.
+The old flat `max_steps`, `max_page_chars`, `user_agent` and `headers` keys are
+still accepted as the `custom` block, so an existing config.json keeps working
+with no edit.
 
 Same rules as `websearch/config.py`, for the same reasons:
 

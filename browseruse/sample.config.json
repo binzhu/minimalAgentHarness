@@ -18,6 +18,10 @@
   //
   // timeout_seconds: per page operation for the custom engine, including
   // waiting for a load.
+  //
+  // The step budget is normally server.browser_max_steps in
+  // config/local.json (default 30), which overrides both max_steps values
+  // below. They matter only when the tool is built without that setting.
   "engine": "custom",
   "chrome": "",
   "headless": true,

@@ -3,7 +3,8 @@
     "host": "127.0.0.1",
     "port": 8765,
     "allow_hosts": [],
-    "context_tokens": 262144
+    "context_tokens": 262144,
+    "browser_max_steps": 30
   },
   "mainProvider": "ollama",
   "apiKey": null,

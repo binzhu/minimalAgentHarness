@@ -29,7 +29,7 @@ import http.client
 import json
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlencode
@@ -239,6 +239,7 @@ def _search_tool() -> Callable[..., str] | None:
 def _browser_tool(
     box: Toolbox,
     provider_factory: Callable[[], Any] | None,
+    browser_max_steps: int = 30,
 ) -> Callable[..., str] | None:
     """The `browser_use` implementation, or None when the selected engine can't run.
 
@@ -265,6 +266,13 @@ def _browser_tool(
         config = load_config()
         if config is None:
             return None
+        # One server-level budget for whichever engine runs, so the setting
+        # lives with the deployment instead of in two engine blocks.
+        config = replace(
+            config,
+            custom=replace(config.custom, max_steps=browser_max_steps),
+            browser_use=replace(config.browser_use, max_steps=browser_max_steps),
+        )
         if config.engine == ENGINE_BROWSER_USE:
             # `find_spec` does not import the package; the adapter imports it
             # lazily so a missing install is a clear message, not a crash.
@@ -310,7 +318,8 @@ def _browser_tool(
 
 
 def _implementations(box: Toolbox,
-                     provider_factory: Callable[[], Any] | None = None
+                     provider_factory: Callable[[], Any] | None = None,
+                     browser_max_steps: int = 30,
                      ) -> dict[str, Callable[..., str]]:
     def list_dir(path: str = ".") -> str:
         target = box._resolve(path)
@@ -439,7 +448,7 @@ def _implementations(box: Toolbox,
     search = _search_tool()
     if search is not None:
         implementations["web_search"] = search
-    browser = _browser_tool(box, provider_factory)
+    browser = _browser_tool(box, provider_factory, browser_max_steps)
     if browser is not None:
         implementations["browser_use"] = browser
     return implementations
@@ -451,6 +460,7 @@ def build_toolbox(
     max_output: int = 4000,
     provider_factory: Callable[[], Any] | None = None,
     on_event: Callable[[str, dict[str, Any]], None] | None = None,
+    browser_max_steps: int = 30,
 ) -> Toolbox:
     """Build a toolbox by binding `config/tools.json` to the implementations above.
 
@@ -459,7 +469,7 @@ def build_toolbox(
     """
     box = Toolbox(workspace, max_output)
     box.on_event = on_event
-    implementations = _implementations(box, provider_factory)
+    implementations = _implementations(box, provider_factory, browser_max_steps)
     path = Path(schemas_path) if schemas_path is not None else DEFAULT_TOOLS_PATH
 
     for spec in load_tool_schemas(path):

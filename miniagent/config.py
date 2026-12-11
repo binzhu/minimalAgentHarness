@@ -53,6 +53,10 @@ class ServerSettings:
     port: int | None = None
     allow_hosts: tuple[str, ...] = ()
     context_tokens: int | None = None
+    # The browsing sub-agent's step budget, for whichever engine is selected.
+    # 30 unless config/local.json says otherwise; it replaces the per-engine
+    # `max_steps` in browseruse/config.json.
+    browser_max_steps: int = 30
 
 
 @dataclass(frozen=True)
@@ -110,7 +114,8 @@ def load_local_config(path: str | Path | None = None) -> LocalConfig:
         raise ConfigError(f"{target} must contain a JSON object")
 
     server = _settings_section(raw, "server", target,
-                               ("host", "port", "allow_hosts", "context_tokens"))
+                               ("host", "port", "allow_hosts", "context_tokens",
+                                "browser_max_steps"))
     google = _settings_section(raw, "google", target,
                                ("client_secret", "redirect"))
     _reject_unknown(
@@ -153,6 +158,9 @@ def load_local_config(path: str | Path | None = None) -> LocalConfig:
             raise ConfigError(
                 f"{target}: no {main_provider!r} block to configure it")
 
+    browser_steps = _optional_int(server, "browser_max_steps", "server",
+                                 target, minimum=1, maximum=100)
+
     return LocalConfig(
         server=ServerSettings(
             host=_optional_str(server, "host", "server", target),
@@ -161,6 +169,7 @@ def load_local_config(path: str | Path | None = None) -> LocalConfig:
             allow_hosts=_str_list(server, "allow_hosts", "server", target),
             context_tokens=_optional_int(server, "context_tokens", "server",
                                          target, minimum=0),
+            browser_max_steps=browser_steps if browser_steps is not None else 30,
         ),
         main_provider=main_provider,
         api_key=api_key,

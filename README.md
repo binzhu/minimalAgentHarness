@@ -627,7 +627,7 @@ Configuration lives in `config/`; the live schedule lives in `cron/`:
 | File | What it is | Why it is a file |
 | --- | --- | --- |
 | `sample.local.json` | a generic template for `local.json` | shows the shape without committing real addresses |
-| `local.json` | this machine's bind address, allowed host names, provider blocks plus the `mainProvider` flag, and Google redirect | local to one deployment, so it is gitignored |
+| `local.json` | this machine's bind address, allowed host names, provider blocks plus the `mainProvider` flag, Google redirect, and the browser sub-agent's step budget | local to one deployment, so it is gitignored |
 | `sample.system_prompt.md` | a neutral template for `system_prompt.md` | lets a fresh clone start without committing one deployment's persona |
 | `system_prompt.md` | the policy text sent as the system message | you tune it constantly; kept out of the repo so the persona stays local |
 | `tools.json` | name, description, parameters for each tool | this is the JSON the model reads when choosing |
@@ -839,6 +839,11 @@ only runs its judge when vision is on, so this keeps the two comparable and
 avoids a screenshot plus an extra model request. Telemetry is forced off, and
 the agent's workspace is a temporary directory deleted at the end of the call.
 
+The step budget normally comes from `server.browser_max_steps` in
+`config/local.json` (default `30`, range 1–100). That one value overrides the
+`max_steps` of whichever engine is selected, so the two engine blocks above
+are only defaults for a browser tool built without a server config.
+
 Unlike the custom engine's fixed toolbox, browser-use 1.0 executes
 model-written Python in a persistent REPL on the host. That is more capable and
 a larger trust boundary; choose that engine deliberately. The old flat
@@ -868,8 +873,9 @@ the model never sees a capability that cannot run, exactly like `web_search`
 without a key. The custom engine also needs a Chrome-family executable; the
 browser-use engine only needs its package, and can resolve a browser itself. A
 `chrome` path that is set but wrong is a startup error, because that is a typo
-rather than a machine with no browser. `max_steps` is the sub-agent's budget;
-`max_page_chars` is how much page text one snapshot carries.
+rather than a machine with no browser. `max_steps` is the sub-agent's budget,
+overridden by `server.browser_max_steps` in `config/local.json`; `max_page_chars`
+is how much page text one snapshot carries.
 
 The custom browsing agent can also call `web_search` when the main toolbox has
 it, so it can find a page before opening it. Every action returns a fresh
