@@ -154,6 +154,21 @@ class Archive:
             seqs = self._seqs()
         return seqs[-1] if seqs else 0
 
+    def messages(self) -> list[dict]:
+        """Every sealed message, oldest first.
+
+        Used once: to put the head back on a transcript file written before
+        the record format, when that file held only the active window. New
+        files carry the whole record, so this is not on a normal load path.
+        """
+        with self._lock:
+            out: list[dict] = []
+            for seq in self._seqs():
+                page = self._load(seq)
+                if page:
+                    out.extend(page["messages"])
+            return out
+
     def latest_summary(self) -> str | None:
         """The newest summary file's text, or `None` when there is none.
 

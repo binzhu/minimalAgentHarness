@@ -6,11 +6,12 @@ The model server refuses it, and nothing in the session can make it smaller —
 the transcript only grows.
 
 The fix is what a person does with a long meeting: write down what mattered and
-carry the notes instead of the recording. When the transcript passes a fraction
+carry the notes instead of the recording. When the context passes a fraction
 of the window (80% by default) the older part of it is handed to the model once
-more, with instructions to rewrite it as a briefing, and the result replaces
-those messages. The recent tail stays verbatim, because the model needs to see
-the conversation it is actually in the middle of.
+more, with instructions to rewrite it as a briefing; the reply becomes the
+summary the model carries, and the window starts after it. The recent tail
+stays verbatim, because the model needs to see the conversation it is actually
+in the middle of.
 
 Four properties this keeps, because losing any one of them loses the chat:
 
@@ -18,11 +19,13 @@ Four properties this keeps, because losing any one of them loses the chat:
   rules; a summary is not a substitute for it.
 * **A tool call is never split from its result.** A `tool` message without the
   assistant call that asked for it is a transcript no server accepts, so the
-  tail is cut on a `user` message — the only boundary that is always safe.
-* **A failed summary changes nothing.** If the summariser errors, the
-  transcript is left exactly as it was and the error is reported.
+  window is cut on a `user` message — the only boundary that is always safe.
+  The search runs backward from the tail, so a tool-heavy turn keeps its whole
+  turn and still compacts.
+* **The transcript is untouched.** No message is removed; only the window
+  moves, and nothing a person can see changes.
 * **It cannot itself overflow.** The briefing request is capped in characters,
-  so summarising a too-big transcript is not a second too-big request.
+  so summarising a too-big context is not a second too-big request.
 
 What it costs is one extra model call; what it loses is detail the model was
 unlikely to need again. Both are decisions made here rather than in the loop,
@@ -31,27 +34,30 @@ so the loop keeps knowing nothing about context windows.
 Two smaller properties keep the notes from drifting:
 
 * **A summary is only ever a summary of new messages.** Each compaction
-  summarises the chunk it drops and nothing else — never a previous summary —
+  summarises the stretch that leaves the window and nothing else — never a
+  previous summary —
   so summarising-a-summary cannot compound whatever the first pass got wrong.
   The context carries the *latest* summary only (the deliberate latest-only
   policy); earlier summaries live on under `summaries/` and in their sealed
   segments, and a `summary_mode` field on each index line records the policy
   so a future switch to cumulative summaries is self-describing.
-* **The dropped messages are archived before they are dropped.** When an
-  archive is attached, the segment is written after the summary succeeds and
-  before the transcript is replaced (`archive.py`). A failed write raises, so
-  a compaction that did not record its messages does not happen.
+* **The transcript is never trimmed.** Compaction moves the model's window
+  (`Agent.context_start`) and sets `Agent.summary`; `Agent.messages` keeps
+  every message, and only `/reset` clears it. The archive still gets a copy of
+  the stretch that left the window, so it stays greppable on disk.
+* **A failed summary changes nothing.** If the summariser errors, the record
+  and the window are left exactly as they were and the error is reported.
 """
 
 from __future__ import annotations
 
 import json
-import time
 from dataclasses import dataclass
 from typing import Any
 
 from .archive import Archive
-from .harness import content_chars, content_pieces, estimate_tokens
+from .harness import (SUMMARY_HEADER, content_chars, content_pieces,
+                      estimate_tokens)
 from .providers import Provider
 from .tokenizer import Counter, counter_for
 
@@ -74,11 +80,6 @@ KEEP_TAIL = 8
 # transcript; the point of summarising is that their bulk does not need to be
 # read again at full length.
 PER_MESSAGE_CHARS = 4000
-
-# What replaces the compacted messages, so the model (and the person reading
-# the log) can tell a summary from something the user actually said.
-SUMMARY_HEADER = "[summary of the earlier conversation — those messages were compacted]\n\n"
-
 
 def is_summary(message: dict) -> bool:
     """Is this message one of this module's summaries, not something said?
@@ -109,8 +110,8 @@ INSTRUCTION = (
 class Compaction:
     """What one compaction did, for the event stream and the log."""
 
-    before: int  # messages before
-    after: int  # messages after
+    before: int  # messages the model saw before
+    after: int  # messages it will see after
     tokens_before: int
     tokens_after: int
     summary_chars: int
@@ -118,6 +119,11 @@ class Compaction:
     # event carries it so a client, or the log, can say where the dropped
     # messages went.
     segment: int | None = None
+    # The summary text, and the index in the transcript where the model's
+    # window now begins. The caller moves `Agent.summary`/`context_start` to
+    # these; it is what keeps the transcript itself untouched.
+    summary: str = ""
+    cut: int = 0
 
     def as_event(self) -> dict[str, Any]:
         return {
@@ -139,9 +145,10 @@ class Compactor:
     """Summarises a conversation's older messages when it gets too long.
 
     It holds a provider and a budget, and nothing else — no session, no agent.
-    `compact()` takes the message list it is given and rewrites it in place, so
-    the same object works for the server's one session and for any chat a
-    future registry keeps on the side.
+    `compact()` reads the message list it is given and returns where the
+    model's window should start and what summary replaces the stretch before
+    it; it never rewrites the list, so the same object works for the server's
+    session and for any chat a future registry keeps on the side.
     """
 
     def __init__(self, provider: Provider,
@@ -177,78 +184,77 @@ class Compactor:
         """Is this transcript past the point where it should be summarised?"""
         return self.limit_tokens > 0 and tokens >= self.trigger_tokens
 
-    def compact(self, messages: list[dict], tokens_before: int = 0) -> Compaction | None:
-        """Replace everything but the recent tail with a summary, in place.
+    def compact(self, messages: list[dict], tokens_before: int = 0,
+                start: int | None = None) -> Compaction | None:
+        """Summarise the part of the window the model no longer needs.
 
-        Returns `None` when there is nothing worth doing — a transcript that is
-        all system prompt and tail has no middle to summarise, and a summary
-        that saves nothing is only a cost.
+        The transcript itself is **not touched**. The caller moves the
+        model's window forward to `cut` and puts `summary` on the wire instead.
+        That is the whole point: compaction is a context operation, and a
+        message only leaves the transcript on `/reset`.
+
+        Returns `None` when there is nothing worth doing — the window has no
+        turn boundary before its tail, so a summary would only cost a call.
         """
-        system: list[dict] = []
-        body = messages
-        if messages and messages[0].get("role") == "system":
-            system, body = messages[:1], messages[1:]
-
-        cut = self._tail_start(body)
+        if start is None:
+            start = 1 if messages and messages[0].get("role") == "system" else 0
+        start = max(0, min(start, len(messages)))
+        cut = self._tail_start(messages, start)
         if cut is None:
             return None
-        older, tail = body[:cut], body[cut:]
-
-        # Summaries are context-only and never re-summarised. This pass
-        # summarises the dropped chunk alone (incremental); the rebuild puts
-        # only the newest summary on the wire. Earlier summaries live on under
-        # `summaries/` and in their sealed segments — dropped from the context
-        # here, which is the deliberate latest-only policy (see the design
-        # note). They are never re-summarised, so drift cannot compound.
-        dropped = [message for message in older if not is_summary(message)]
+        dropped = [message for message in messages[start:cut]
+                   if not is_summary(message)]
         if not dropped:
-            # Nothing new to write notes about. Compaction would only cost a
-            # call to restate the summaries already on the wire, so leave it
-            # be.
             return None
 
+        system = messages[:1] if messages and messages[0].get("role") == "system" else []
         summary = self._summarise(system + dropped)
-        # Before the transcript loses these messages, put them on disk. If this
-        # raises, `compact()` raises, the session reports it, and the transcript
-        # is untouched — the archive cannot end up with a hole.
+        # Keep the raw messages too: the archive is the record's audit copy
+        # and makes the dropped stretch greppable after it leaves the wire.
         segment: int | None = None
         if self.archive is not None:
             entry = self.archive.write_segment(dropped, summary)
             segment = entry["seq"] if entry else None
 
-        before = len(messages)
-        tokens_before = tokens_before or _estimate(messages, self.counter,
+        tokens_before = tokens_before or _estimate(messages[start:], self.counter,
                                                    self.overhead_tokens)
-        # Latest summary only: the new summary replaces every earlier one on
-        # the wire. Earlier summaries continue in `summaries/NNNN.md` and
-        # their sealed segments; they are not re-added here.
-        messages[:] = (system + [{"role": "user",
-                                  "content": SUMMARY_HEADER + summary,
-                                  "time": time.time()}] + tail)
+        # Latest summary only: the new one replaces earlier summaries on the
+        # wire. Earlier ones stay on disk and in their sealed segments. The
+        # before/after counts are the size of the *context*, not the record.
+        before = 1 + len(messages) - start
+        after = 2 + len(messages) - cut
+        tokens_after = self.counter.count(SUMMARY_HEADER + summary)
+        tokens_after += _estimate(messages[cut:], self.counter, self.overhead_tokens)
         return Compaction(
             before=before,
-            after=len(messages),
+            after=after,
             tokens_before=tokens_before,
-            tokens_after=_estimate(messages, self.counter, self.overhead_tokens),
+            tokens_after=tokens_after,
             summary_chars=len(summary),
             segment=segment,
+            summary=summary,
+            cut=cut,
         )
 
     # -- internals ---------------------------------------------------------- #
 
-    def _tail_start(self, body: list[dict]) -> int | None:
+    def _tail_start(self, messages: list[dict], start: int) -> int | None:
         """Where the kept tail begins: a `user` message, or nothing to keep.
 
-        Searching *forward* from the target index rather than backward is what
-        keeps a tool result with the call that produced it. If no user message
-        follows the target, nothing is worth cutting.
+        The search runs *backward* from `len - keep_tail`. That is the fix for
+        a turn with more messages than the tail size: searching forward found
+        no `user` message and compaction was skipped forever, so a stuck
+        conversation grew past its window with no summary and no notice. A
+        backward search always finds the turn boundary, and never splits a
+        tool call from its result.
         """
-        if not body:
+        total = len(messages)
+        if total <= start:
             return None
-        cut = max(len(body) - self.keep_tail, 0)
-        while cut < len(body) and body[cut].get("role") != "user":
-            cut += 1
-        return cut if 0 < cut < len(body) else None
+        cut = max(total - self.keep_tail, start)
+        while cut > start and messages[cut].get("role") != "user":
+            cut -= 1
+        return cut if cut > start else None
 
     def _summarise(self, messages: list[dict]) -> str:
         """One model call, no tools: rewrite the transcript as a briefing."""

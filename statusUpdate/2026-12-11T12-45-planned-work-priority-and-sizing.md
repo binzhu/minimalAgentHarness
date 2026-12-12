@@ -25,8 +25,10 @@ per-chat-id — `bin.json`, `default.json`), and PWA infra exists (`sw.js`,
 | 7 | Multi-chat sessions | 8 — biggest | 500–900 | None | Server side half-exists (per-chat transcripts, `chats.busy()`). The work is UI (chat switcher, per-chat views) + routing + auth scoping. Last: it multiplies the surface of everything else |
 | 9 | Unified configuration file | 5 — consolidation | 300–450 | None (tiny JSONC parser optional, ~50 LOC) | One `config.json` for server/provider/search/browser/google/gmail knobs, Nextcloud/Minecraft style. Wrinkles found in the tree: `websearch/config.json` is JSONC (has `//` comments), `local.json` holds live secrets, `browser_max_steps` already overlaps `browseruse/config.json`. Prompts and `tools.json` stay separate (content, not knobs). Breaking change to all loaders — needs a migration that preserves secrets |
 | 9b | Config UI page | 5b — with item 9 | 150–250 | None | `GET /config` (secrets redacted) + `PUT /config` (validate → atomic write). Cheap *because* item 9 unifies the formats; `config.py`'s validation is the hard part and already exists. Design points: redact secrets on read, never echo them on write (sentinel or omit), drop comments in the unified file (UI rewrites destroy them), mark restart-required vs live-reload knobs, "save + restart" reuses item 2's `/reload`. Auth: operator-only, behind existing Google sign-in |
+| 10 | Proactive memory writing | 5c — after 8 phase 1 | 150–300 | None (reuses knowledge store) | Agent-initiated `knowledge_write` tool + end-of-turn distil trigger, so facts are persisted during the conversation instead of only at compaction (Muse pattern). Depends on item 8's knowledge store and entry shape; the tool itself is small — the trigger policy is the design work |
+| 11 | Streaming scroll anchor + "↓ latest" pill | 1 — quick win | 30–50 | None | During streaming, an upward scroll gesture switches the turn to anchored mode (response top stays in view, no auto-scroll for the rest of the turn) plus a "↓ latest" pill to jump back to the tail. Replaces the nearBottom() 120px snap that loses the race against the stream. Design + implementation sketch: `2026-12-12T11-32-streaming-scroll-anchor-plan.md` |
 
-Total for everything: roughly **2,450–4,000 LOC** — about 3–4 weeks of focused
+Total for everything: roughly **2,480–4,050 LOC** — about 3–4 weeks of focused
 evenings, with Batch A delivering same-day relief.
 
 ## Dependency order
@@ -63,8 +65,8 @@ Key interactions:
 
 ## Suggested batches
 
-* **Batch A (same weekend, ~150 LOC, zero deps):** items 6 + 2. Both are UX
-  irritants hit daily.
+* **Batch A (same weekend, ~180–200 LOC, zero deps):** items 6 + 2 + 11. All
+  three are UX irritants hit daily.
 * **Batch B (user value, no deps):** item 3.
 * **Batch B2 (consolidation + UI, no deps):** items 9 + 9b together — the
   config page is only ~150–250 LOC extra on top of the consolidation, and
@@ -74,13 +76,15 @@ Key interactions:
 * **Batch C (the big rock):** item 1 sandbox — decide bwrap vs Landlock first;
   that choice sets the ceiling.
 * **Batch D:** item 8 phase 1 (distil hook can start during C) → item 4 →
-  item 5a.
+  item 5a. Item 10 (proactive memory writing) follows item 8 phase 1 —
+  it reuses the knowledge store and adds an agent-facing write tool +
+  end-of-turn trigger.
 * **Batch E:** items 7, then 8's shared-knowledge extension, then 5b (true
   push).
 
 ## Status
 
-Nothing started. Batch A is the recommended first move.
+Nothing started. Batch A is the recommended first move. (Item 11 added 2026-12-12.)
 
 ---
 

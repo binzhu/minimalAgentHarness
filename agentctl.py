@@ -212,7 +212,9 @@ def _show_status(status: dict) -> None:
           f"{_duration(status.get('uptime') or 0)}")
     print(f"  model     {status.get('model') or '?'}")
     print(f"  owner     {owner}")
-    print(f"  context   {status.get('messages', 0)} messages, "
+    # The window the model is sent, not the record: they differ after a
+    # compaction, which keeps every message in the transcript.
+    print(f"  context   {context.get('messages', status.get('messages', 0))} messages, "
           f"{context.get('chars', 0):,} chars "
           f"~{context.get('tokens', 0):,} tokens (estimate)")
 
@@ -224,9 +226,9 @@ def _show_context(status: dict) -> None:
         print("context is empty")
         return
     width = max(len(section["label"]) for section in sections)
-    print(f"\n{BOLD}context{RESET}   {status.get('messages', 0)} messages, "
-          f"{context.get('chars', 0):,} chars ~ {context.get('tokens', 0):,} tokens "
-          f"(estimate)\n")
+    print(f"\n{BOLD}context{RESET}   {context.get('messages', status.get('messages', 0))} "
+          f"messages, {context.get('chars', 0):,} chars "
+          f"~ {context.get('tokens', 0):,} tokens (estimate)\n")
     for section in sections:
         print(f"  {section['label']:<{width}}  {section['count']:>4}  "
               f"{section['chars']:>8,} chars  ~{section['tokens']:>6,} tok")

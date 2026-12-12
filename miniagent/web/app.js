@@ -463,9 +463,8 @@
   }
 
   function renderTranscript(messages) {
-    // Archived pages already loaded stay above the live window: a turn_end or
-    // a compaction replaces the live part, and dropping the pages the reader
-    // loaded would make the scroll jump.
+    // The record is drawn whole. Kept for compatibility with a page that has
+    // loaded an archived page: those stay above the live part.
     log.replaceChildren(historyTop, ...historyNodes());
     for (const message of messages) {
       const node = renderMessage(message);
@@ -706,10 +705,11 @@
     },
 
     reset() {
-      // The conversation that just ended is a segment in the archive now, so
-      // the sentinel can bring it back by scrolling up. What is gone is the
-      // live window it was read from.
+      // The record was cleared on purpose: there is nothing to scroll back to
+      // in this chat, so the sentinel stays hidden until a reload asks again.
       resetHistory();
+      history.done = true;
+      historyTop.hidden = true;
       pendingNotes = [];
       log.replaceChildren(historyTop);
       turn = null;
@@ -834,6 +834,13 @@
       // so the first scroll-up fetches only the segments older than these.
       historyCursor = typeof data.oldest_segment === "number"
         ? data.oldest_segment : null;
+      // The record is the whole transcript, so there is no older page to
+      // scroll back to: hide the sentinel instead of offering one that would
+      // draw messages already on screen.
+      if (data.complete) {
+        history.done = true;
+        historyTop.hidden = true;
+      }
       renderTranscript(data.messages || []);
       turn = null;
       setBusy(!!data.busy);
@@ -868,8 +875,8 @@
     const rows = context.sections || [];
     const width = Math.max(5, ...rows.map((row) => String(row.label).length));
     const lines = [
-      "context  " + data.messages + " messages, " + num(context.chars) +
-        " chars ~ " + num(context.tokens) + " tokens",
+      "context  " + (context.messages ?? data.messages) + " messages, " +
+        num(context.chars) + " chars ~ " + num(context.tokens) + " tokens",
       "",
     ];
     for (const row of rows) {
@@ -948,8 +955,9 @@
         "status   " + (data.state || "?") + ", up " + duration(data.uptime) +
           (data.busy ? " · a turn is running" : " · idle"),
         "  model     " + (data.model || "?"),
-        "  context   " + (data.messages || 0) + " messages, " +
-          num(context.chars) + " chars ~" + num(context.tokens) + " tokens (estimate)",
+        "  context   " + (context.messages ?? data.messages ?? 0) +
+          " messages, " + num(context.chars) + " chars ~" +
+          num(context.tokens) + " tokens (estimate)",
       ].join("\n"));
     } catch (err) {
       append(el("div", "msg error", "/status failed: " + err.message));

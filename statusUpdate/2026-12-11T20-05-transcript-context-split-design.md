@@ -1,6 +1,16 @@
 # Transcript/context split — compaction trims context only; the record is sealed, never redrawn
 
 Date: 2026-12-11 (Fri, evening)
+
+> **Superseded 2026-12-12** by
+> `2026-12-12T07-23-compaction-never-trims-the-transcript.md`. This note's
+> "context is derived, the record is the source of truth" idea survives, but
+> the storage rule it chose (the transcript file holds only the window since
+> the last seal, and compaction rotates it) trimmed the transcript at every
+> compaction and was replaced: `agent.messages` is now the whole record and
+> compaction only moves `context_start`. Reset no longer leaves segments that
+> a reload can resurrect — the record is the file.
+
 Supersedes parts of `2026-12-11T05-34-compaction-archive-and-scrollback-design.md`:
 specifically the invariant "reset archives first" and the UI behavior of
 resyncing on compaction. The archive *write* path (`miniagent/archive.py`) is

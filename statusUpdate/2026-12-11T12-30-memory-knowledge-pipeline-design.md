@@ -154,8 +154,11 @@ cheap, no model call except for the contradiction checks, which are batched.
    Proposal: per-chat files now, a `shared` chat id later — the layout already
    supports it since knowledge lives under `memory/<chat id>/`.
 3. **Who writes entries.** Model-extracted only (proposed, simplest) vs. also
-   an explicit `remember(...)` tool the agent can call. The tool is a nice
-   escape hatch for "remember this" moments; defer to phase 2.
+   an explicit `remember(...)` tool the agent can call. The tool is now
+   planned as item 10 (proactive memory writing) in
+   `2026-12-11T12-45-planned-work-priority-and-sizing.md` — the Muse
+   pattern: memory is kept updated during the conversation, not only at
+   compaction. Deferred to phase 2 but no longer open-ended.
 4. **Injection selection.** Keyword match (proposed) vs. topic-tagged recall
    (entries carry topics, prompt includes recent topics). Topics are already
    in the entry shape, so this is nearly free to add later.
@@ -172,3 +175,29 @@ cheap, no model call except for the contradiction checks, which are batched.
 
 Steps 1–3 are the minimum useful loop; 4 is where it starts changing answers;
 5 is what keeps it from rotting.
+## Extension (planned, item 10): proactive memory writing
+
+Inspiration: Muse (Meta) keeps its memory updated *continuously* by the agent
+itself, not only when compaction happens — users report it "remembers" better
+mid-conversation as a result. Our phase-1 distil only fires after compaction,
+so facts learned in a long stretch before the first compaction are invisible
+to the knowledge layer.
+
+Planned shape (small, on top of the store above):
+
+* **`knowledge_write` server tool** — the agent appends an entry directly
+  (same JSONL shape, `kind` set by the agent, `from_seg`/`to_seg` = null or a
+  "live" marker since it didn't come from a segment). Same invariants:
+  append-only, traceable, best-effort.
+* **End-of-turn distil trigger** — optionally run the same extraction prompt
+  over the last few turns at turn end (cheap model call, or only when the turn
+  contained a tool result / user correction), instead of waiting for
+  compaction.
+* **Policy guard** — cap entries per turn and dedupe against the index before
+  append, so proactive writing can't flood the store.
+
+Design notes: this inverts the "compaction is the only housekeeping moment"
+rule, so it needs the turn-lock discipline `Session._maybe_compact()` already
+uses. It also raises the stakes on open decision 2 (per-chat vs. shared):
+proactive writes are exactly where cross-chat facts ("user has an RX 6800")
+get created.

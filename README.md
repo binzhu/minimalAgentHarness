@@ -15,8 +15,8 @@ miniagent/
 ├── config.py        # loads prompts and tool schemas from files
 ├── app.py           # flags → a runnable agent, shared by the CLI and the server
 ├── conversation.py  # a transcript and where it is kept (memory, or one JSON file)
-├── compaction.py    # summarising history once it passes 80% of the window
-├── archive.py       # the messages compaction drops, on disk as numbered segments
+├── compaction.py    # moving the model's window once history passes 80% of it
+├── archive.py       # a copy of what left the window, on disk as numbered segments
 ├── events.py        # sequence numbers, replay ring, subscribers
 ├── lease.py         # who is allowed to drive a conversation
 ├── session.py       # the long-lived form of the pieces above
@@ -329,20 +329,22 @@ The server keeps one chat per user and writes each to
 `.miniagent/transcripts/<user>.json` at the end of every turn (the operator's
 is `default.json`) — a temporary file, then a rename, so a crash mid-write
 leaves the previous transcript intact instead of a truncated one. The file holds
-the record's *active window* — the messages since the last compaction seal, not
-the system prompt or the summary — and the context is re-derived from it on
-startup (`system + latest summary + active window`). Starting the server again
-resumes them:
+the **whole record** — every message ever, with no system prompt and no summary
+— plus `seal`, a count of the messages at its front that have left the model's
+window. Compaction moves that number; it never removes a message. The context
+is `system + latest summary + record[seal:]`. Starting the server again resumes
+them:
 
 ```
 $ python3 agentctl.py restart
-resumed: 42 messages from /…/.miniagent/transcripts/default.json
-context: compacting at 209,715 of 262,144 tokens
+resumed bin: 431 messages (context 24) from /…/.miniagent/transcripts/bin.json
+context: bin maxContext 16,384: compacting at 13,107 of 16,384 tokens (exact: qwen4)
 ```
 
-`/reset` clears the context and deletes the active file; the sealed segments in
-`memory/<user>/` survive, so a reload partially resurrects the chat (see *Auto
-compaction*). Only message text and attachment *ids* are stored: the bytes stay
+`/reset` is the only thing that clears the transcript: it empties the file and
+the context, and deletes the file. The sealed segments in `memory/<user>/`
+survive as the audit copy (see *Auto compaction*). Only message text and
+attachment *ids* are stored: the bytes stay
 in the upload store, which re-indexes them on first use, so history costs
 kilobytes rather than megabytes of base64. Files the whole record — active file
 *and* sealed segments — no longer names are deleted at startup.
@@ -364,10 +366,10 @@ cookie, and every request after that acts as that user:
 ├── users.json               # who may sign in (seeded with Alice and Bob
 │                            #   when there is no Google client)
 ├── sessions.json            # cookie token → user id, mode 0600
-├── transcripts/alice.json   # one conversation per user (the active window)
+├── transcripts/alice.json   # one conversation per user (the whole record + seal)
 └── uploads/alice/           # that conversation's files, unreachable from another
 
-memory/alice/                # everything compaction dropped (see Auto compaction)
+memory/alice/                # a copy of what left the window (see Auto compaction)
 ├── archive/0001.jsonl       #   one numbered segment per compaction
 ├── summaries/0001.md        #   that compaction's summary
 └── index.jsonl              #   one line per segment: seq, from, to, messages
@@ -512,48 +514,49 @@ will compact at 209,715 of 262,144 tokens (80%)
 The summary is written by the model itself — one extra call, no tools — and
 keeps the goal, decisions, established facts (paths, commands, numbers), what
 failed and what is still open, while dropping tool output that no longer
-matters. The last few exchanges stay verbatim, the summary arrives as a
-labelled message so the model and the log can tell it from something you said,
-and the tail is cut on a user message so a tool result is never separated from
-the call that produced it. A failed summary leaves the transcript exactly as it
-was and reports the error.
+matters. The summary arrives as a labelled message so the model and the log can
+tell it from something you said, and the cut is made on a `user` message, so a
+tool result is never separated from the call that produced it. The search for
+that boundary runs **backward** from the tail, so a turn with more than eight
+messages (a tool-heavy turn) still compacts; it keeps the whole turn rather
+than splitting it. A failed summary changes nothing and reports the error.
 
-The log says so when it happens: "Conversation compacted. I still remember the
-key things we talked about." That line is drawn only — it rides with the
-`compact` event, and is never appended to the transcript, persisted, or given
-to the model.
+The log says so when it happens, in the chat and in `server.log`:
+"Conversation compacted. I still remember the key things we talked about."
+That line is drawn only — it rides with the `compact` event, and is never
+appended to the transcript, persisted, or given to the model. If the context is
+still over the trigger after a summary, the line says so too: the window is too
+small for the system prompt, the summary and one turn.
 
-The messages that were dropped are not thrown away. Every compaction writes
-them to `memory/<user>/archive/0001.jsonl` first, with the summary beside it in
-`summaries/0001.md` and one line appended to `index.jsonl`. The trigger is the
-compaction itself, so nothing runs on a clock and there is no state file: the
-next number is read from the folder. `/reset` does *not* archive — it clears the
-working conversation only, and these sealed segments survive it. A reload after
-a reset therefore partially resurrects the conversation (everything within the
-5 most recent segments); a chat that never compacted has no segments, so for it
-reset is total loss. That is deliberate: the record's "nothing is ever deleted"
-invariant outranks reset.
+Every line in `server.log` that this code writes starts with the date and time,
+and every turn says what compaction did with it: `compaction: bin not needed
+(5,161 of 13,107 tokens, 39% of 16,384)` or `compaction: bin starting (...)`, then
+`compacted: ...`. `agentctl.py restart --verbose` adds the numbers behind those
+lines: the cut index, how many messages stayed in the window, the summary size,
+the time the call took, and the record's size.
 
-The page can scroll back through those segments: `GET /history?before=<seq>`
-returns whole segments newest first, and the sentinel at the top of the log
-loads one page at a time. Archived messages are display only — the model never
-sees them again except through the summary.
+**Compaction never removes a message.** It only moves the point where the
+model's window starts (`context_start`) and sets the summary. The file keeps
+the whole record, so a compaction cannot erase anything from the chat. A copy
+of the stretch that left the window is also written to
+`memory/<user>/archive/0001.jsonl`, with the summary beside it in
+`summaries/0001.md` and a line in `index.jsonl` — for grep and for the record's
+history, not because the transcript needs it. Only `/reset` clears the
+transcript. That is the invariant: without `/reset`, nothing is deleted.
 
 Summarising starts from the newest messages only. The previous summary is not
 part of the briefing the model is given: a summary of a summary compounds its
 own mistakes. The context carries the *latest* summary only — each
-`summaries/NNNN.md` covers just the chunk sealed with it, and earlier ones stay
-verbatim on disk (reachable by scrolling back and through the archive) but leave
-the wire. Each `index.jsonl` line records `summary_mode`, so the choice is
-self-describing and can be revisited later without archaeology.
+`summaries/NNNN.md` covers just the chunk that left the window, and earlier
+ones stay on disk (and in the record) but leave the wire. Each `index.jsonl`
+line records `summary_mode`, so the choice is self-describing and can be
+revisited later without archaeology.
 
 The transcript and the context are separate. The context (`system + latest
-summary + tail`) is the only thing the model sees, and compaction trims it. The
-record — the sealed segments plus the active window in
-`.miniagent/transcripts/<chat>.json` — is what the page renders, and it is never
-rewritten by a compaction: the older messages move into a numbered segment and
-the active file rotates down to the kept tail. So a compaction no longer erases
-messages from the chat; it appends a note and trims only what the model reads.
+summary + messages[context_start:]`) is the only thing the model sees. The
+record is `agent.messages`, every message ever: the page renders it, and
+`/transcript` returns it whole. A compaction changes one index and one string,
+so it can never make a message disappear from the chat.
 
 `--context-tokens` (or `MINIAGENT_CONTEXT_TOKENS`) is the window to plan
 against for users whose row has no `maxContext` (see *Users* above, where
@@ -573,10 +576,12 @@ python3 agentctl.py restart --context-tokens 0       # never compact
 
 Compaction runs after the turn, once the answer has been streamed and saved:
 the trigger measures the context the response left behind, not the one the
-question arrived with. While the summary is being written the session refuses a
-new turn rather than rewrite the transcript under it, and the page already has
-the answer on screen. A transcript restored from disk is still sent once as it
-is; compaction happens after that first answer rather than before the question.
+question arrived with. A turn is never interrupted to compact, so a request may
+go over the window and still finish; the summary comes after it. While the
+summary is being written a new message waits for it (up to a minute) instead of
+starting under a window that is being moved, and the page already has the
+answer on screen. The window to plan against must therefore be smaller than
+what the model server really serves — that gap is the room a turn needs.
 
 ### Providers: Ollama, OpenAI, Strata
 

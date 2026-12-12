@@ -28,6 +28,12 @@ from .tokenizer import IMAGE_TOKENS, counter_for
 from .tools import Toolbox
 
 
+# What a summary message starts with, so a person reading a stored transcript
+# can tell it from something the user said. Defined here because the harness
+# composes the message the model receives; `compaction.py` re-exports it.
+SUMMARY_HEADER = "[summary of the earlier conversation — those messages were compacted]\n\n"
+
+
 def estimate_tokens(chars: int) -> int:
     """~4 characters per token, the usual rule of thumb for prose and code.
 
@@ -163,7 +169,15 @@ class Agent:
     document_parts: Callable[[dict], list[dict]] | None = None
     # The transcript. It is deliberately *not* reset between run() calls — that
     # is what makes run() one turn of a conversation rather than all of it.
+    # This is the **record**: every message ever, append-only. Compaction never
+    # deletes from it; it moves the two fields below instead.
     messages: list[dict] = field(default_factory=list)
+    # Where the model's context begins inside `messages`. Everything before it
+    # has been replaced by `summary`; the record still holds it.
+    context_start: int = 0
+    # The latest compaction summary, or None. It travels with every request as
+    # a labelled message and is never stored in `messages` (it is synthetic).
+    summary: str | None = None
 
     def __post_init__(self) -> None:
         # The prompt file is what a human edits; the date is appended to a copy
@@ -211,6 +225,26 @@ class Agent:
 
     # -- context accounting ------------------------------------------------- #
 
+    def context_messages(self) -> list[dict]:
+        """What the next request carries: system + summary + the window.
+
+        `messages` is the record and is never trimmed; this is the derived
+        view the model sees. `context_start` is always at least 1 once the
+        system message exists, so the system is sent exactly once.
+        """
+        messages = self.messages
+        if messages and messages[0].get("role") == "system":
+            head = messages[:1]
+            start = max(1, min(self.context_start, len(messages)))
+        else:
+            head = [{"role": "system", "content": self.system_prompt}]
+            start = max(0, min(self.context_start, len(messages)))
+        window = messages[start:]
+        if self.summary:
+            return head + [{"role": "user",
+                            "content": SUMMARY_HEADER + self.summary}] + window
+        return head + window
+
     def context_report(self) -> ContextReport:
         """Where the next request's context goes, one section at a time.
 
@@ -221,13 +255,23 @@ class Agent:
         # Report the prompt the *next* request would carry, date included.
         self._refresh_system_prompt()
         counter = counter_for(getattr(self.provider, "model", None))
-        sizes = {"system": 0, "user": 0, "assistant": 0, "tool_calls": 0, "tool": 0}
+        sizes = {"system": 0, "summary": 0, "user": 0, "assistant": 0,
+                 "tool_calls": 0, "tool": 0}
         counts = dict.fromkeys(sizes, 0)
         # The text of each section, kept beside its character count: an exact
         # token count needs the text, not the sum of its lengths.
         pieces: dict[str, list[str | int]] = {key: [] for key in sizes}
 
-        for message in self.messages:
+        for index, message in enumerate(self.context_messages()):
+            if self.summary and index == 1:
+                # The synthetic summary heading, counted on its own row so the
+                # total still adds up and "user messages" means what a person
+                # typed.
+                content = message.get("content") or ""
+                sizes["summary"] += content_chars(content)
+                counts["summary"] += 1
+                pieces["summary"].extend(content_pieces(content))
+                continue
             role = message.get("role")
             content = message.get("content") or ""
             if role in sizes:
@@ -263,6 +307,7 @@ class Agent:
 
         return ContextReport([
             section("system prompt", "system"),
+            section("summary", "summary"),
             section("tool schemas", "schemas"),
             section("user messages", "user"),
             section("assistant messages", "assistant"),
@@ -281,7 +326,7 @@ class Agent:
         not pay for it once per step.
         """
         wire: list[dict] = []
-        for message in self.messages:
+        for message in self.context_messages():
             # `time` is for the transcript and the UI; the model must never see
             # a field its API does not define.
             # `time` is for the transcript and the UI; the model must never see

@@ -3,10 +3,12 @@
 The server process owns an `Agent`. Two structures live here and are kept
 apart (see `statusUpdate/2026-12-11T20-05-transcript-context-split-design.md`):
 
-* the **context** — `agent.messages`, `system + latest summary + tail`, the
-  only thing the model ever sees. Compaction trims it.
-* the **record** — the full transcript: sealed segments (`archive.py`) plus the
-  active window (`conversation.py`), append-only, what the UI renders.
+* the **record** — `agent.messages`, every message ever, append-only. It is
+  what the UI renders and what `/transcript` returns. Only a failed turn and
+  an explicit `/reset` take anything out of it.
+* the **window** — `system + latest summary + messages[context_start:]`, the
+  only thing the model ever sees. Compaction moves `context_start` and sets
+  the summary; it never touches a message.
 
 `Conversation` decides where the record's active window is kept — by default
 nowhere, with the server passing a JSON-file store so the conversation also
@@ -36,11 +38,12 @@ from dataclasses import replace
 from typing import Any
 
 from .archive import Archive
-from .compaction import SUMMARY_HEADER, Compactor, is_summary
+from .compaction import Compactor
 from .conversation import Conversation, active_window
 from .events import EventBus
 from .harness import Agent
 from .lease import LEASE_TTL, Lease
+from .log import log
 
 # How long a turn sent during the post-turn compaction window waits
 # for housekeeping to finish instead of being refused. The window is
@@ -122,27 +125,35 @@ class Session:
         self._rebuild_context()
 
     def _rebuild_context(self) -> None:
-        """Reassemble the context the harness reads.
+        """Restore the transcript and point the harness at the model's window.
 
-        `system + latest summary + active window`. The active window is what
-        the record holds since the last seal; the summary is the newest file
-        under `summaries/` (the transcript never carries one). Runs once at
-        startup, on the messages the store restored.
+        The transcript (`agent.messages`) is the whole record. The model reads
+        `system + latest summary + record[context_start:]`, and the harness
+        composes that view itself, so startup only has to restore the record
+        and the two numbers. A file written before the split holds the active
+        window only; its head is put back from the sealed segments here, so the
+        record is whole from the first restart under this format.
         """
         loaded = self.agent.messages
+        if self.conversation.legacy:
+            head = self.archive.messages() if self.archive is not None else []
+            loaded = head + active_window(loaded)
+            self.conversation.record = list(loaded)
+            self.conversation.seal = len(head)
+            self.conversation.legacy = False
         if not loaded:
             # A fresh chat: no system message yet. `ensure_system_message`
             # seeds it on the first turn, as it always has.
+            self.agent.context_start = 0
+            self.agent.summary = None
             return
-        active = active_window(loaded)
-        summary = self.archive.latest_summary() if self.archive is not None else None
+        self.agent.summary = (self.archive.latest_summary()
+                              if self.archive is not None else None)
         self.agent.messages = []
         self.agent.ensure_system_message()  # seeds [system], stamped with today
-        if summary:
-            self.agent.messages.append({"role": "user",
-                                        "content": SUMMARY_HEADER + summary,
-                                        "time": time.time()})
-        self.agent.messages.extend(active)
+        self.agent.messages.extend(active_window(loaded))
+        self.agent.context_start = min(1 + self.conversation.seal,
+                                       len(self.agent.messages))
 
     # -- events ------------------------------------------------------------- #
 
@@ -417,18 +428,35 @@ class Session:
         event carries a display note that each window draws as a log line; the
         transcript itself is untouched, so nothing re-reads it.
         """
+        where = self._where()
         if self.compactor is None:
             return False
+        compactor = self.compactor
+        started = time.monotonic()
         tokens = self.agent.context_report().tokens
-        if not self.compactor.needed(tokens):
+        if not compactor.needed(tokens):
             return False
         try:
-            result = self.compactor.compact(self.agent.messages, tokens)
+            result = compactor.compact(self.agent.messages, tokens,
+                                       start=self.agent.context_start)
         except Exception as exc:  # noqa: BLE001 - a summary is an optimisation
+            log(f"compaction: {where} failed after "
+                f"{time.monotonic() - started:.1f}s: "
+                f"{type(exc).__name__}: {exc}")
             self.emit("error", message=f"could not compact the transcript: {exc}")
             return False
         if result is None:
+            # Visible in the log: the context is over the trigger but there is
+            # no turn boundary to cut at, so nothing could be summarised. This
+            # used to be silent, which is how a conversation grew past its
+            # window with no summary and no notice.
+            log(f"compaction: {where} skipped — only the kept tail is in the "
+                f"window (~{tokens:,} tokens); nothing before it to summarise")
             return False
+        # Only the model's view moves. The record keeps every message, so a
+        # compaction can never make one disappear from the chat.
+        self.agent.summary = result.summary
+        self.agent.context_start = result.cut
         # Anti-thrash check: re-measure with the same metric the trigger used
         # (content + tool calls + schemas) and say so plainly when compaction
         # could not bring the context back under it. That means the configured
@@ -448,12 +476,17 @@ class Session:
         # trigger and the warning above used, rather than a second estimate of
         # the same transcript measured with a different rule.
         result = replace(result, tokens_after=after)
+        log(f"compacted: {result.line} (segment {result.segment})")
         # The notice rides with the event so each window can draw it as a log
         # line at the current point. It never enters `agent.messages`, so it is
         # neither persisted nor sent to the model, and the transcript on screen
         # is not redrawn — compaction trims the context only.
         self.emit("compact", notice=notice, **result.as_event())
         return True
+
+    def _where(self) -> str:
+        """The chat this log line is about, so two users' lines are told apart."""
+        return str(getattr(self.conversation, "id", "?") or "?")
 
     def reset(self) -> dict:
         """Clear the context and the active transcript. No archiving, no summary.
@@ -505,17 +538,10 @@ class Session:
             else:
                 source = self.agent.messages
                 since = self.events.seq
-            active = active_window(source)
-            segments: list[dict] = []
-            oldest_segment: int | None = None
-            if self.archive is not None:
-                pages = self.archive.history(limit=5)  # newest first
-                if pages:
-                    # The oldest of the loaded pages is the scroll-back cursor:
-                    # the next page request asks for segments before it.
-                    oldest_segment = pages[-1]["seq"]
-                    for page in reversed(pages):  # oldest first
-                        segments.extend(page["messages"])
+            # The record is the whole transcript, so nothing is reconstructed
+            # from the archive here: a compaction cannot take a message out of
+            # the chat. `complete` tells the page there is no older page to
+            # scroll back to (the record already holds all of it).
             messages = [
                 {"role": message.get("role"),
                  "content": message.get("content") or "",
@@ -527,11 +553,11 @@ class Session:
                  # A step that only thought and called a tool has no content;
                  # the page needs to know there was a call to render the step.
                  "tool_calls": message.get("tool_calls")}
-                for message in segments + active
-                if not is_summary(message)
+                for message in active_window(source)
             ]
             return {"messages": messages, "since": since, "busy": self._busy,
-                    "seq": self.events.seq, "oldest_segment": oldest_segment}
+                    "seq": self.events.seq, "oldest_segment": None,
+                    "complete": True}
 
     def attachment_ids(self) -> list[str]:
         """Every attachment id the record still refers to.
@@ -571,6 +597,9 @@ class Session:
                 # budget is visible rather than something that just happens.
                 context["limit_tokens"] = self.compactor.limit_tokens
                 context["compact_at"] = self.compactor.trigger_tokens
+            # What the model would be sent, which is smaller than the record
+            # once a compaction has moved the window.
+            context["messages"] = len(self.agent.context_messages())
             return {
                 "state": "shutting_down" if self._shutting_down else "running",
                 "busy": self._busy,

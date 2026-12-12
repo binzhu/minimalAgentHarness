@@ -20,7 +20,7 @@ import os
 import re
 import time
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Protocol
 
 from .compaction import is_summary
 from .harness import Agent
@@ -29,12 +29,10 @@ from .harness import Agent
 def active_window(messages: list[dict]) -> list[dict]:
     """The transcript messages: everything except the system prompt and summaries.
 
-    This is the record's active portion — what the active transcript file
-    holds, and what `/transcript` reconstructs alongside the sealed segments.
-    The system prompt and the summary are *context*, not record: the system
-    message is the policy, and a summary is synthetic (the real one is the file
-    under `summaries/`). Both are stripped here, so the file is the transcript
-    and never the context, and a summary never enters the record.
+    The system prompt and a summary are *context*, not record: the system
+    message is the policy and the date, and a summary is synthetic (the real
+    one is the file under `summaries/`). Both are stripped here, so the file is
+    the transcript and never the context, and a summary never enters the record.
     """
     return [message for message in messages
             if message.get("role") != "system" and not is_summary(message)]
@@ -45,7 +43,7 @@ class TranscriptStore(Protocol):
 
     def load(self, chat_id: str) -> list[dict]: ...
 
-    def save(self, chat_id: str, messages: list[dict]) -> None: ...
+    def save(self, chat_id: str, messages: list[dict], seal: int = 0) -> None: ...
 
 
 class NullTranscriptStore:
@@ -54,7 +52,10 @@ class NullTranscriptStore:
     def load(self, chat_id: str) -> list[dict]:  # noqa: ARG002 - interface shape
         return []
 
-    def save(self, chat_id: str, messages: list[dict]) -> None:  # noqa: ARG002
+    def load_state(self, chat_id: str):  # noqa: ARG002
+        return None
+
+    def save(self, chat_id: str, messages: list[dict], seal: int = 0) -> None:  # noqa: ARG002
         return None
 
 
@@ -74,9 +75,15 @@ class FileTranscriptStore:
     Only message dicts are stored. Attachments are ids in those dicts, and the
     bytes stay in the upload store, so history costs kilobytes rather than
     megabytes of base64.
+
+    The file holds the **whole record** plus `seal`, the number of record
+    messages that have left the model's window. It is never shortened by
+    compaction: the messages stay, only `seal` moves. A file written before
+    this format (version 1) has no `seal`; it holds the active window only, and
+    the head is in the sealed segments, so the caller migrates it on load.
     """
 
-    VERSION = 1
+    VERSION = 2
 
     def __init__(self, directory: Path | str) -> None:
         self.dir = Path(directory)
@@ -84,26 +91,37 @@ class FileTranscriptStore:
     def path(self, chat_id: str) -> Path:
         return self.dir / f"{_slug(chat_id)}.json"
 
-    def load(self, chat_id: str) -> list[dict]:
-        """The stored messages, or nothing — an unreadable file is not fatal.
+    def load_state(self, chat_id: str) -> tuple[list[dict], int | None] | None:
+        """The stored record and its seal, or nothing.
 
-        A corrupt or hand-edited file must not stop the server from starting:
-        the conversation is lost, which is bad, but refusing to boot over it is
-        worse.
+        `None` for the seal means the file predates it: the messages are the
+        active window only, with the head in the sealed segments. An unreadable
+        file loads as empty — the conversation is lost, which is bad, but
+        refusing to boot over it is worse.
         """
         try:
             payload = json.loads(self.path(chat_id).read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return []
+            return None
         messages = payload.get("messages") if isinstance(payload, dict) else None
         if not isinstance(messages, list):
-            return []
-        return [
+            return None
+        clean = [
             message for message in messages
             if isinstance(message, dict) and isinstance(message.get("role"), str)
         ]
+        if not clean:
+            return None
+        seal = payload.get("seal") if isinstance(payload, dict) else None
+        seal = seal if isinstance(seal, int) and not isinstance(seal, bool) else None
+        return clean, seal
 
-    def save(self, chat_id: str, messages: list[dict]) -> None:
+    def load(self, chat_id: str) -> list[dict]:
+        """Just the stored messages (the whole record, or a legacy window)."""
+        state = self.load_state(chat_id)
+        return state[0] if state else []
+
+    def save(self, chat_id: str, messages: list[dict], seal: int = 0) -> None:
         path = self.path(chat_id)
         if not messages:
             # An empty transcript means the chat was reset: the file is now
@@ -115,6 +133,9 @@ class FileTranscriptStore:
             "version": self.VERSION,
             "chat_id": chat_id,
             "saved_at": time.time(),
+            # How many record messages are behind the model's window. The
+            # messages themselves are all here: compaction never removes one.
+            "seal": max(0, int(seal)),
             "messages": messages,
         }
         temp = path.with_name(path.name + ".tmp")
@@ -140,11 +161,28 @@ class Conversation:
         self.agent = agent
         self.id = chat_id
         self.store = store or NullTranscriptStore()
-        restored: list[dict[str, Any]] = self.store.load(chat_id)
-        if restored:
+        # The record: every message ever, system prompt and summaries excluded.
+        # `seal` counts the messages at its front that are no longer in the
+        # model's window. `legacy` marks a file that holds only the window, with
+        # the head in sealed segments — `Session` rebuilds the record from them.
+        self.record: list[dict] = []
+        self.seal = 0
+        self.legacy = False
+        loader = getattr(self.store, "load_state", None)
+        state = loader(chat_id) if loader is not None else None
+        if state is not None:
+            restored, seal = state
+            if seal is None:
+                self.legacy = True
+                self.record = [dict(message) for message in restored]
+            else:
+                self.record = [dict(message) for message in restored]
+                self.seal = max(0, min(int(seal), len(self.record)))
             # A copy, so a store that hands out its own list cannot be mutated
-            # by the agent loop appending to it.
-            agent.messages = [dict(message) for message in restored]
+            # by the agent loop appending to it. The whole record goes to the
+            # agent; `Session` prepends the system prompt and sets
+            # `context_start` from `self.seal`, so nothing is lost on a reload.
+            agent.messages = [dict(message) for message in self.record]
 
     @property
     def messages(self) -> list[dict]:
@@ -152,6 +190,11 @@ class Conversation:
 
     def reset(self) -> None:
         self.agent.messages.clear()
+        self.agent.summary = None
+        self.agent.context_start = 0
+        self.record = []
+        self.seal = 0
+        self.legacy = False
         self.save()
 
     def attachment_ids(self) -> list[str]:
@@ -173,12 +216,17 @@ class Conversation:
         return ids
 
     def save(self) -> None:
-        """Persist the active transcript window. Idempotent, and cheap when null.
+        """Persist the whole record and where the model's window starts.
 
-        The file holds the record's active portion — the messages since the
-        last seal — not the whole context. The system prompt and the summary
-        are context, re-derived on load from the prompt and the newest summary
-        file, and are never stored here. An empty window means the chat was
-        reset, and `FileTranscriptStore` drops the file in that case.
+        `context_start` indexes `agent.messages`, whose first message is the
+        system prompt, so the record index is one less. Nothing is dropped
+        here: a compaction only changes that number, and the file keeps every
+        message. An empty record means the chat was reset, and
+        `FileTranscriptStore` drops the file in that case.
         """
-        self.store.save(self.id, active_window(self.agent.messages))
+        record = active_window(self.agent.messages)
+        seal = max(0, self.agent.context_start - 1)
+        seal = min(seal, len(record))
+        self.record = record
+        self.seal = seal
+        self.store.save(self.id, record, seal)
