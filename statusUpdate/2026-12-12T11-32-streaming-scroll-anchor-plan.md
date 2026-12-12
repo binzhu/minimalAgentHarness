@@ -83,4 +83,31 @@ Wrinkles found in the tree while scoping:
 
 ## Status
 
-Not started. Registered in the master plan as item 11.
+**Implemented and verified 2026-12-12.** Shipped in two commits:
+`002772e` (v1) and `bf62e72` (fixes after real-world testing). Registered in
+the master plan as item 11.
+
+### Deviations from the sketch above
+
+The design this doc proposed had three flaws that only showed up in use; the
+fix commit corrects all three, and this section records what actually shipped
+so the doc stays truthful:
+
+1. **Anchor is the reader's `scrollTop`, not `turn.box.offsetTop`.** The
+   original sketch (and v1) re-applied the answer bubble's top after every
+   re-render. In practice that dragged a reader who had scrolled up into the
+   conversation back down to the answer's top — reported as "keeps dragging me
+   back down". The anchor now records the reader's own offset at anchor time,
+   keeps it current as they read, and restores exactly that (clamped).
+2. **Anchoring is synchronous with the gesture.** The scroll event fires after
+   the fact, so a fast delta could still win the race (the original complaint).
+   Upward `wheel` and touch-drag listeners now anchor immediately.
+3. **`resync()` preserves position.** The redraw path always snapped to the
+   tail; a dropped-connection resync mid-stream yanked a reading reader down.
+   It now only snaps when the reader was already at the bottom.
+
+The "↓ latest" pill shipped as specified, as a static element in
+`index.html` (not appended to `#log`, which is a flex column of messages),
+with the shell cache bumped to `v7` so PWA clients pick it up.
+
+Still unverified: real-device touch behavior (the plan's own caveat).
