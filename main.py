@@ -118,14 +118,14 @@ def show_context(agent: Agent) -> None:
     label_width = max(len(section.label) for section in report.sections)
 
     print(f"\n{BOLD}context{RESET}   {len(agent.messages)} messages, "
-          f"{report.chars:,} chars ~ {report.tokens:,} tokens (estimate)\n")
+          f"{report.chars:,} chars ~ {report.tokens:,} tokens\n")
     for section in report.sections:
         print(f"  {section.label:<{label_width}}  {section.count:>4}  "
               f"{section.chars:>8,} chars  ~{section.tokens:>6,} tok")
     print(f"  {'total':<{label_width}}  {'':>4}  "
           f"{report.chars:>8,} chars  ~{report.tokens:>6,} tok\n")
-    print(f"{DIM}estimate is chars / 4; JSON framing and chat-template tokens "
-          f"are not counted{RESET}\n")
+    print(f"{DIM}tokens: {report.source}; JSON framing and chat-template "
+          f"tokens are not counted{RESET}\n")
 
 
 def main() -> int:

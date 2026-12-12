@@ -68,6 +68,7 @@ from .config import (
 )
 from .conversation import Conversation, FileTranscriptStore, active_window
 from .cron import Cron
+from .tokenizer import counter_for
 from .providers import model_context
 from .session import Session
 from .users import COOKIE_NAME, LoginStore, SESSION_TTL, UserStore
@@ -1363,7 +1364,15 @@ def main(argv: list[str] | None = None) -> int:
         # than ~1.5x the window (bytes are ~4 per token).
         archive = Archive(PROJECT_ROOT / "memory" / chat_id,
                           max_bytes=int(limit * 6) if limit > 0 else 0)
-        compactor = (Compactor(agent.provider, limit, archive=archive)
+        # Tool schemas travel with every request but never live in `messages`;
+        # the trigger measures them, so the compactor counts them in its
+        # after-figure too and the before/after numbers stay comparable. The
+        # counter is the model's own tokenizer when one is installed and the
+        # model is mapped, else chars/4 — the same object the report uses.
+        counter = counter_for(getattr(agent.provider, "model", None))
+        overhead = counter.count(json.dumps(agent.toolbox.schemas()))
+        compactor = (Compactor(agent.provider, limit, archive=archive,
+                               overhead_tokens=overhead, counter=counter)
                      if limit > 0 else None)
         if chat_id != "default":
             if compactor is None:
@@ -1371,7 +1380,8 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 print(f"context: {chat_id} {why}: compacting at "
                       f"{compactor.trigger_tokens:,} of "
-                      f"{compactor.limit_tokens:,} tokens", flush=True)
+                      f"{compactor.limit_tokens:,} tokens "
+                      f"({compactor.counter.label})", flush=True)
         session = Session(agent, conversation=conversation, compactor=compactor,
                           archive=archive)
         # Keep the bytes the record still names and drop what a previous run
@@ -1426,7 +1436,8 @@ def main(argv: list[str] | None = None) -> int:
     if operator.session.compactor is not None:
         print(f"context: compacting at "
               f"{operator.session.compactor.trigger_tokens:,} "
-              f"of {operator.session.compactor.limit_tokens:,} tokens", flush=True)
+              f"of {operator.session.compactor.limit_tokens:,} tokens "
+              f"({operator.session.compactor.counter.label})", flush=True)
     print(f"users: {len(httpd.users.all())} can sign in at /login", flush=True)
     if google is not None:
         print(f"sign-in: Google ({google.redirect_uri})", flush=True)

@@ -304,7 +304,7 @@ does not. `/context` shows what the next request would send:
 ```
 you      /context
 
-context   6 messages, 14,203 chars ~ 3,551 tokens (estimate)
+context   6 messages, 14,203 chars ~ 3,551 tokens
 
   system prompt             1     1,204 chars  ~   301 tok
   tool schemas              4     3,905 chars  ~   977 tok
@@ -316,9 +316,11 @@ context   6 messages, 14,203 chars ~ 3,551 tokens (estimate)
 ```
 
 The answer is local: no request is made, no tokens are spent, and it works with
-the server down. Sizes are exact character counts; the token column is
-`chars / 4`, because this harness has no tokenizer and the provider is
-swappable — good enough to see *which* section is eating the window, not exact.
+the server down. Sizes are exact character counts. The token column comes from the model's own
+tokenizer when `tiktoken` is installed and the model has a vocabulary file in
+`miniagent/tokenizer.py`'s map — today that is Qwen4, from
+`config/qwen4.tiktoken`; otherwise it is `chars / 4`. The last line says
+which one was used, so a number is never presented as exact when it is not.
 Tool results dominate most long sessions, so that is the row to watch.
 
 ### History that survives a restart
@@ -494,7 +496,7 @@ messages are replaced by a summary:
 ```
 you      /context
 
-context   42 messages, 29,412 chars ~ 7,353 tokens (estimate)
+context   42 messages, 29,412 chars ~ 7,353 tokens
 
   system prompt             1     1,204 chars  ~   301 tok
   tool schemas              4     3,905 chars  ~   977 tok
@@ -951,8 +953,10 @@ python3 main.py --no-stream "say what this project is"   # one blob at the end
 You now have the skeleton. Production harnesses add:
 
 - **Retries / backoff** around provider errors, and per-call cost accounting
-- **Token-accurate accounting** — the window here is estimated from characters,
-  not counted with the model's tokenizer
+- **Token-accurate accounting for every model** — the model's own vocabulary is
+  used when `tiktoken` is installed and the model has a BPE file in the map
+  (currently Qwen4, from `config/qwen4.tiktoken`), so any other model still
+  falls back to `chars / 4`
 - **Approval gates** for destructive tools (`write_file` outside a scratch dir)
 - **Real sandboxing** — `run_python` here runs in your workspace with a timeout,
   not in a container. Don't hand it untrusted models or untrusted code.

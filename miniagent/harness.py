@@ -24,15 +24,17 @@ from typing import Any, Callable
 
 from .clock import today_line
 from .providers import AssistantMessage, Provider, ProviderError
+from .tokenizer import IMAGE_TOKENS, counter_for
 from .tools import Toolbox
 
 
 def estimate_tokens(chars: int) -> int:
     """~4 characters per token, the usual rule of thumb for prose and code.
 
-    There is no tokenizer here on purpose: adding one would pin the harness to
-    a single model's vocabulary, and the provider is swappable. So `/context`
-    reports an estimate and says so, rather than a number it cannot stand behind.
+    This is the fallback, not the only rule: `tokenizer.Counter` uses the
+    model's own tokenizer when `tiktoken` is installed and the model is mapped,
+    and lands here for every other model. A number built this way is an
+    estimate, and `/context` says so rather than presenting it as exact.
     """
     return ceil(chars / 4)
 
@@ -66,6 +68,36 @@ def content_chars(content: Any) -> int:
     return total
 
 
+def content_pieces(content: Any) -> list[str | int]:
+    """What a message body contributes to a token count, piece by piece.
+
+    Text stays text, because that is what a tokenizer needs. Images and the
+    raster pages of a document have no text to tokenize, so they contribute a
+    nominal token cost instead. A document's text pages were measured at upload
+    time and only their character count is stored, so they stay an estimate —
+    there is no text left to count exactly.
+    """
+    if isinstance(content, str):
+        return [content] if content else []
+    if not isinstance(content, list):
+        return []
+    pieces: list[str | int] = []
+    for part in content:
+        if not isinstance(part, dict):
+            continue
+        kind = part.get("type")
+        if kind == "text":
+            pieces.append(str(part.get("text") or ""))
+        elif kind == "image":
+            pieces.append(IMAGE_TOKENS)
+        elif kind == "file":
+            chars = int(part.get("chars") or 0)
+            if chars:
+                pieces.append(ceil(chars / 4))
+            pieces.extend([IMAGE_TOKENS] * int(part.get("raster") or 0))
+    return pieces
+
+
 @dataclass
 class ContextSection:
     """One line of the `/context` report: a kind of content and how big it is."""
@@ -73,10 +105,9 @@ class ContextSection:
     label: str
     count: int  # messages, tool schemas, tool calls — whatever this row counts
     chars: int
-
-    @property
-    def tokens(self) -> int:
-        return estimate_tokens(self.chars)
+    # Measured, not derived from `chars`: an exact count depends on the text,
+    # which is gone once it has been summed into characters.
+    tokens: int
 
 
 @dataclass
@@ -84,6 +115,8 @@ class ContextReport:
     """What the *next* request would send, split by where it comes from."""
 
     sections: list[ContextSection]
+    # How `tokens` was measured: "exact: qwen4" or "estimate: chars / 4".
+    source: str = "estimate: chars / 4"
 
     @property
     def chars(self) -> int:
@@ -91,7 +124,7 @@ class ContextReport:
 
     @property
     def tokens(self) -> int:
-        return estimate_tokens(self.chars)
+        return sum(section.tokens for section in self.sections)
 
 
 @dataclass
@@ -187,8 +220,12 @@ class Agent:
         """
         # Report the prompt the *next* request would carry, date included.
         self._refresh_system_prompt()
+        counter = counter_for(getattr(self.provider, "model", None))
         sizes = {"system": 0, "user": 0, "assistant": 0, "tool_calls": 0, "tool": 0}
         counts = dict.fromkeys(sizes, 0)
+        # The text of each section, kept beside its character count: an exact
+        # token count needs the text, not the sum of its lengths.
+        pieces: dict[str, list[str | int]] = {key: [] for key in sizes}
 
         for message in self.messages:
             role = message.get("role")
@@ -196,29 +233,42 @@ class Agent:
             if role in sizes:
                 sizes[role] += content_chars(content)
                 counts[role] += 1
+                pieces[role].extend(content_pieces(content))
             # Tool calls are prompt too: the model needs the name and the raw
             # arguments it sent, even though they are not the message content.
             for call in message.get("tool_calls") or []:
-                sizes["tool_calls"] += len(json.dumps(call["function"]))
+                text = json.dumps(call["function"])
+                sizes["tool_calls"] += len(text)
                 counts["tool_calls"] += 1
+                pieces["tool_calls"].append(text)
 
         # A fresh agent has no system message yet — run() seeds it on the first
         # turn — so report the prompt that is about to be sent.
         if not counts["system"]:
             sizes["system"] = len(self.system_prompt)
             counts["system"] = 1
+            pieces["system"].append(self.system_prompt)
 
         # Tool schemas never live in `messages`, but they travel with every
         # request, so they are part of what a turn costs.
         schemas = self.toolbox.schemas()
+        schema_text = json.dumps(schemas)
+        sizes["schemas"] = len(schema_text)
+        counts["schemas"] = len(schemas)
+        pieces["schemas"] = [schema_text]
+
+        def section(label: str, key: str) -> ContextSection:
+            return ContextSection(label, counts[key], sizes[key],
+                                  counter.measure(pieces[key], sizes[key]))
+
         return ContextReport([
-            ContextSection("system prompt", counts["system"], sizes["system"]),
-            ContextSection("tool schemas", len(schemas), len(json.dumps(schemas))),
-            ContextSection("user messages", counts["user"], sizes["user"]),
-            ContextSection("assistant messages", counts["assistant"], sizes["assistant"]),
-            ContextSection("assistant tool calls", counts["tool_calls"], sizes["tool_calls"]),
-            ContextSection("tool results", counts["tool"], sizes["tool"]),
-        ])
+            section("system prompt", "system"),
+            section("tool schemas", "schemas"),
+            section("user messages", "user"),
+            section("assistant messages", "assistant"),
+            section("assistant tool calls", "tool_calls"),
+            section("tool results", "tool"),
+        ], source=counter.label)
 
     # -- the loop ----------------------------------------------------------- #
 

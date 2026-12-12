@@ -45,13 +45,15 @@ Two smaller properties keep the notes from drifting:
 
 from __future__ import annotations
 
+import json
 import time
 from dataclasses import dataclass
 from typing import Any
 
 from .archive import Archive
-from .harness import content_chars, estimate_tokens
+from .harness import content_chars, content_pieces, estimate_tokens
 from .providers import Provider
+from .tokenizer import Counter, counter_for
 
 # The window to plan against when nothing more specific is configured. A user
 # row's `maxContext: "max"` asks the endpoint at session start instead
@@ -146,11 +148,22 @@ class Compactor:
                  limit_tokens: int = DEFAULT_CONTEXT_TOKENS,
                  threshold: float = COMPACT_AT,
                  keep_tail: int = KEEP_TAIL,
-                 archive: Archive | None = None) -> None:
+                 archive: Archive | None = None,
+                 overhead_tokens: int = 0,
+                 counter: Counter | None = None) -> None:
         self.provider = provider
         self.limit_tokens = limit_tokens
         self.threshold = threshold
         self.keep_tail = keep_tail
+        # Tokens that travel with every request but never live in `messages`
+        # — the tool schemas. The trigger measures them (they are part of what
+        # the model is sent), so the after-count adds them too and the
+        # before/after figures stay comparable. 0 for a caller with no
+        # toolbox; the estimate is then simply a little low, as it always was.
+        self.overhead_tokens = overhead_tokens
+        # Same rule as `Agent.context_report`, so the two numbers agree. It is
+        # derived from the provider when a caller does not pass one in.
+        self.counter = counter or counter_for(getattr(provider, "model", None))
         # Optional on purpose: a caller that never asked for a context budget
         # should not start writing files, and a test needs no directory.
         self.archive = archive
@@ -204,7 +217,8 @@ class Compactor:
             segment = entry["seq"] if entry else None
 
         before = len(messages)
-        tokens_before = tokens_before or _estimate(messages)
+        tokens_before = tokens_before or _estimate(messages, self.counter,
+                                                   self.overhead_tokens)
         # Latest summary only: the new summary replaces every earlier one on
         # the wire. Earlier summaries continue in `summaries/NNNN.md` and
         # their sealed segments; they are not re-added here.
@@ -215,7 +229,7 @@ class Compactor:
             before=before,
             after=len(messages),
             tokens_before=tokens_before,
-            tokens_after=_estimate(messages),
+            tokens_after=_estimate(messages, self.counter, self.overhead_tokens),
             summary_chars=len(summary),
             segment=segment,
         )
@@ -259,11 +273,33 @@ class Compactor:
 # --------------------------------------------------------------------------- #
 
 
-def _estimate(messages: list[dict]) -> int:
-    """A rough token count of a message list, using the harness's own rule."""
-    return estimate_tokens(
-        sum(content_chars(message.get("content")) for message in messages)
-    )
+def _estimate(messages: list[dict], counter: Counter | None = None,
+              overhead_tokens: int = 0) -> int:
+    """A token count of a message list, using the harness's own rule.
+
+    Counts the same things the trigger measures — `Agent.context_report` sums
+    message content, tool-call arguments and the tool schemas — so a
+    compaction's before/after figures are comparable with the number that
+    fired it. `overhead_tokens` covers the schemas, which travel with every
+    request but never live in `messages`.
+
+    Without a counter, or with one that fell back, the character total is
+    summed first and converted once — the original behavior, unchanged.
+    """
+    if counter is None or not counter.exact:
+        chars = sum(content_chars(message.get("content")) for message in messages)
+        for message in messages:
+            for call in message.get("tool_calls") or []:
+                chars += len(json.dumps(call["function"]))
+        return estimate_tokens(chars) + overhead_tokens
+
+    total = overhead_tokens
+    for message in messages:
+        content = message.get("content")
+        total += counter.measure(content_pieces(content), content_chars(content))
+        for call in message.get("tool_calls") or []:
+            total += counter.count(json.dumps(call["function"]))
+    return total
 
 
 def _render(messages: list[dict], per_message: int, budget: int) -> str:

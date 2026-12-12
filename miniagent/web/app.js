@@ -869,7 +869,7 @@
     const width = Math.max(5, ...rows.map((row) => String(row.label).length));
     const lines = [
       "context  " + data.messages + " messages, " + num(context.chars) +
-        " chars ~ " + num(context.tokens) + " tokens (estimate)",
+        " chars ~ " + num(context.tokens) + " tokens",
       "",
     ];
     for (const row of rows) {
@@ -897,7 +897,8 @@
     }
     lines.push(
       "",
-      "estimate is chars / 4; JSON framing and chat-template tokens are not counted"
+      "tokens: " + String(context.token_source || "estimate: chars / 4") +
+        "; JSON framing and chat-template tokens are not counted"
     );
     return lines.join("\n");
   }

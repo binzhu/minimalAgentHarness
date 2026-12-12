@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import threading
 import time
+from dataclasses import replace
 from typing import Any
 
 from .archive import Archive
@@ -428,11 +429,30 @@ class Session:
             return False
         if result is None:
             return False
+        # Anti-thrash check: re-measure with the same metric the trigger used
+        # (content + tool calls + schemas) and say so plainly when compaction
+        # could not bring the context back under it. That means the configured
+        # window is too small for this conversation's floor — system + summary
+        # + kept tail + a turn — and compaction alone cannot fix it; every
+        # further turn will compact again. The conversation still runs (the
+        # trim is the only lever), so this warns rather than refuses.
+        notice = COMPACT_NOTICE
+        after = self.agent.context_report().tokens
+        if after >= self.compactor.trigger_tokens:
+            notice += (f" Note: the context is still over the compact trigger "
+                       f"(~{after:,} of {self.compactor.trigger_tokens:,} "
+                       f"tokens) — the configured window is too small for this "
+                       f"conversation; raise maxContext to stop compacting "
+                       f"every turn.")
+        # One measurement, one number: the event reports the same count the
+        # trigger and the warning above used, rather than a second estimate of
+        # the same transcript measured with a different rule.
+        result = replace(result, tokens_after=after)
         # The notice rides with the event so each window can draw it as a log
         # line at the current point. It never enters `agent.messages`, so it is
         # neither persisted nor sent to the model, and the transcript on screen
         # is not redrawn — compaction trims the context only.
-        self.emit("compact", notice=COMPACT_NOTICE, **result.as_event())
+        self.emit("compact", notice=notice, **result.as_event())
         return True
 
     def reset(self) -> dict:
@@ -537,6 +557,9 @@ class Session:
             context: dict[str, Any] = {
                 "chars": report.chars,
                 "tokens": report.tokens,
+                # What produced the token numbers: the model's own tokenizer
+                # when one is installed and mapped, else chars / 4.
+                "token_source": report.source,
                 "sections": [
                     {"label": section.label, "count": section.count,
                      "chars": section.chars, "tokens": section.tokens}

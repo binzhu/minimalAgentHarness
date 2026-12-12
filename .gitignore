@@ -18,3 +18,7 @@ browseruse/config.json
 # credential like a password, not configuration to commit.
 client_secret*.json
 client_secret.json
+
+# Qwen4 BPE vocabulary (4.7 MB download from Qwen/Qwen4-35B-A3B).
+# Re-fetch with: curl -L -o config/qwen4.tiktoken https://huggingface.co/Qwen/Qwen4-35B-A3B/resolve/main/tiktoken.model
+config/qwen4.tiktoken
