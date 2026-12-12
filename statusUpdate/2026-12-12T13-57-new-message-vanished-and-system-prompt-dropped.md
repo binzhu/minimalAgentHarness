@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-12 13:57
 **Repo:** `~/diyAgentHarness` (branch `main`)
-**Status:** implemented, uncommitted. Two small fixes. A turn that runs out of
+**Status:** implemented and committed (`002772e`). Two small fixes. A turn that runs out of
 steps no longer deletes the user's message, and the first compaction no longer
 summarises and archives the system prompt.
 

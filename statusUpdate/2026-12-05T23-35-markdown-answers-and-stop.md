@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-05 21:13 – 23:35
 **Repo:** `~/diyAgentHarness` (branch `main`)
-**Status:** implemented, uncommitted. Answers are rendered as markdown by a
+**Status:** implemented and committed (`49fa48e`). Answers are rendered as markdown by a
 hand-written, DOM-only renderer; a turn can be stopped from the page, and the
 transcript a stop leaves behind is always one the next request is accepted for.
 Verified with a fake provider, with probes of the LAN Ollama

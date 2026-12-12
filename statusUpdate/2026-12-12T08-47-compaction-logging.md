@@ -2,6 +2,8 @@
 
 Date: 2026-12-12 08:47
 
+**Status:** implemented and committed (`2f74ebe` — `miniagent/log.py` plus the compaction fixes).
+
 ## Why
 
 The chat showed no compaction message and `server.log` had no line to check

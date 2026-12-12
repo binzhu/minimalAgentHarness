@@ -117,7 +117,7 @@ v1's diff-review habit is exactly what v2 needs anyway.
 
 ## Status
 
-**Implemented 2026-12-12** (v1, no sandbox — diff-reviewed as designed).
+**Implemented and committed 2026-12-12** (`ffa0b56`; v1, no sandbox — diff-reviewed as designed).
 `scratch/coding_agent_repro.py` verifies the full path through a real
 `build_toolbox`: schema from `config/tools.json`, plan file reaches the
 sub-agent, coding prompt is its system prompt, forbidden hands

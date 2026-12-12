@@ -2,7 +2,7 @@
 
 **Date:** 2026-11-28 15:31 PST (plan) → 22:20 PST (built)
 **Repo:** `~/diyAgentHarness` (branch `main`, 6 commits)
-**Status:** implemented and staged, **not committed**. This file began as a plan;
+**Status:** implemented and committed (since 2026-11-28; the tree has moved on far past this). This file began as a plan;
 the plan below has been rewritten to say what shipped and where it differs.
 Previous note: `statusUpdate/2026-11-27T22-38-50-session-server-and-exposure.md`.
 

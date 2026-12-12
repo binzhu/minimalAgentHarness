@@ -1,7 +1,7 @@
 # Status Update — the chat survives a restart, and summarises itself at 80%
 
 **Date:** 2026-12-01 10:12 PST
-**Repo:** `~/diyAgentHarness` (branch `main`, 10 commits with this work uncommitted)
+**Repo:** `~/diyAgentHarness` (branch `main`; at the time of writing this work was uncommitted — it is committed now)
 **Status:** implemented and verified — with stub tests, with the real model, and
 on the running server (`http://10.20.30.170:8765`, pid 67767).
 Previous note: `statusUpdate/2026-11-30T10-03-date-in-prompt-and-restart.md`.

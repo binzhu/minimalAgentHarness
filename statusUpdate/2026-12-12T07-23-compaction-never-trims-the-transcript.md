@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-12 07:23
 **Repo:** `~/diyAgentHarness` (branch `main`)
-**Status:** implemented, uncommitted. Compaction now moves the model's window
+**Status:** implemented and committed (`77745e1`, with follow-up fixes in `2f74ebe` and `002772e`). Compaction now moves the model's window
 and sets a summary. The transcript file keeps every message. A tool-heavy turn
 compacts instead of being skipped forever, and the compaction line appears in
 the chat and in `server.log`.

@@ -2,7 +2,7 @@
 
 **Date:** 2026-11-27 22:38 PST
 **Repo:** `~/diyAgentHarness` (branch `main`, 5 commits)
-**Working tree:** `M .gitignore`, `?? agentctl.py`, `?? miniagent/server.py`, `?? miniagent/session.py` — **nothing committed**
+**Working tree (at the time):** `M .gitignore`, `?? agentctl.py`, `?? miniagent/server.py`, `?? miniagent/session.py` — nothing committed then; all of it is committed now and the server has moved far past this note
 
 ---
 

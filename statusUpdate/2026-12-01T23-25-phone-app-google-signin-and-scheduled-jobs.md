@@ -1,8 +1,8 @@
 # Status Update — a phone app, Google sign-in, and jobs that fire on time
 
 **Date:** 2026-12-01 23:25 PST
-**Repo:** `~/diyAgentHarness` (branch `main`, 18 commits; this note and the
-small sign-in-page fix in §2.10 are uncommitted)
+**Repo:** `~/diyAgentHarness` (branch `main`; at the time of writing this note and the
+small sign-in-page fix in §2.10 were uncommitted — they are committed now)
 **Status:** implemented and committed; compile and JS checks pass, and the
 running server (`0.0.0.0:8765`, pid 101297) answers the Google routes. The
 browser round trip was not repeated by me.

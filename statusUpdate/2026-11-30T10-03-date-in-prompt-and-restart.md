@@ -110,7 +110,7 @@ attended to when the answer is short.
 
 ---
 
-## 4. Also committed here (done earlier in this session, uncommitted)
+## 4. Also committed here (done earlier in this session; "uncommitted" here meant at write time — all committed now)
 
 - **`agentctl restart`** — stops and starts without attaching, relaunching with
   the running server's recorded `flags` from `server.json` rather than `start`'s

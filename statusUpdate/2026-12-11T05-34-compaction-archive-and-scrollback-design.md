@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-11 05:34 PST
 **Repo:** `binzhu/minimalAgentHarness` (branch `main`)
-**Status:** design only. **No code written, nothing staged, nothing committed.**
+**Status:** implemented — the archive system ships in `miniagent/archive.py` (committed; see `98e5a90` and later compaction commits). This note is kept as the historical design record.
 Supersedes: `statusUpdate/2026-11-29T00-13-24-memory-staging-single-user-design.md`.
 
 **Superseded in part by:** `statusUpdate/2026-12-11T20-05-transcript-context-split-design.md`.

@@ -2,7 +2,7 @@
 
 **Date:** 2026-11-29 00:13 PST
 **Repo:** `~/diyAgentHarness` (branch `main`, 6 commits)
-**Status:** design only. **No code written, nothing staged, nothing committed.**
+**Status:** superseded — its archive idea shipped differently, in `miniagent/archive.py`; see `2026-12-11T05-34-compaction-archive-and-scrollback-design.md` (which supersedes this note) and `2026-12-11T12-30-memory-knowledge-pipeline-design.md` for the distillation half. Kept as history.
 Previous note: `statusUpdate/2026-11-28T15-31-50-web-ui-lan-no-auth-plan.md`.
 
 ---

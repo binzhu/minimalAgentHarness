@@ -15,8 +15,8 @@ per-chat-id — `bin.json`, `default.json`), and PWA infra exists (`sw.js`,
 
 | # | Item | Priority | Est. LOC | External deps | Notes |
 |---|------|----------|----------|---------------|-------|
-| 6 | Persist text input across reload | 1 — quick win | 15–25 | None | `localStorage` on input, clear on accepted turn |
-| 2 | Server reload button | 2 — quick win | 60–100 | None | UI button → `POST /reload` → graceful restart; `begin_shutdown` + pid file exist. Risk: self-terminating server needs a supervisor or re-exec trick |
+| 6 | Persist text input across reload | ✅ shipped (`d9cd2f7`) | 15–25 | None | `localStorage` on input, clear on accepted turn |
+| 2 | Server reload button | ✅ shipped (`d9cd2f7`) | 60–100 | None | UI button → `POST /reload` → graceful restart; `begin_shutdown` + pid file exist. Risk: self-terminating server needs a supervisor or re-exec trick |
 | 3 | Todo + shopping list | 3 — user value | 250–400 | None | Tools (`todo_add/list/done`) + JSONL store (archive pattern) + on-demand chat rendering |
 | 1 | Sandbox / limited workspace | 4 — foundation | 300–600 | Maybe: `bwrap` (usually preinstalled on Fedora) or Landlock (kernel, no package); Docker for stronger isolation | Scope is "run everything, limited workspace", much cheaper than full sandboxing: `bwrap --bind` or path-resolve under workspace + Landlock deny. Gates the safety story for 4, 8's search tool, and `run_terminal` |
 | 8 | Knowledge distillation (phase 1) | 5 — after/parallel to 1 | 300–450 | None (reuses existing provider) | `knowledge.py` + distil hook + `search_knowledge`. The search tool wants sandbox in place; the distil hook doesn't — can start immediately |
@@ -26,8 +26,8 @@ per-chat-id — `bin.json`, `default.json`), and PWA infra exists (`sw.js`,
 | 9 | Unified configuration file | 5 — consolidation | 300–450 | None (tiny JSONC parser optional, ~50 LOC) | One `config.json` for server/provider/search/browser/google/gmail knobs, Nextcloud/Minecraft style. Wrinkles found in the tree: `websearch/config.json` is JSONC (has `//` comments), `local.json` holds live secrets, `browser_max_steps` already overlaps `browseruse/config.json`. Prompts and `tools.json` stay separate (content, not knobs). Breaking change to all loaders — needs a migration that preserves secrets |
 | 9b | Config UI page | 5b — with item 9 | 150–250 | None | `GET /config` (secrets redacted) + `PUT /config` (validate → atomic write). Cheap *because* item 9 unifies the formats; `config.py`'s validation is the hard part and already exists. Design points: redact secrets on read, never echo them on write (sentinel or omit), drop comments in the unified file (UI rewrites destroy them), mark restart-required vs live-reload knobs, "save + restart" reuses item 2's `/reload`. Auth: operator-only, behind existing Google sign-in |
 | 10 | Proactive memory writing | 5c — after 8 phase 1 | 150–300 | None (reuses knowledge store) | Agent-initiated `knowledge_write` tool + end-of-turn distil trigger, so facts are persisted during the conversation instead of only at compaction (Muse pattern). Depends on item 8's knowledge store and entry shape; the tool itself is small — the trigger policy is the design work |
-| 12 | `coding_agent` sub-agent | 2 — quick win, after 11 | 150–250 | None (v1); item 1 sandbox makes v2 safe | Main agent plans, sub-agent executes: separate Agent with its own prompt/budget/toolbox, returns only a summary — code context stays out of chat and chat context stays out of the code work. Mirrors the `browser_use` wiring. Design: `2026-12-12T15-30-coding-subagent-design.md` |
-| 11 | Streaming scroll anchor + "↓ latest" pill | 1 — quick win | 30–50 | None | During streaming, an upward scroll gesture switches the turn to anchored mode (response top stays in view, no auto-scroll for the rest of the turn) plus a "↓ latest" pill to jump back to the tail. Replaces the nearBottom() 120px snap that loses the race against the stream. Design + implementation sketch: `2026-12-12T11-32-streaming-scroll-anchor-plan.md` |
+| 12 | `coding_agent` sub-agent | ✅ shipped (`ffa0b56`) | 150–250 | None (v1); item 1 sandbox makes v2 safe | Main agent plans, sub-agent executes: separate Agent with its own prompt/budget/toolbox, returns only a summary — code context stays out of chat and chat context stays out of the code work. Mirrors the `browser_use` wiring. Design: `2026-12-12T15-30-coding-subagent-design.md` |
+| 11 | Streaming scroll anchor + "↓ latest" pill | ✅ shipped (`002772e`, `bf62e72`) | 30–50 | None | During streaming, an upward scroll gesture switches the turn to anchored mode (response top stays in view, no auto-scroll for the rest of the turn) plus a "↓ latest" pill to jump back to the tail. Replaces the nearBottom() 120px snap that loses the race against the stream. Design + implementation sketch: `2026-12-12T11-32-streaming-scroll-anchor-plan.md` |
 
 Total for everything: roughly **2,630–4,300 LOC** — about 3–4 weeks of focused
 evenings, with Batch A delivering same-day relief.
@@ -85,7 +85,14 @@ Key interactions:
 
 ## Status
 
-Nothing started. Batch A is the recommended first move. (Items 11 and 12 added 2026-12-12; both are shipped.)
+Batch A is complete: items 6 and 2 shipped in `d9cd2f7` (input draft
+persistence + `/restart` command and UI), items 11 and 12 shipped 2026-12-12
+(scroll anchor `002772e`/`bf62e72`, coding sub-agent `ffa0b56`). **Next up, in
+priority order: item 3 (todo + shopping list), then item 1 (sandbox)** — the
+sandbox gates 4, 8's search tool, and upgrades `coding_agent` to v2. Items 9/9b
+(unified config + config page) remain the recommended consolidation before C/D/E.
+
+(Items 11 and 12 added 2026-12-12; both are shipped.)
 
 ---
 
