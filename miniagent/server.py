@@ -247,6 +247,28 @@ class _Server(ThreadingHTTPServer):
                 chat.session.wait_idle(120)
         self.shutdown()
 
+    def reload(self) -> None:
+        """Restart in place so code changes on disk take effect.
+
+        Like `stop`, a turn in flight is allowed to finish first; then the
+        process re-execs itself with the same argv and environment. Cookie
+        sessions and transcripts live on disk, so a signed-in page and the
+        conversation both survive the swap. The response is flushed by the
+        caller before this runs, so the page sees a 200 before the socket
+        closes.
+        """
+        for chat in self.chats.snapshot():
+            chat.session.wait_idle(120)
+        self.shutdown()
+        # Replace this process with a fresh copy of itself. The server is
+        # normally started as a module (`python3 -m miniagent.server`), and the
+        # relative imports inside the package only resolve that way — so the
+        # re-exec must use `-m miniagent.server`, not the raw argv (which, under
+        # `-m`, is the file path and would run server.py as a script and crash
+        # on `from . import oauth`). `execv` does not return; if it somehow
+        # does, exit rather than run on half-replaced.
+        os.execv(sys.executable, [sys.executable, "-m", "miniagent.server"])
+
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"  # no chunking; SSE ends when the socket does
@@ -1029,6 +1051,29 @@ class Handler(BaseHTTPRequestHandler):
             threading.Thread(
                 target=self.server.stop, args=(now,), name="stop", daemon=True
             ).start()
+            return
+
+        if route == "/restart":
+            # Restart in place: re-exec this process so code changes on disk
+            # take effect without a manual `agentctl restart`. Cookie sessions
+            # and the transcript survive (both are on disk); only the running
+            # process is replaced. Refused while a turn is running unless
+            # `now` is set, for the same reason /shutdown is: a half turn is
+            # not resumable.
+            if self.server.chats.busy():  # type: ignore[attr-defined]
+                now = parse_qs(url.query).get("now", ["0"])[0] not in {"", "0", "false"}
+                if not now:
+                    return self._json(409, {
+                        "error": "busy",
+                        "message": "a turn is running; retry with ?now=1 to restart anyway"})
+            # Acknowledge before the process replaces itself, the same way
+            # /shutdown flushes its 202 before the stop thread runs. Without
+            # this the browser's fetch gets no response at all — the connection
+            # just drops mid-restart and the proxy reports a 502.
+            self._json(202, {"mode": "restarting",
+                             "message": "restarting in place; the page will reconnect"})
+            self.wfile.flush()
+            self.server.reload()
             return
 
         self._json(404, {"error": "not_found", "path": route})

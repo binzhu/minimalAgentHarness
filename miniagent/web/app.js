@@ -5,6 +5,34 @@
   const stateEl = document.getElementById("state");
   const form = document.getElementById("compose");
   const textEl = document.getElementById("text");
+
+  // The composer survives a reload: whatever is typed is kept in storage and
+  // restored on load, so a refresh (or a server restart that drops the page)
+  // does not eat a half-written message. Cleared the moment a turn is
+  // accepted — the message is in the transcript by then.
+  const DRAFT_KEY = "miniagent.draft";
+
+  function saveDraft() {
+    try {
+      if (textEl.value) localStorage.setItem(DRAFT_KEY, textEl.value);
+      else localStorage.removeItem(DRAFT_KEY);
+    } catch (err) {
+      // Storage can be unavailable (private mode, quota); a lost draft is
+      // not worth breaking the composer over.
+    }
+  }
+
+  function restoreDraft() {
+    try {
+      const draft = localStorage.getItem(DRAFT_KEY);
+      if (draft && !textEl.value) textEl.value = draft;
+    } catch (err) {
+      // Same as saveDraft: never let storage break the page.
+    }
+  }
+
+  textEl.addEventListener("input", saveDraft);
+  restoreDraft();
   const hintEl = document.getElementById("hint");
   const sendBtn = document.getElementById("send");
   const stopBtn = document.getElementById("stop");
@@ -932,10 +960,48 @@
     }
   }
 
+  // Restart the server in place so code changes on disk take effect. The
+  // server re-execs itself and this page's stream drops; the resync that
+  // follows the drop reconnects to the fresh process, so the conversation
+  // and the signed-in cookie both survive the swap.
+  async function restartServer() {
+    try {
+      const response = await fetch("/restart", { method: "POST" });
+      if (response.ok) {
+        note("/restart", "restarting the server in place — the page will " +
+          "reconnect to the fresh process in a moment.", "reloading");
+        setState("restarting", "busy");
+        // Stop the stream from auto-resyncing before the server is gone; the
+        // reload handler re-execs, and the drop below is what we want to
+        // trigger the reconnect once the new process is up.
+        closing = true;
+        closeStream();
+        setTimeout(() => { closing = false; resync(); }, 2500);
+        return;
+      }
+      if (response.status === 401) return signedOut();
+      if (response.status === 409) {
+        hint("a turn is running — /restart once it finishes");
+      } else if (response.status === 503) {
+        hint("server is shutting down");
+      } else {
+        hint("/restart refused (" + response.status + ")");
+      }
+    } catch (err) {
+      // The server may already be gone mid-restart; treat a fetch failure as
+      // "restarting" rather than an error, and try to reconnect shortly.
+      setState("restarting", "busy");
+      closing = true;
+      closeStream();
+      setTimeout(() => { closing = false; resync(); }, 2500);
+    }
+  }
+
   const COMMAND_HELP = [
     "  /status    session state, model, and how big the context is",
     "  /context   context broken down by section",
     "  /reset     discard the conversation (refused while a turn runs)",
+    "  /restart   restart the server in place (picks up code changes)",
     "  /help      this",
     "",
     "Anything else is sent to the model. Closing the tab is this page's /detach;",
@@ -954,6 +1020,8 @@
       showStatus();
     } else if (name === "/reset") {
       resetConversation();
+    } else if (name === "/restart") {
+      restartServer();
     } else if (name === "/shutdown") {
       note("/shutdown", "stop the server from the machine it runs on:\n" +
         "  python3 agentctl.py stop        (or Ctrl-C in its terminal)\n\n" +
@@ -1147,6 +1215,7 @@
       });
       if (response.ok) {
         textEl.value = "";   // the user message itself arrives as a `start` event
+        saveDraft();         // the message is sent; the draft is spent
         clearImages();
         hint("");
         return;
@@ -1178,6 +1247,7 @@
     if (!pending.length && text.startsWith("/")) {
       if (runCommand(text)) {
         textEl.value = "";
+        saveDraft();
         return;
       }
     }
