@@ -4,6 +4,7 @@
     "port": 8765,
     "allow_hosts": [],
     "context_tokens": 262144,
+    "max_steps": 50,
     "browser_max_steps": 30
   },
   "mainProvider": "ollama",

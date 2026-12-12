@@ -53,6 +53,9 @@ class ServerSettings:
     port: int | None = None
     allow_hosts: tuple[str, ...] = ()
     context_tokens: int | None = None
+    # The chat agent's step budget: model calls per turn. The system prompt
+    # quotes this number, so the model knows how much room it has.
+    max_steps: int = 50
     # The browsing sub-agent's step budget, for whichever engine is selected.
     # 30 unless config/local.json says otherwise; it replaces the per-engine
     # `max_steps` in browseruse/config.json.
@@ -115,7 +118,7 @@ def load_local_config(path: str | Path | None = None) -> LocalConfig:
 
     server = _settings_section(raw, "server", target,
                                ("host", "port", "allow_hosts", "context_tokens",
-                                "browser_max_steps"))
+                                "max_steps", "browser_max_steps"))
     google = _settings_section(raw, "google", target,
                                ("client_secret", "redirect"))
     _reject_unknown(
@@ -158,6 +161,8 @@ def load_local_config(path: str | Path | None = None) -> LocalConfig:
             raise ConfigError(
                 f"{target}: no {main_provider!r} block to configure it")
 
+    max_steps = _optional_int(server, "max_steps", "server", target,
+                              minimum=1, maximum=1000)
     browser_steps = _optional_int(server, "browser_max_steps", "server",
                                  target, minimum=1, maximum=100)
 
@@ -169,6 +174,7 @@ def load_local_config(path: str | Path | None = None) -> LocalConfig:
             allow_hosts=_str_list(server, "allow_hosts", "server", target),
             context_tokens=_optional_int(server, "context_tokens", "server",
                                          target, minimum=0),
+            max_steps=max_steps if max_steps is not None else 50,
             browser_max_steps=browser_steps if browser_steps is not None else 30,
         ),
         main_provider=main_provider,

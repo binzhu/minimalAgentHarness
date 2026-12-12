@@ -196,9 +196,15 @@ class Compactor:
         Returns `None` when there is nothing worth doing — the window has no
         turn boundary before its tail, so a summary would only cost a call.
         """
+        # The system message is never part of the stretch that leaves the
+        # window: it is the policy, and the archive is for conversation. The
+        # floor is enforced even when a caller passes 0 (the value
+        # `Agent.context_start` has before the first compaction), or the first
+        # compaction would summarise and archive the system prompt.
+        floor = 1 if messages and messages[0].get("role") == "system" else 0
         if start is None:
-            start = 1 if messages and messages[0].get("role") == "system" else 0
-        start = max(0, min(start, len(messages)))
+            start = floor
+        start = max(floor, min(start, len(messages)))
         cut = self._tail_start(messages, start)
         if cut is None:
             return None

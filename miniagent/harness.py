@@ -155,7 +155,7 @@ class Agent:
     # rather than a string so a test (or a caller with a different notion of
     # "now") can supply its own; the default reads this machine's clock.
     date_line: Callable[[], str] = today_line
-    max_steps: int = 12
+    max_steps: int = 50
     on_event: Callable[[str, dict[str, Any]], None] | None = None
     # Resolves a stored image id to the data URL the model backend wants.
     # Optional because the plain CLI has no uploads; a message that carries an

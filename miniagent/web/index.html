@@ -44,10 +44,23 @@
   .pill.ok { color: var(--ok); border-color: rgba(94, 201, 143, .45); }
   .pill.busy { color: var(--accent); border-color: rgba(107, 164, 255, .45); }
   .pill.bad { color: var(--bad); border-color: rgba(255, 138, 128, .45); }
+  /* The log fills the space between header and composer; the wrapper gives the
+     "latest" pill a positioned parent so it can float over the log's corner. */
+  .logwrap { flex: 1; position: relative; min-height: 0; display: flex; }
   #log {
     flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: .7rem;
     padding: 1rem max(1rem, calc((100% - 72rem) / 2));
   }
+  /* Jump-to-tail pill: fixed over the log's bottom-right corner while a
+     response streams and the reader is reading higher up. */
+  .latest {
+    position: absolute; right: 1.2rem; bottom: 1rem; z-index: 20;
+    padding: .35rem .8rem; border-radius: 999px;
+    border: 1px solid var(--accent); background: var(--panel);
+    color: var(--accent); font: inherit; font-size: .85rem; cursor: pointer;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, .4);
+  }
+  .latest:hover { background: #26304a; }
   .msg {
     max-width: min(64rem, 100%); padding: .55rem .8rem; border-radius: .65rem;
     white-space: pre-wrap; overflow-wrap: anywhere;
@@ -274,7 +287,12 @@
   <span id="who" class="note"></span>
   <button id="logout" class="ghost" type="button" title="sign out">sign out</button>
 </header>
-<main id="log"></main>
+<div class="logwrap">
+  <main id="log"></main>
+  <!-- Shown only while a response streams and the reader has scrolled up. -->
+  <button id="latest" class="latest" type="button"
+          title="scroll to the newest line" hidden>↓ latest</button>
+</div>
 <form id="compose" autocomplete="off">
   <div id="thumbs" class="thumbs" hidden></div>
   <textarea id="text" rows="2"

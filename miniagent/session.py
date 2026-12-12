@@ -58,6 +58,16 @@ COMPACT_NOTICE = ("Conversation compacted. I still remember the key things "
                   "we talked about.")
 
 
+# Appended as an assistant message when a turn runs out of steps, so the chat
+# says why the answer stopped and the partial work is not left unexplained.
+# It is a stored message (unlike COMPACT_NOTICE): a reload has to show it too,
+# and the next turn continues from the work that was already done.
+STEP_LIMIT_NOTICE = ("I had to stop after {steps} steps, the limit for one "
+                     "reply, before I finished. Everything above is what I did "
+                     "up to that point, and it may be incomplete. Send another "
+                     "message and I will carry on from here.")
+
+
 class Session:
     """The conversation, its lease, and the clients watching it."""
 
@@ -311,16 +321,36 @@ class Session:
 
         # A cancelled turn is kept: whatever the model had written stays in the
         # transcript, so the next message continues from it instead of asking
-        # the question again. `ok` therefore means "what the page drew is what
-        # the transcript holds", not "the model finished" — which is exactly
-        # what the page uses it for (a failed turn is re-read, this one is not).
-        kept = ok or stop_reason == "cancelled"
+        # the question again. A turn that ran out of steps is kept too: it is a
+        # normal ending, and its tool results belong to the question that was
+        # asked — rolling it back would take the user's own message with it, so
+        # it looked like a new message kept going away. Only a turn that ended
+        # with nothing (a provider or harness error) is removed. `ok` therefore
+        # means "what the page drew is what the transcript holds", not "the
+        # model finished" — which is exactly what the page uses it for (a
+        # failed turn is re-read, this one is not).
+        kept = ok or stop_reason in {"cancelled", "max_steps"}
         if not kept:
             # Rollback invariant: a turn that did not end in an answer is
             # removed whole. Popping only the trailing user message is not
             # enough — a failed multi-step turn can end on tool results, and
             # those belong to a question that is no longer being asked.
             del self.agent.messages[max(turn_start, 0):]
+
+        # A step-limited turn keeps its partial work, and says so in the chat.
+        # The message is an ordinary assistant message: it persists, so the
+        # transcript a reload draws explains the stop, and the next turn starts
+        # from a transcript that the model server accepts (tool results are
+        # followed by an assistant message, never left as the last message).
+        if stop_reason == "max_steps":
+            notice = STEP_LIMIT_NOTICE.format(steps=steps)
+            self.agent.messages.append(
+                {"role": "assistant", "content": notice, "time": time.time()}
+            )
+            self.emit("assistant", step=0, content=notice, reasoning=None,
+                      tool_calls=[], time=self.agent.messages[-1]["time"])
+            log(f"turn: {self._where()} hit the step limit after {steps} "
+                f"steps; partial work and a notice were kept")
 
         self._persist()
 

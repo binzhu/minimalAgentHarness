@@ -64,7 +64,7 @@ def build_agent(
     model: str | None = None,
     base_url: str | None = None,
     api_key: str | None = None,
-    max_steps: int = 12,
+    max_steps: int | None = None,
     workspace: str | Path = ".",
     system_prompt: str | Path | None = None,
     tools: str | Path | None = None,
@@ -81,6 +81,12 @@ def build_agent(
     prompt_text = load_text(prompt_path)
 
     local = load_local_config()
+    # The step budget comes from config/local.json unless a flag overrides it.
+    # The prompt reads the number through `{{max_steps}}`, so the model is told
+    # the room it has instead of guessing.
+    if max_steps is None:
+        max_steps = local.server.max_steps
+    prompt_text = prompt_text.replace("{{max_steps}}", str(max_steps))
     provider = provider or local.main_provider or "ollama"
     base_url, model, api_key = _connect(provider, model, base_url, api_key, local)
 

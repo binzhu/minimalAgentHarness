@@ -653,7 +653,7 @@ Configuration lives in `config/`; the live schedule lives in `cron/`:
 | File | What it is | Why it is a file |
 | --- | --- | --- |
 | `sample.local.json` | a generic template for `local.json` | shows the shape without committing real addresses |
-| `local.json` | this machine's bind address, allowed host names, provider blocks plus the `mainProvider` flag, Google redirect, and the browser sub-agent's step budget | local to one deployment, so it is gitignored |
+| `local.json` | this machine's bind address, allowed host names, provider blocks plus the `mainProvider` flag, Google redirect, the chat step budget (`server.max_steps`, default 50), and the browser sub-agent's step budget | local to one deployment, so it is gitignored |
 | `sample.system_prompt.md` | a neutral template for `system_prompt.md` | lets a fresh clone start without committing one deployment's persona |
 | `system_prompt.md` | the policy text sent as the system message | you tune it constantly; kept out of the repo so the persona stays local |
 | `tools.json` | name, description, parameters for each tool | this is the JSON the model reads when choosing |

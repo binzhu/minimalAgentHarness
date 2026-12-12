@@ -151,7 +151,9 @@ def main() -> int:
                         default=os.environ.get("MINIAGENT_BASE_URL"),
                         help="Override the selected provider block's base URL")
     parser.add_argument("--api-key", default=os.environ.get("MINIAGENT_API_KEY") or os.environ.get("OPENAI_API_KEY"))
-    parser.add_argument("--max-steps", type=int, default=12)
+    parser.add_argument("--max-steps", type=int, default=None,
+                        help="Model calls per turn (default from "
+                             "config/local.json, else 50)")
     parser.add_argument("--workspace", default=".", help="Directory the tools are confined to")
     parser.add_argument("--no-stream", action="store_true",
                         help="Buffer each turn and print it at once instead of streaming")

@@ -207,10 +207,70 @@
     return log.scrollHeight - log.scrollTop - log.clientHeight < 120;
   }
 
+  // Scroll-while-streaming, in two modes per turn. "bottom" glues to the tail,
+  // but only while the reader is actually near it: a deliberate scroll up
+  // switches the turn to "anchored", where nothing auto-scrolls again for the
+  // rest of that turn. The old code snapped back whenever the reader was
+  // within 120px of the bottom — but the next delta arrives within
+  // milliseconds, so the upward scroll lost the race and the view was yanked
+  // back down. Anchoring removes the race: reading the answer while it
+  // streams is the normal case now (people read slower than text arrives).
+  let lastScrollTop = log.scrollTop;
+  // The pill lives in index.html (it must not be a child of #log: the log is
+  // a flex column of messages, and an appended button would join that flow).
+  const latestBtn = document.getElementById("latest");
+  // The click jumps to the tail; the scroll listener that follows re-glues,
+  // since the reader asked to watch the rest of the answer.
+  latestBtn.addEventListener("click", () => {
+    log.scrollTop = log.scrollHeight;
+    if (turn) turn.follow = "bottom";
+    latestBtn.hidden = true;
+  });
+
+  function anchorTurn() {
+    if (!turn || turn.follow === "anchored") return;
+    turn.follow = "anchored";
+    latestBtn.hidden = false;
+  }
+
+  // Re-apply the reader's anchor after a re-render. `turn.view.update()`
+  // replaces the DOM, which can clamp `scrollTop` and move the bubble; putting
+  // the top of the answer bubble back under the top of the viewport restores
+  // the reader's place. Never pulls content downward — if the re-render left
+  // the view scrolled past the anchor, the reader keeps their own position.
+  function reapplyAnchor() {
+    if (!turn || turn.follow !== "anchored") return;
+    const target = turn.box.offsetTop;
+    if (log.scrollTop > target) return;
+    log.scrollTop = target;
+  }
+
+  // The one place that decides whether growth follows the bottom. Every path
+  // that adds content during a turn goes through here, so the anchor is
+  // honoured everywhere — the old code repeated its snap at five sites and
+  // each drifted from the others.
+  function maybeFollowBottom() {
+    if (turn && turn.follow === "anchored") reapplyAnchor();
+    else if (nearBottom()) log.scrollTop = log.scrollHeight;
+  }
+
+  // A deliberate upward scroll during streaming anchors the turn. Only a
+  // decrease counts: content arriving below the viewport can shift the offset
+  // without the reader moving. (Scroll events fire after layout, so
+  // `scrollHeight` at this point includes the growth that triggered them.)
+  log.addEventListener("scroll", () => {
+    const top = log.scrollTop;
+    if (busy && turn && turn.follow !== "anchored" && top < lastScrollTop - 1) {
+      anchorTurn();
+      latestBtn.hidden = false;
+    }
+    lastScrollTop = log.scrollTop;
+  });
+
   function append(node) {
     const bottom = nearBottom();
     log.append(node);
-    if (bottom) log.scrollTop = log.scrollHeight;
+    if (bottom) maybeFollowBottom();
     return node;
   }
 
@@ -218,7 +278,7 @@
     if (!text) return;
     const bottom = nearBottom();
     node.append(document.createTextNode(String(text)));
-    if (bottom) log.scrollTop = log.scrollHeight;
+    if (bottom) maybeFollowBottom();
   }
 
   function setState(text, cls) {
@@ -368,10 +428,15 @@
     turn = {
       box, view: answer, raw: "", stepBreak: false,
       tools: el("div", "tools"), typing: null,
+      follow: "bottom",
       reasoning: null, reasoningBody: null,
       stepStreamed: false, stepReasoned: false, sawContent: false,
       stopped: false, lastAssistant: "", when, at: null,
     };
+    // A fresh turn starts following the tail; clear any pill left showing
+    // from the previous turn (turn_end normally hides it, but a redraw path
+    // can leave it up).
+    latestBtn.hidden = true;
     box.append(turn.tools);
     startTyping();
   }
@@ -386,7 +451,7 @@
     dots.append(el("span"), el("span"), el("span"));
     turn.typing = dots;
     turn.box.append(dots);
-    if (bottom) log.scrollTop = log.scrollHeight;
+    if (bottom) maybeFollowBottom();
   }
 
   // Called on the first character of the turn — content or reasoning, streamed
@@ -413,7 +478,9 @@
     turn.sawContent = true;
     const bottom = nearBottom();
     turn.view.update(turn.raw);
-    if (bottom) log.scrollTop = log.scrollHeight;
+    // The re-render replaces the DOM; a bottom-glued view follows it, an
+    // anchored one gets its reader's place re-applied on top.
+    maybeFollowBottom();
   }
 
   function ensureReasoning() {
@@ -662,10 +729,15 @@
         turn.stopped = true;
         const bottom = nearBottom();
         turn.box.append(el("div", "note", "response was stopped"));
-        if (bottom) log.scrollTop = log.scrollHeight;
+        if (bottom) maybeFollowBottom();
         return;
       }
-      append(el("div", "note", "stopped after " + ev.steps + " steps (" + ev.reason + ")"));
+      // The stored assistant message that follows explains the stop in plain
+      // words; this line only marks where the live answer ended.
+      const label = ev.reason === "max_steps"
+        ? "step limit reached after " + ev.steps + " steps"
+        : "stopped after " + ev.steps + " steps (" + ev.reason + ")";
+      append(el("div", "note", label));
     },
 
     error(ev) {
@@ -676,6 +748,9 @@
       setBusy(false);
       showStop(false);
       setState("ready", "ok");
+      // The pill only offers "jump to the newest line" while there is a
+      // stream running; the transcript is drawn at the tail after a resync.
+      latestBtn.hidden = true;
       stopTyping();  // a turn that produced no text must not leave dots behind
       // A turn that said nothing (a failed one) gets no timestamp under an
       // empty bubble. Otherwise the stamp goes last, below any tool results.
@@ -843,6 +918,7 @@
       }
       renderTranscript(data.messages || []);
       turn = null;
+      latestBtn.hidden = true;  // the anchored turn was replaced by the redraw
       setBusy(!!data.busy);
       showStop(!!data.busy);
       setState(data.busy ? "working" : "ready", data.busy ? "busy" : "ok");
