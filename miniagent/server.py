@@ -66,7 +66,7 @@ from .config import (
     ConfigError,
     load_local_config,
 )
-from .conversation import Conversation, FileTranscriptStore
+from .conversation import Conversation, FileTranscriptStore, active_window
 from .cron import Cron
 from .providers import model_context
 from .session import Session
@@ -1356,9 +1356,6 @@ def main(argv: list[str] | None = None) -> int:
         agent.image_data = uploads.data_url
         agent.document_parts = uploads.document_parts
         conversation = Conversation(agent, chat_id, transcripts)
-        # Keep the bytes the restored transcript still names and drop what a
-        # previous run left behind — nothing can reach those any more.
-        uploads.retain(conversation.attachment_ids())
         limit, why = context_budget(chat_id, agent.provider)
         # The archive belongs to the user, not to the chat id, and lives in the
         # tracked `memory/` folder so it can be read and grepped beside the
@@ -1377,10 +1374,16 @@ def main(argv: list[str] | None = None) -> int:
                       f"{compactor.limit_tokens:,} tokens", flush=True)
         session = Session(agent, conversation=conversation, compactor=compactor,
                           archive=archive)
+        # Keep the bytes the record still names and drop what a previous run
+        # left behind. The record is the active window *plus* the sealed
+        # segments: an attachment only an archived message points at must
+        # survive, or it renders broken after a reload. `Session.__init__` has
+        # already rebuilt the context, so this scans the ready record.
+        uploads.retain(session.attachment_ids())
         if conversation.messages:
             head = "resumed" if chat_id == "default" else f"resumed {chat_id}"
-            print(f"{head}: {len(conversation.messages)} messages from "
-                  f"{transcripts.path(chat_id)}", flush=True)
+            print(f"{head}: {len(active_window(conversation.messages))} messages "
+                  f"from {transcripts.path(chat_id)}", flush=True)
         return Chat(session, uploads)
 
     _migrate_uploads(runtime.dir / "uploads")

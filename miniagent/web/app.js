@@ -65,8 +65,9 @@
   let resyncing = false;
   let resyncTimer = null;
   // Notes that arrived while a resync was replacing the log. They are drawn
-  // once it finishes, so a compaction notice is not wiped by the re-read that
-  // the compaction itself triggered.
+  // once it finishes, so a compaction notice is not wiped by a redraw that
+  // happened to be in flight. Compaction itself no longer triggers a re-read;
+  // these only cover the rare notice that lands mid-resync.
   let pendingNotes = [];
 
   // Images chosen for the next message. They stay in the page until the turn
@@ -481,6 +482,11 @@
   const HISTORY_PAGE = 3;   // segments per request
   const HISTORY_MAX = 10;   // pages kept in the DOM; the archive is on disk
   const history = { pages: [], done: false, loading: false };
+  // The scroll-back cursor before any page is loaded: the sequence number of
+  // the oldest segment `/transcript` already drew, so the first scroll-back
+  // fetch asks for the segments *older* than those and never re-renders them.
+  // Set from each `/transcript` response's `oldest_segment`.
+  let historyCursor = null;
   const historyTop = el("div", "history-more",
     "scroll up to load earlier messages");
 
@@ -513,6 +519,7 @@
     history.pages = [];
     history.done = false;
     history.loading = false;
+    historyCursor = null;
     historyTop.hidden = false;
   }
 
@@ -520,9 +527,12 @@
     if (history.loading || history.done || closing) return;
     history.loading = true;
     try {
+      // Once a page is loaded the cursor is its lowest seq; before that it is
+      // the oldest segment `/transcript` already drew (or nothing, when there
+      // are no segments yet). Either way the fetch returns only older pages.
       const before = history.pages.length
         ? "&before=" + history.pages[0].seq
-        : "";
+        : (historyCursor !== null ? "&before=" + historyCursor : "");
       const response = await fetch(
         "/history?limit=" + HISTORY_PAGE + before, { cache: "no-store" });
       if (response.status === 401) return signedOut();
@@ -709,12 +719,15 @@
     },
 
     compact(ev) {
-      // The server replaced older messages with a summary, so what is on
-      // screen no longer exists in the transcript. Re-read it; the summary
-      // arrives as the message the model will actually see. The notice is
-      // drawn after that re-read, since it describes the new transcript.
+      // Compaction trims only the model's context — the transcript on screen
+      // is append-only and untouched, so there is nothing to re-read and no
+      // redraw (the resync this used to do is what made messages appear to
+      // vanish). The note is a live-only UI artifact, not a transcript
+      // message: it is drawn at the current point and is gone after a reload.
+      // If a redraw happens to be in flight, queue it so it is drawn when
+      // that finishes instead of being wiped by it.
       queueNote(ev);
-      resync();
+      if (!resyncing) flushNotes(Number.MAX_SAFE_INTEGER);
     },
 
     gap() {
@@ -817,6 +830,10 @@
       if (response.status === 401) return signedOut();
       if (!response.ok) throw new Error(response.status + " " + response.statusText);
       const data = await response.json();
+      // The oldest segment this response drew becomes the scroll-back cursor,
+      // so the first scroll-up fetches only the segments older than these.
+      historyCursor = typeof data.oldest_segment === "number"
+        ? data.oldest_segment : null;
       renderTranscript(data.messages || []);
       turn = null;
       setBusy(!!data.busy);

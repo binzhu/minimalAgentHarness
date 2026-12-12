@@ -30,11 +30,13 @@ so the loop keeps knowing nothing about context windows.
 
 Two smaller properties keep the notes from drifting:
 
-* **A summary is only ever a summary of new messages.** The previous summary
-  sits in the transcript like a message, but it is not part of the briefing
-  handed to the model: summarising a summary compounds whatever the first pass
-  got wrong. The earlier summaries stay in the transcript, so the model still
-  has them, and each one is also on disk under `summaries/`.
+* **A summary is only ever a summary of new messages.** Each compaction
+  summarises the chunk it drops and nothing else — never a previous summary —
+  so summarising-a-summary cannot compound whatever the first pass got wrong.
+  The context carries the *latest* summary only (the deliberate latest-only
+  policy); earlier summaries live on under `summaries/` and in their sealed
+  segments, and a `summary_mode` field on each index line records the policy
+  so a future switch to cumulative summaries is self-describing.
 * **The dropped messages are archived before they are dropped.** When an
   archive is attached, the segment is written after the summary succeeds and
   before the transcript is replaced (`archive.py`). A failed write raises, so
@@ -179,14 +181,17 @@ class Compactor:
             return None
         older, tail = body[:cut], body[cut:]
 
-        # Earlier summaries are carried across untouched, never re-summarised:
-        # the notes the model already has are the best account of messages that
-        # are no longer in the window, and a summary of a summary drifts.
-        kept = [message for message in older if is_summary(message)]
+        # Summaries are context-only and never re-summarised. This pass
+        # summarises the dropped chunk alone (incremental); the rebuild puts
+        # only the newest summary on the wire. Earlier summaries live on under
+        # `summaries/` and in their sealed segments — dropped from the context
+        # here, which is the deliberate latest-only policy (see the design
+        # note). They are never re-summarised, so drift cannot compound.
         dropped = [message for message in older if not is_summary(message)]
         if not dropped:
             # Nothing new to write notes about. Compaction would only cost a
-            # call to restate the summaries already carried, so leave it be.
+            # call to restate the summaries already on the wire, so leave it
+            # be.
             return None
 
         summary = self._summarise(system + dropped)
@@ -200,9 +205,12 @@ class Compactor:
 
         before = len(messages)
         tokens_before = tokens_before or _estimate(messages)
-        messages[:] = (system + kept + [{"role": "user",
-                                        "content": SUMMARY_HEADER + summary,
-                                        "time": time.time()}] + tail)
+        # Latest summary only: the new summary replaces every earlier one on
+        # the wire. Earlier summaries continue in `summaries/NNNN.md` and
+        # their sealed segments; they are not re-added here.
+        messages[:] = (system + [{"role": "user",
+                                  "content": SUMMARY_HEADER + summary,
+                                  "time": time.time()}] + tail)
         return Compaction(
             before=before,
             after=len(messages),

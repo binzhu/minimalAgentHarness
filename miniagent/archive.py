@@ -7,8 +7,8 @@ module keeps it.
 The trigger is compaction, not a clock. Every time `Compactor.compact()`
 succeeds, the messages it is about to drop become one numbered segment, the
 summary is written beside it, and one line is appended to an index. `reset()`
-writes one last segment with no summary, because that conversation is ending
-and nobody will ever load a summary of it.
+does *not* write here: it clears the working conversation only, and these
+sealed segments — the record — survive it untouched.
 
 Layout, one directory per conversation:
 
@@ -51,6 +51,9 @@ from typing import Any, Iterable
 # `0001.jsonl` or `0001.p2.jsonl`. The sequence is a handle, not a key: the
 # dates live in the header and the index.
 _SEGMENT = re.compile(r"^(\d{4})(?:\.p(\d+))?\.jsonl$")
+
+# `0001.md` — a summary file, numbered to match the segment it was sealed with.
+_SUMMARY_FILE = re.compile(r"^(\d{4})\.md$")
 
 
 class Archive:
@@ -103,6 +106,13 @@ class Archive:
                 "bytes": sum(part["bytes"] for part in parts),
                 "summary": summary_rel,
             }
+            if summary_rel is not None:
+                # Self-describing summary coverage. This file summarises only
+                # the chunk sealed with it (incremental, latest-only), not
+                # everything before it. Recorded so a future switch to
+                # cumulative summaries can tell the two policies apart from
+                # the data alone, without archaeology.
+                entry["summary_mode"] = "incremental"
             if len(parts) > 1:
                 # A rare fallback, not part of the naming scheme: the segment
                 # is one block of conversation, stored in pieces because one
@@ -110,10 +120,6 @@ class Archive:
                 entry["parts"] = [part["path"] for part in parts]
             self._append_index(entry)
             return entry
-
-    def write_final(self, messages: list[dict]) -> dict | None:
-        """Archive a conversation that is ending: no summary, no model call."""
-        return self.write_segment(messages, None)
 
     def next_seq(self) -> int:
         """The next segment number, derived from the folder."""
@@ -147,6 +153,54 @@ class Archive:
         with self._lock:
             seqs = self._seqs()
         return seqs[-1] if seqs else 0
+
+    def latest_summary(self) -> str | None:
+        """The newest summary file's text, or `None` when there is none.
+
+        The context rebuild reads this to put the latest summary on the wire:
+        the transcript never carries a summary, so the file is the only copy
+        the model sees. Summary files are `summaries/NNNN.md` numbered by
+        compaction, so the newest is the highest number present.
+        """
+        with self._lock:
+            try:
+                names = [path.name for path in self.summaries_dir.iterdir()]
+            except OSError:
+                return None
+            seqs = [int(match.group(1))
+                    for name in names
+                    if (match := _SUMMARY_FILE.match(name))]
+            if not seqs:
+                return None
+            try:
+                text = (self.summaries_dir / f"{max(seqs):04d}.md"
+                        ).read_text(encoding="utf-8").strip()
+            except OSError:
+                return None
+            return text or None
+
+    def attachment_ids(self) -> list[str]:
+        """Every attachment id any sealed segment refers to.
+
+        Upload retention uses this so an image or document that only an
+        archived message points at is not garbage-collected at the next start.
+        Reads each segment line by line and keeps only the ids — the bytes of
+        the messages themselves are not needed here.
+        """
+        ids: list[str] = []
+        with self._lock:
+            for seq in self._seqs():
+                for path in self._parts(seq):
+                    try:
+                        lines = path.read_text(encoding="utf-8").splitlines()
+                    except OSError:
+                        continue
+                    for line in lines:
+                        record = _parse(line)
+                        if record is None or record.get("kind") == "segment":
+                            continue
+                        ids.extend(_attachment_ids_in(record))
+        return ids
 
     # -- internals ---------------------------------------------------------- #
 
@@ -292,6 +346,24 @@ def _parse(line: str) -> dict | None:
 
 def _line(message: dict) -> str:
     return json.dumps(message, ensure_ascii=False)
+
+
+def _attachment_ids_in(message: dict) -> list[str]:
+    """The attachment ids one stored message refers to, from its content parts.
+
+    Mirrors `Conversation.attachment_ids` for a sealed record: an image or
+    file part carries its id, and the bytes stay in the upload store.
+    """
+    ids: list[str] = []
+    content = message.get("content")
+    if not isinstance(content, list):
+        return ids
+    for part in content:
+        if isinstance(part, dict) and part.get("type") in {"image", "file"}:
+            value = part.get("id")
+            if isinstance(value, str):
+                ids.append(value)
+    return ids
 
 
 def _time_of(message: Any) -> float | None:

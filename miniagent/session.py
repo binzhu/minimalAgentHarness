@@ -1,18 +1,25 @@
 """The long-lived session: one conversation that outlives every terminal.
 
-The server process owns an `Agent`. Its `messages` list *is* the session, and
-`Conversation` decides where a copy of it is kept — by default nowhere, with
-the server passing a JSON-file store so the conversation also outlives the
-process. Clients are windows onto it, not owners of it.
+The server process owns an `Agent`. Two structures live here and are kept
+apart (see `statusUpdate/2026-12-11T20-05-transcript-context-split-design.md`):
+
+* the **context** — `agent.messages`, `system + latest summary + tail`, the
+  only thing the model ever sees. Compaction trims it.
+* the **record** — the full transcript: sealed segments (`archive.py`) plus the
+  active window (`conversation.py`), append-only, what the UI renders.
+
+`Conversation` decides where the record's active window is kept — by default
+nowhere, with the server passing a JSON-file store so the conversation also
+outlives the process. Clients are windows onto it, not owners of it.
 
 Five things live here, and four of them are delegated:
 
 * **ownership** — a lease naming the one client allowed to drive (`lease.py`),
 * **events** — a sequence number, a replay ring, and fan-out (`events.py`),
-* **the transcript** — an agent plus where its messages are kept
+* **the record** — an agent plus where the active window is kept
   (`conversation.py`), which is the seam persistence and multi-chat grow from,
-* **the context budget** — after a turn, summarise the older half once the
-  context it left behind is over the trigger (`compaction.py`),
+* **the context budget** — after a turn, seal the older part and summarise it
+  once the context it left behind is over the trigger (`compaction.py`),
 * **turns** — run one at a time, and roll back a turn that produced no answer.
 
 Deliberately absent: aborting a turn. A turn is seconds long and always ends
@@ -28,8 +35,8 @@ import time
 from typing import Any
 
 from .archive import Archive
-from .compaction import Compactor
-from .conversation import Conversation
+from .compaction import SUMMARY_HEADER, Compactor, is_summary
+from .conversation import Conversation, active_window
 from .events import EventBus
 from .harness import Agent
 from .lease import LEASE_TTL, Lease
@@ -65,11 +72,12 @@ class Session:
         # refuses it, which is the right default for a caller that did not ask
         # for a context budget.
         self.compactor = compactor
-        # Where a transcript that is about to be discarded is written first.
-        # Compaction archives through its own reference; this one is what
-        # `reset()` writes through, so a conversation that never compacted is
-        # still on disk after the reset. It defaults to the compactor's, so a
-        # caller that wires one does not have to wire both.
+        # The sealed half of the record: compaction writes segments and
+        # summaries through it, and `transcript()` reads the newest segments
+        # back to reconstruct the page. It is *not* written on reset — reset
+        # clears the working conversation only, and these segments survive. It
+        # defaults to the compactor's, so a caller that wires one does not have
+        # to wire both.
         self.archive = (archive if archive is not None
                         else getattr(compactor, "archive", None))
 
@@ -103,6 +111,37 @@ class Session:
         # want to report progress while the main loop waits.
         agent.on_event = self._on_agent_event
         agent.toolbox.on_event = self._on_agent_event
+
+        # The active file holds the record's active window, not the context:
+        # the system prompt and the summary are re-derived here, so the harness
+        # sees a ready context (system + latest summary + active window) and a
+        # resumed chat continues exactly where it left off. This handles both
+        # the new format (active window only) and an old-format file (system +
+        # summaries + tail) — `active_window` strips the context either way.
+        self._rebuild_context()
+
+    def _rebuild_context(self) -> None:
+        """Reassemble the context the harness reads.
+
+        `system + latest summary + active window`. The active window is what
+        the record holds since the last seal; the summary is the newest file
+        under `summaries/` (the transcript never carries one). Runs once at
+        startup, on the messages the store restored.
+        """
+        loaded = self.agent.messages
+        if not loaded:
+            # A fresh chat: no system message yet. `ensure_system_message`
+            # seeds it on the first turn, as it always has.
+            return
+        active = active_window(loaded)
+        summary = self.archive.latest_summary() if self.archive is not None else None
+        self.agent.messages = []
+        self.agent.ensure_system_message()  # seeds [system], stamped with today
+        if summary:
+            self.agent.messages.append({"role": "user",
+                                        "content": SUMMARY_HEADER + summary,
+                                        "time": time.time()})
+        self.agent.messages.extend(active)
 
     # -- events ------------------------------------------------------------- #
 
@@ -373,9 +412,9 @@ class Session:
 
         Runs after the answer is complete and persisted, so the trigger sees
         the context the response actually left behind. `_compacting` keeps a
-        new turn from starting while the transcript is rewritten; the `compact`
-        event tells every window to re-read it, and the notice below is drawn
-        as a log line that never enters the transcript or the prompt.
+        new turn from starting while the transcript is rewritten. The `compact`
+        event carries a display note that each window draws as a log line; the
+        transcript itself is untouched, so nothing re-reads it.
         """
         if self.compactor is None:
             return False
@@ -389,23 +428,24 @@ class Session:
             return False
         if result is None:
             return False
-        # The notice rides with the event that makes the page re-read the
-        # transcript: it is drawn as a log line after that re-read, not as an
-        # assistant message. It never enters `agent.messages`, so it is neither
-        # persisted nor sent to the model.
+        # The notice rides with the event so each window can draw it as a log
+        # line at the current point. It never enters `agent.messages`, so it is
+        # neither persisted nor sent to the model, and the transcript on screen
+        # is not redrawn — compaction trims the context only.
         self.emit("compact", notice=COMPACT_NOTICE, **result.as_event())
-        # A client that resyncs because of this event must resume *after* it,
-        # or it would replay the event and resync again, forever.
-        self._turn_seq = self.events.seq
         return True
 
     def reset(self) -> dict:
-        """End this conversation, archiving it first.
+        """Clear the context and the active transcript. No archiving, no summary.
 
-        `Conversation.reset()` clears the messages and deletes the live file, so
-        without this the one copy of a chat that never compacted would be gone.
-        A reset that cannot archive is refused rather than allowed to destroy
-        the only copy: the caller can retry, and the transcript is still there.
+        The user chose to start over, and the data in the current chat is lost,
+        deliberately. The sealed segments, summaries and index survive — they
+        are the record, and the record's "nothing is ever deleted" invariant
+        outranks reset. So a reload after reset partially resurrects the
+        conversation (everything within the 5 most recent segments); older
+        history is reachable only by scrolling back. A chat that never
+        compacted has no segments, so for it nothing resurrects — the one case
+        where reset is total loss, accepted because the user asked for it.
         """
         with self._lock:
             if self._busy or self._compacting:
@@ -413,26 +453,9 @@ class Session:
                         "message": "compacting the conversation, please wait"
                                    if self._compacting and not self._busy
                                    else "turn in progress, please wait"}
-            try:
-                self._archive_final()
-            except Exception as exc:  # noqa: BLE001 - losing the chat is worse
-                self.emit("error",
-                          message=f"could not archive the transcript: {exc}")
-                return {"ok": False, "reason": "archive_failed",
-                        "message": f"the transcript could not be archived: {exc}"}
             self.conversation.reset()
         self.emit("reset", messages=0)
         return {"ok": True}
-
-    def _archive_final(self) -> None:
-        """Write the live messages as one last segment. No summary: nothing
-        will load this conversation again."""
-        if self.archive is None:
-            return
-        messages = [message for message in self.agent.messages
-                    if message.get("role") != "system"]
-        if messages:
-            self.archive.write_final(messages)
 
     def wait_idle(self, timeout: float | None = None) -> bool:
         with self._idle:
@@ -444,12 +467,16 @@ class Session:
     # -- reporting ---------------------------------------------------------- #
 
     def transcript(self) -> dict:
-        """The conversation, plus the sequence number a client resumes from.
+        """Reconstruct the record for the page, plus the resume point.
 
-        The replay ring only keeps the recent past, so a long conversation
-        cannot be rebuilt from events alone; this hands over the messages
-        themselves. While a turn is running they stop short of it, because the
-        turn is replayed from `since` instead — once as events, not twice.
+        The record is the 5 most recent sealed segments plus the active window
+        (the messages since the last seal), concatenated oldest-first. Because
+        the active window holds only what the segments do not, this is
+        duplication-free, and `oldest_segment` is the cursor scroll-back uses
+        to load just the segments *older* than these. Summaries never appear
+        (they are context, not record). While a turn is running the result
+        stops short of it, because the turn is replayed from `since` instead —
+        once as events, not twice.
         """
         with self._lock:
             if self._busy:
@@ -458,6 +485,17 @@ class Session:
             else:
                 source = self.agent.messages
                 since = self.events.seq
+            active = active_window(source)
+            segments: list[dict] = []
+            oldest_segment: int | None = None
+            if self.archive is not None:
+                pages = self.archive.history(limit=5)  # newest first
+                if pages:
+                    # The oldest of the loaded pages is the scroll-back cursor:
+                    # the next page request asks for segments before it.
+                    oldest_segment = pages[-1]["seq"]
+                    for page in reversed(pages):  # oldest first
+                        segments.extend(page["messages"])
             messages = [
                 {"role": message.get("role"),
                  "content": message.get("content") or "",
@@ -469,11 +507,25 @@ class Session:
                  # A step that only thought and called a tool has no content;
                  # the page needs to know there was a call to render the step.
                  "tool_calls": message.get("tool_calls")}
-                for message in source
-                if message.get("role") != "system"
+                for message in segments + active
+                if not is_summary(message)
             ]
             return {"messages": messages, "since": since, "busy": self._busy,
-                    "seq": self.events.seq}
+                    "seq": self.events.seq, "oldest_segment": oldest_segment}
+
+    def attachment_ids(self) -> list[str]:
+        """Every attachment id the record still refers to.
+
+        The active window (from the restored context) plus the sealed segments.
+        Upload retention runs this at startup; scanning only the context would
+        miss an attachment that solely an archived message points at, and its
+        bytes would be garbage-collected — breaking that message's render after
+        a reload. The segments are the record's other half, so they count too.
+        """
+        ids = list(self.conversation.attachment_ids())
+        if self.archive is not None:
+            ids.extend(self.archive.attachment_ids())
+        return ids
 
     def begin_shutdown(self) -> None:
         with self._lock:

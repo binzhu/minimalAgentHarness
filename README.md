@@ -326,8 +326,11 @@ Tool results dominate most long sessions, so that is the row to watch.
 The server keeps one chat per user and writes each to
 `.miniagent/transcripts/<user>.json` at the end of every turn (the operator's
 is `default.json`) — a temporary file, then a rename, so a crash mid-write
-leaves the previous transcript intact instead of a truncated one. Starting the
-server again resumes them:
+leaves the previous transcript intact instead of a truncated one. The file holds
+the record's *active window* — the messages since the last compaction seal, not
+the system prompt or the summary — and the context is re-derived from it on
+startup (`system + latest summary + active window`). Starting the server again
+resumes them:
 
 ```
 $ python3 agentctl.py restart
@@ -335,10 +338,12 @@ resumed: 42 messages from /…/.miniagent/transcripts/default.json
 context: compacting at 209,715 of 262,144 tokens
 ```
 
-`/reset` clears the chat and deletes the file. Only message text and attachment
-*ids* are stored: the bytes stay in the upload store, which re-indexes them on
-first use, so history costs kilobytes rather than megabytes of base64. Files a
-restored transcript no longer names are deleted at startup.
+`/reset` clears the context and deletes the active file; the sealed segments in
+`memory/<user>/` survive, so a reload partially resurrects the chat (see *Auto
+compaction*). Only message text and attachment *ids* are stored: the bytes stay
+in the upload store, which re-indexes them on first use, so history costs
+kilobytes rather than megabytes of base64. Files the whole record — active file
+*and* sealed segments — no longer names are deleted at startup.
 
 A transcript is saved only after a turn **finished**, which is why a stored one
 is always valid to send: no assistant message is left waiting for a tool result
@@ -357,7 +362,7 @@ cookie, and every request after that acts as that user:
 ├── users.json               # who may sign in (seeded with Alice and Bob
 │                            #   when there is no Google client)
 ├── sessions.json            # cookie token → user id, mode 0600
-├── transcripts/alice.json   # one conversation per user (the live window)
+├── transcripts/alice.json   # one conversation per user (the active window)
 └── uploads/alice/           # that conversation's files, unreachable from another
 
 memory/alice/                # everything compaction dropped (see Auto compaction)
@@ -520,9 +525,12 @@ The messages that were dropped are not thrown away. Every compaction writes
 them to `memory/<user>/archive/0001.jsonl` first, with the summary beside it in
 `summaries/0001.md` and one line appended to `index.jsonl`. The trigger is the
 compaction itself, so nothing runs on a clock and there is no state file: the
-next number is read from the folder. A reset archives the live window as one
-last segment (no summary — nobody will load it again) before it clears, which
-is the only case where a chat that never compacted would otherwise be lost.
+next number is read from the folder. `/reset` does *not* archive — it clears the
+working conversation only, and these sealed segments survive it. A reload after
+a reset therefore partially resurrects the conversation (everything within the
+5 most recent segments); a chat that never compacted has no segments, so for it
+reset is total loss. That is deliberate: the record's "nothing is ever deleted"
+invariant outranks reset.
 
 The page can scroll back through those segments: `GET /history?before=<seq>`
 returns whole segments newest first, and the sentinel at the top of the log
@@ -531,8 +539,19 @@ sees them again except through the summary.
 
 Summarising starts from the newest messages only. The previous summary is not
 part of the briefing the model is given: a summary of a summary compounds its
-own mistakes. Earlier summaries stay in the transcript, so the model keeps the
-context, and each is also kept verbatim on disk under `summaries/`.
+own mistakes. The context carries the *latest* summary only — each
+`summaries/NNNN.md` covers just the chunk sealed with it, and earlier ones stay
+verbatim on disk (reachable by scrolling back and through the archive) but leave
+the wire. Each `index.jsonl` line records `summary_mode`, so the choice is
+self-describing and can be revisited later without archaeology.
+
+The transcript and the context are separate. The context (`system + latest
+summary + tail`) is the only thing the model sees, and compaction trims it. The
+record — the sealed segments plus the active window in
+`.miniagent/transcripts/<chat>.json` — is what the page renders, and it is never
+rewritten by a compaction: the older messages move into a numbered segment and
+the active file rotates down to the kept tail. So a compaction no longer erases
+messages from the chat; it appends a note and trims only what the model reads.
 
 `--context-tokens` (or `MINIAGENT_CONTEXT_TOKENS`) is the window to plan
 against for users whose row has no `maxContext` (see *Users* above, where

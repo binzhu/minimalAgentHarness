@@ -22,7 +22,22 @@ import time
 from pathlib import Path
 from typing import Any, Protocol
 
+from .compaction import is_summary
 from .harness import Agent
+
+
+def active_window(messages: list[dict]) -> list[dict]:
+    """The transcript messages: everything except the system prompt and summaries.
+
+    This is the record's active portion — what the active transcript file
+    holds, and what `/transcript` reconstructs alongside the sealed segments.
+    The system prompt and the summary are *context*, not record: the system
+    message is the policy, and a summary is synthetic (the real one is the file
+    under `summaries/`). Both are stripped here, so the file is the transcript
+    and never the context, and a summary never enters the record.
+    """
+    return [message for message in messages
+            if message.get("role") != "system" and not is_summary(message)]
 
 
 class TranscriptStore(Protocol):
@@ -158,5 +173,12 @@ class Conversation:
         return ids
 
     def save(self) -> None:
-        """Persist the current transcript. Idempotent, and cheap when null."""
-        self.store.save(self.id, self.agent.messages)
+        """Persist the active transcript window. Idempotent, and cheap when null.
+
+        The file holds the record's active portion — the messages since the
+        last seal — not the whole context. The system prompt and the summary
+        are context, re-derived on load from the prompt and the newest summary
+        file, and are never stored here. An empty window means the chat was
+        reset, and `FileTranscriptStore` drops the file in that case.
+        """
+        self.store.save(self.id, active_window(self.agent.messages))

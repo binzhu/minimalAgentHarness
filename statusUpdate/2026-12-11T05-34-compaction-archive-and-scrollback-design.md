@@ -5,6 +5,15 @@
 **Status:** design only. **No code written, nothing staged, nothing committed.**
 Supersedes: `statusUpdate/2026-11-29T00-13-24-memory-staging-single-user-design.md`.
 
+**Superseded in part by:** `statusUpdate/2026-12-11T20-05-transcript-context-split-design.md`.
+Two things here are reversed there: the *"reset archives first"* invariant
+(§8.1, §11.5) — `/reset` now clears the working conversation only and leaves the
+sealed segments untouched — and the UI behavior of resyncing on compaction. The
+transcript is now an append-only *record* (sealed segments + an active window)
+that compaction seals but never redraws, and the summary is context-only, never
+a transcript message. The archive *write* path described below (`archive.py`)
+is unchanged and still in use.
+
 ---
 
 ## 1. What changed from the 11-29 note
