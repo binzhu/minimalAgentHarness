@@ -5,7 +5,8 @@
     "allow_hosts": [],
     "context_tokens": 262144,
     "max_steps": 50,
-    "browser_max_steps": 30
+    "browser_max_steps": 30,
+    "coding_max_steps": 100
   },
   "mainProvider": "ollama",
   "apiKey": null,

@@ -39,6 +39,7 @@ config/
 ├── system_prompt.md         # policy text sent as the system message (gitignored)
 ├── cron_prompt.md           # prompt for the scheduled-jobs agent
 ├── browser_prompt.md        # prompt for the browsing sub-agent
+├── coding_prompt.md         # prompt for the coding sub-agent
 └── tools.json               # the schemas the model reads to choose a tool
 cron/
 ├── sample.task.json         # committed example schedule
@@ -653,7 +654,7 @@ Configuration lives in `config/`; the live schedule lives in `cron/`:
 | File | What it is | Why it is a file |
 | --- | --- | --- |
 | `sample.local.json` | a generic template for `local.json` | shows the shape without committing real addresses |
-| `local.json` | this machine's bind address, allowed host names, provider blocks plus the `mainProvider` flag, Google redirect, the chat step budget (`server.max_steps`, default 50), and the browser sub-agent's step budget | local to one deployment, so it is gitignored |
+| `local.json` | this machine's bind address, allowed host names, provider blocks plus the `mainProvider` flag, Google redirect, the chat step budget (`server.max_steps`, default 50), the browser sub-agent's step budget (`server.browser_max_steps`), and the coding sub-agent's step budget (`server.coding_max_steps`, default 100) | local to one deployment, so it is gitignored |
 | `sample.system_prompt.md` | a neutral template for `system_prompt.md` | lets a fresh clone start without committing one deployment's persona |
 | `system_prompt.md` | the policy text sent as the system message | you tune it constantly; kept out of the repo so the persona stays local |
 | `tools.json` | name, description, parameters for each tool | this is the JSON the model reads when choosing |
@@ -869,6 +870,23 @@ The step budget normally comes from `server.browser_max_steps` in
 `config/local.json` (default `30`, range 1–100). That one value overrides the
 `max_steps` of whichever engine is selected, so the two engine blocks above
 are only defaults for a browser tool built without a server config.
+
+### The coding sub-agent
+
+`coding_agent` is the browsing sub-agent's sibling for code: the main agent
+plans and reviews, and a separate agent applies the change, runs the tests,
+and reports back. Its point is context isolation in both directions — the
+sub-agent's file reads and test output never enter the chat's context, and
+the chat's context never enters the sub-agent's; the task and the plan file
+it is given are its entire world. Only its report returns.
+
+It gets the edit-and-test tools (`list_dir`, `read_file`, `write_file`,
+`run_python`, `run_terminal_command`) and nothing else — no browsing, no
+searching, no further sub-agents. It never commits, pushes, or deploys; the
+human reviews the diff. Its policy lives in `config/coding_prompt.md` and its
+budget in `server.coding_max_steps` (`config/local.json`, default `100`,
+range 1–1000). Without a provider to run it, the tool is simply not offered,
+the same way `web_search` is skipped without a key.
 
 Unlike the custom engine's fixed toolbox, browser-use 1.0 executes
 model-written Python in a persistent REPL on the host. That is more capable and

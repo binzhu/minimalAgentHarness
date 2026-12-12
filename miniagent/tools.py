@@ -44,6 +44,7 @@ from websearch import (
 
 from .config import (
     DEFAULT_BROWSER_PROMPT_PATH,
+    DEFAULT_CODING_PROMPT_PATH,
     DEFAULT_TOOLS_PATH,
     ConfigError,
     load_text,
@@ -53,7 +54,7 @@ from .config import (
 # Tools that are declared in config/tools.json but whose implementation depends
 # on machine-local configuration. Declared and absent means "not set up on this
 # machine", not a broken install, so it is skipped rather than fatal.
-OPTIONAL_TOOLS = frozenset({"web_search", "browser_use"})
+OPTIONAL_TOOLS = frozenset({"web_search", "browser_use", "coding_agent"})
 
 
 class ToolError(RuntimeError):
@@ -317,9 +318,127 @@ def _browser_tool(
     return browser_use
 
 
+def _coding_tool(
+    box: Toolbox,
+    provider_factory: Callable[[], Any] | None,
+    coding_max_steps: int = 100,
+) -> Callable[..., str] | None:
+    """The `coding_agent` implementation, or None when there is no provider to run it.
+
+    A coding sub-agent with the same shape as `browser_use`: its own Agent, its
+    own prompt (`config/coding_prompt.md`), its own step budget, and a toolbox
+    of the edit-and-test tools — no browsing, no searching, no sub-sub-agents.
+    The point is context isolation in both directions: the sub-agent's file
+    reads and test output never enter the chat's context, and the chat's
+    context never enters the sub-agent's — the task and the plan file it is
+    given are its entire world. Only the report comes back.
+    """
+    if provider_factory is None:
+        return None
+    try:
+        prompt = load_text(DEFAULT_CODING_PROMPT_PATH)
+    except (OSError, ConfigError) as exc:
+        print(f"coding agent: cannot read {DEFAULT_CODING_PROMPT_PATH} ({exc}); "
+              f"coding_agent is not offered", file=sys.stderr, flush=True)
+        return None
+
+    # The sub-agent's hands: the same implementations the chat has, minus the
+    # channels that would leak context back out or multiply agents. Built
+    # through `_implementations` so there is one definition of each tool, not
+    # a copy that can drift; `browser_use`/`web_search`/`coding_agent` are
+    # filtered out below.
+    hands = _implementations(box, provider_factory=None,
+                             browser_max_steps=0, coding_max_steps=0)
+    for forbidden in ("browser_use", "web_search", "coding_agent"):
+        hands.pop(forbidden, None)
+
+    def coding_agent(task: str, plan_path: str | None = None) -> str:
+        if not str(task or "").strip():
+            raise ToolError("task is empty")
+        workspace = box.workspace
+        plan_text = ""
+        if plan_path is not None and str(plan_path).strip():
+            target = box._resolve(str(plan_path).strip())
+            try:
+                plan_text = target.read_text(encoding="utf-8", errors="replace")
+            except OSError as exc:
+                raise ToolError(f"plan file is not readable: {plan_path} ({exc})") from exc
+        task_prompt = str(task).strip()
+        if plan_text:
+            task_prompt += (f"\n\nThe plan you must follow (read it first, do "
+                            f"not re-design it):\n\n{plan_text}")
+
+        # A fresh toolbox per call, scoped to the same workspace: the chat's
+        # toolbox is not shared, so a sub-agent edit cannot disturb the main
+        # agent's dispatch state, and progress still reaches the page through
+        # `box.on_event`.
+        # Schemas for the sub-agent come from the same config the chat reads,
+        # filtered to the hands it has: descriptions are prompt material, and
+        # a copy in code would drift from config/tools.json.
+        try:
+            specs = {spec["name"]: spec
+                     for spec in load_tool_schemas(DEFAULT_TOOLS_PATH)
+                     if spec["name"] in hands}
+        except ConfigError:
+            specs = {}
+        sub_box = Toolbox(workspace)
+        sub_box.on_event = box.on_event
+        for name in sorted(hands):
+            spec = specs.get(name)
+            sub_box.register(Tool(
+                name=name,
+                description=(spec or {}).get("description", name),
+                parameters=(spec or {}).get("parameters", {"type": "object",
+                                                           "properties": {}}),
+                fn=hands[name],
+            ))
+
+        from .harness import Agent  # deferred: harness imports this module
+
+        def forward(event: str, payload: dict[str, Any]) -> None:
+            """Tool activity and the stop, on the page's channel. A nested
+            `start` or `final` would be drawn as if the main agent had said
+            it, so they are not forwarded."""
+            if box.on_event is None:
+                return
+            if event == "tool_result":
+                first = str(payload.get("result") or "").splitlines()[0:1]
+                box.on_event("coding", {
+                    "phase": "tool",
+                    "name": payload.get("name"),
+                    "detail": first[0][:160] if first else "",
+                })
+            elif event == "stop":
+                box.on_event("coding", {"phase": "stop",
+                                        "detail": payload.get("reason")})
+
+        agent = Agent(
+            provider=provider_factory(),
+            toolbox=sub_box,
+            system_prompt=prompt,  # the policy; the task is the first user message
+            max_steps=coding_max_steps,
+            on_event=forward,
+        )
+        result = agent.run(task_prompt)
+        if result.stop_reason == "provider_error":
+            raise ToolError(f"the coding model failed: {result.error}")
+        summary = (result.text or "").strip()
+        footer = (f"the coding agent finished after {result.steps} steps"
+                  if result.stop_reason == "final_answer"
+                  else f"the coding agent ran out of steps after "
+                       f"{result.steps} (budget {coding_max_steps})")
+        if not summary:
+            summary = ("the coding agent finished without a written report; "
+                       "check the working tree and the test output yourself")
+        return f"{footer}.\n\n{summary}"
+
+    return coding_agent
+
+
 def _implementations(box: Toolbox,
                      provider_factory: Callable[[], Any] | None = None,
                      browser_max_steps: int = 30,
+                     coding_max_steps: int = 100,
                      ) -> dict[str, Callable[..., str]]:
     def list_dir(path: str = ".") -> str:
         target = box._resolve(path)
@@ -451,6 +570,9 @@ def _implementations(box: Toolbox,
     browser = _browser_tool(box, provider_factory, browser_max_steps)
     if browser is not None:
         implementations["browser_use"] = browser
+    coding = _coding_tool(box, provider_factory, coding_max_steps)
+    if coding is not None:
+        implementations["coding_agent"] = coding
     return implementations
 
 
@@ -461,6 +583,7 @@ def build_toolbox(
     provider_factory: Callable[[], Any] | None = None,
     on_event: Callable[[str, dict[str, Any]], None] | None = None,
     browser_max_steps: int = 30,
+    coding_max_steps: int = 100,
 ) -> Toolbox:
     """Build a toolbox by binding `config/tools.json` to the implementations above.
 
@@ -469,7 +592,8 @@ def build_toolbox(
     """
     box = Toolbox(workspace, max_output)
     box.on_event = on_event
-    implementations = _implementations(box, provider_factory, browser_max_steps)
+    implementations = _implementations(box, provider_factory, browser_max_steps,
+                                       coding_max_steps)
     path = Path(schemas_path) if schemas_path is not None else DEFAULT_TOOLS_PATH
 
     for spec in load_tool_schemas(path):

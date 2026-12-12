@@ -117,4 +117,24 @@ v1's diff-review habit is exactly what v2 needs anyway.
 
 ## Status
 
-Design only. Not started. Registered in the master plan as item 12.
+**Implemented 2026-12-12** (v1, no sandbox — diff-reviewed as designed).
+`scratch/coding_agent_repro.py` verifies the full path through a real
+`build_toolbox`: schema from `config/tools.json`, plan file reaches the
+sub-agent, coding prompt is its system prompt, forbidden hands
+(browser/search/recursion) are not offered, only the report returns,
+progress events flow on the `coding` channel, and a provider crash becomes
+an ERROR string instead of a crash.
+
+Open questions resolved during implementation:
+
+* Plan file location: caller's choice via `plan_path`, resolved inside the
+  workspace (`box._resolve`). The rig uses `workspace/plan.md`.
+* `run_terminal_command` is unconfined in v1, as predicted; the sandbox
+  (item 1) will confine it later.
+* Whole-plan per call, one call per plan — the sub-agent's step budget is
+  the throttle.
+
+Deviations from the sketch: the `coding` progress events reuse the browser
+sub-agent's forwarding shape (tool activity + stop only, on a separate
+channel) but the web page does not draw them yet — same as `browser` events
+today, so parity, not regression. Drawing them is a small follow-up.

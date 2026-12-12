@@ -28,6 +28,9 @@ DEFAULT_TOOLS_PATH = PROJECT_ROOT / "config" / "tools.json"
 # The browsing sub-agent's policy. Like cron_prompt.md this is committed:
 # it describes a capability, not one deployment's persona.
 DEFAULT_BROWSER_PROMPT_PATH = PROJECT_ROOT / "config" / "browser_prompt.md"
+# The coding sub-agent's policy. Committed like the browsing one: it describes
+# a capability, not one deployment's persona.
+DEFAULT_CODING_PROMPT_PATH = PROJECT_ROOT / "config" / "coding_prompt.md"
 # Local deployment values (LAN address, host names, provider endpoint) live
 # outside the repository. `sample.local.json` documents the shape; `local.json`
 # is the copy this machine actually uses and is gitignored.
@@ -60,6 +63,10 @@ class ServerSettings:
     # 30 unless config/local.json says otherwise; it replaces the per-engine
     # `max_steps` in browseruse/config.json.
     browser_max_steps: int = 30
+    # The coding sub-agent's step budget. 100 unless config/local.json says
+    # otherwise: applying a change and running its tests costs more steps than
+    # browsing does, and the sub-agent has no transcript to fall back on.
+    coding_max_steps: int = 100
 
 
 @dataclass(frozen=True)
@@ -118,7 +125,8 @@ def load_local_config(path: str | Path | None = None) -> LocalConfig:
 
     server = _settings_section(raw, "server", target,
                                ("host", "port", "allow_hosts", "context_tokens",
-                                "max_steps", "browser_max_steps"))
+                                "max_steps", "browser_max_steps",
+                                "coding_max_steps"))
     google = _settings_section(raw, "google", target,
                                ("client_secret", "redirect"))
     _reject_unknown(
@@ -165,6 +173,8 @@ def load_local_config(path: str | Path | None = None) -> LocalConfig:
                               minimum=1, maximum=1000)
     browser_steps = _optional_int(server, "browser_max_steps", "server",
                                  target, minimum=1, maximum=100)
+    coding_steps = _optional_int(server, "coding_max_steps", "server",
+                                 target, minimum=1, maximum=1000)
 
     return LocalConfig(
         server=ServerSettings(
@@ -176,6 +186,7 @@ def load_local_config(path: str | Path | None = None) -> LocalConfig:
                                          target, minimum=0),
             max_steps=max_steps if max_steps is not None else 50,
             browser_max_steps=browser_steps if browser_steps is not None else 30,
+            coding_max_steps=coding_steps if coding_steps is not None else 100,
         ),
         main_provider=main_provider,
         api_key=api_key,

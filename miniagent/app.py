@@ -105,6 +105,7 @@ def build_agent(
         Path(workspace), tools_path,
         provider_factory=subagent_provider, on_event=on_event,
         browser_max_steps=local.server.browser_max_steps,
+        coding_max_steps=local.server.coding_max_steps,
     )
 
     agent = Agent(

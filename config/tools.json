@@ -16,11 +16,16 @@
           },
           "units": {
             "type": "string",
-            "enum": ["celsius", "fahrenheit"],
+            "enum": [
+              "celsius",
+              "fahrenheit"
+            ],
             "description": "Default celsius. Use fahrenheit only if the user asks for it."
           }
         },
-        "required": ["location"]
+        "required": [
+          "location"
+        ]
       }
     },
     {
@@ -38,7 +43,9 @@
             "description": "How many results, 1-10. Default 5."
           }
         },
-        "required": ["query"]
+        "required": [
+          "query"
+        ]
       }
     },
     {
@@ -56,7 +63,29 @@
             "description": "Optional page to open before the browsing agent starts, as a full http(s) URL."
           }
         },
-        "required": ["task"]
+        "required": [
+          "task"
+        ]
+      }
+    },
+    {
+      "name": "coding_agent",
+      "description": "Hand a coding task to a coding sub-agent: it reads the code, applies the change, runs the tests, and reports back. Use it for mechanical code changes with a clear definition of done; plan and review stay with you. Its full working context is discarded — only its report returns.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "task": {
+            "type": "string",
+            "description": "What to change, where, and what 'done' means — including the test command to run. Be specific; the sub-agent sees only this and the plan file."
+          },
+          "plan_path": {
+            "type": "string",
+            "description": "Optional path to a plan file (relative to the workspace) the sub-agent should follow instead of re-deriving decisions."
+          }
+        },
+        "required": [
+          "task"
+        ]
       }
     },
     {
@@ -87,7 +116,9 @@
             "description": "Read limit. Default 20000."
           }
         },
-        "required": ["path"]
+        "required": [
+          "path"
+        ]
       }
     },
     {
@@ -105,7 +136,10 @@
             "description": "Full file contents to write."
           }
         },
-        "required": ["path", "content"]
+        "required": [
+          "path",
+          "content"
+        ]
       }
     },
     {
@@ -123,7 +157,9 @@
             "description": "Default 10, max 30."
           }
         },
-        "required": ["code"]
+        "required": [
+          "code"
+        ]
       }
     },
     {
@@ -141,7 +177,9 @@
             "description": "Default 30, max 120."
           }
         },
-        "required": ["command"]
+        "required": [
+          "command"
+        ]
       }
     }
   ]

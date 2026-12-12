@@ -85,7 +85,7 @@ Key interactions:
 
 ## Status
 
-Nothing started. Batch A is the recommended first move. (Items 11 and 12 added 2026-12-12; 11 is shipped.)
+Nothing started. Batch A is the recommended first move. (Items 11 and 12 added 2026-12-12; both are shipped.)
 
 ---
 
