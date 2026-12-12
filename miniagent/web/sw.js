@@ -7,7 +7,7 @@
    untouched: a cached answer there is a wrong answer, and an EventSource that
    a worker answers from disk never reconnects to the conversation. */
 
-const CACHE = "miniagent-shell-v6";
+const CACHE = "miniagent-shell-v7";
 const SHELL = [
   "/",
   "/app.js",

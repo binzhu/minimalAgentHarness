@@ -216,6 +216,11 @@
   // back down. Anchoring removes the race: reading the answer while it
   // streams is the normal case now (people read slower than text arrives).
   let lastScrollTop = log.scrollTop;
+  // Where the reader is while the turn is anchored: their scrollTop at the
+  // moment they scrolled up, kept current as they keep reading. Re-rendering
+  // replaces the DOM and can clamp `scrollTop`; restoring this value puts the
+  // reader back exactly where they were.
+  let anchorTop = 0;
   // The pill lives in index.html (it must not be a child of #log: the log is
   // a flex column of messages, and an appended button would join that flow).
   const latestBtn = document.getElementById("latest");
@@ -230,19 +235,21 @@
   function anchorTurn() {
     if (!turn || turn.follow === "anchored") return;
     turn.follow = "anchored";
+    anchorTop = log.scrollTop;
     latestBtn.hidden = false;
   }
 
   // Re-apply the reader's anchor after a re-render. `turn.view.update()`
-  // replaces the DOM, which can clamp `scrollTop` and move the bubble; putting
-  // the top of the answer bubble back under the top of the viewport restores
-  // the reader's place. Never pulls content downward — if the re-render left
-  // the view scrolled past the anchor, the reader keeps their own position.
+  // replaces the DOM, which can clamp `scrollTop` and move the view; putting
+  // the reader's recorded offset back restores their place, wherever it is —
+  // at the top of the answer or higher up in the conversation. An earlier
+  // version jumped to `turn.box.offsetTop` on every delta instead, which
+  // dragged readers who had scrolled above the answer back down to it.
   function reapplyAnchor() {
     if (!turn || turn.follow !== "anchored") return;
-    const target = turn.box.offsetTop;
-    if (log.scrollTop > target) return;
-    log.scrollTop = target;
+    const max = Math.max(0, log.scrollHeight - log.clientHeight);
+    const target = Math.min(anchorTop, max);
+    if (log.scrollTop !== target) log.scrollTop = target;
   }
 
   // The one place that decides whether growth follows the bottom. Every path
@@ -258,14 +265,34 @@
   // decrease counts: content arriving below the viewport can shift the offset
   // without the reader moving. (Scroll events fire after layout, so
   // `scrollHeight` at this point includes the growth that triggered them.)
+  // While anchored, the reader's own movement updates the anchor: they can
+  // keep reading upward without anything fighting them.
   log.addEventListener("scroll", () => {
     const top = log.scrollTop;
-    if (busy && turn && turn.follow !== "anchored" && top < lastScrollTop - 1) {
-      anchorTurn();
-      latestBtn.hidden = false;
-    }
-    lastScrollTop = log.scrollTop;
+    if (busy && turn && turn.follow === "anchored") anchorTop = top;
+    else if (busy && turn && top < lastScrollTop - 1) anchorTurn();
+    lastScrollTop = top;
   });
+
+  // The scroll event confirms an upward gesture asynchronously, and the next
+  // delta can land in between and snap the view back before the anchor ever
+  // engages. Wheel fires synchronously with the gesture, so an upward tick
+  // anchors immediately — that closes the race. Touch gets the same
+  // treatment: a finger dragging down scrolls the content up.
+  log.addEventListener("wheel", (ev) => {
+    if (busy && turn && turn.follow !== "anchored" && ev.deltaY < 0) anchorTurn();
+  }, { passive: true });
+
+  let lastTouchY = null;
+  log.addEventListener("touchstart", (ev) => {
+    lastTouchY = ev.touches.length ? ev.touches[0].clientY : null;
+  }, { passive: true });
+  log.addEventListener("touchmove", (ev) => {
+    if (!ev.touches.length || lastTouchY === null) return;
+    const y = ev.touches[0].clientY;
+    if (busy && turn && turn.follow !== "anchored" && y > lastTouchY + 1) anchorTurn();
+    lastTouchY = y;
+  }, { passive: true });
 
   function append(node) {
     const bottom = nearBottom();
@@ -916,6 +943,11 @@
         history.done = true;
         historyTop.hidden = true;
       }
+      // Hold the reader's place through the redraw. A resync mid-stream (a
+      // dropped connection) used to snap everyone back to the tail, dragging
+      // a reader who had scrolled up straight back down.
+      const wasBottom = nearBottom();
+      const savedTop = log.scrollTop;
       renderTranscript(data.messages || []);
       turn = null;
       latestBtn.hidden = true;  // the anchored turn was replaced by the redraw
@@ -933,7 +965,9 @@
       // A compaction notice describes the transcript just drawn, so it goes
       // below it; drawing it before the re-read would let that wipe it.
       flushNotes(since);
-      log.scrollTop = log.scrollHeight;
+      if (wasBottom) log.scrollTop = log.scrollHeight;
+      else log.scrollTop = Math.min(savedTop,
+                                     Math.max(0, log.scrollHeight - log.clientHeight));
     } catch (err) {
       setState("offline", "bad");
       scheduleResync();
