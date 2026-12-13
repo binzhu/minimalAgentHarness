@@ -19,18 +19,22 @@ from typing import Any
 
 # Everything is resolved from the project root, so the CLI works from any cwd.
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_PROMPT_PATH = PROJECT_ROOT / "config" / "system_prompt.md"
+# Each agent keeps its policy and its run record together under agents/:
+#   agents/<agent>/system_prompt.md   what that agent is told
+#   agents/<agent>/worklog/           what it did, one JSONL file per run
+AGENTS_DIR = PROJECT_ROOT / "agents"
+DEFAULT_PROMPT_PATH = AGENTS_DIR / "franky" / "system_prompt.md"
 # The scheduler's own prompt. Deliberately not the chat one: a job is one
 # instruction to carry out, and the household-assistant persona only gets in
 # the way of that.
-DEFAULT_CRON_PROMPT_PATH = PROJECT_ROOT / "config" / "cron_prompt.md"
+DEFAULT_CRON_PROMPT_PATH = AGENTS_DIR / "cron" / "system_prompt.md"
 DEFAULT_TOOLS_PATH = PROJECT_ROOT / "config" / "tools.json"
-# The browsing sub-agent's policy. Like cron_prompt.md this is committed:
+# The browsing sub-agent's policy. Like the cron prompt this is committed:
 # it describes a capability, not one deployment's persona.
-DEFAULT_BROWSER_PROMPT_PATH = PROJECT_ROOT / "config" / "browser_prompt.md"
+DEFAULT_BROWSER_PROMPT_PATH = AGENTS_DIR / "browser" / "system_prompt.md"
 # The coding sub-agent's policy. Committed like the browsing one: it describes
 # a capability, not one deployment's persona.
-DEFAULT_CODING_PROMPT_PATH = PROJECT_ROOT / "config" / "coding_prompt.md"
+DEFAULT_CODING_PROMPT_PATH = AGENTS_DIR / "coding_agent" / "system_prompt.md"
 # Local deployment values (LAN address, host names, provider endpoint) live
 # outside the repository. `sample.local.json` documents the shape; `local.json`
 # is the copy this machine actually uses and is gitignored.

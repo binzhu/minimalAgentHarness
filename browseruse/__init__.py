@@ -72,8 +72,14 @@ def run_browser_task(
     start_url: str | None = None,
     extra_tools: Sequence[Any] = (),
     on_event: Callable[[str, dict[str, Any]], None] | None = None,
+    on_transcript: Callable[[list[dict], str, int, str | None], None] | None = None,
 ) -> str:
-    """Dispatch one browsing task to the engine selected in config.json."""
+    """Dispatch one browsing task to the engine selected in config.json.
+
+    `on_transcript` receives the sub-agent's full message list, stop reason,
+    step count and error at the end of the run, so the caller can keep a
+    worklog. It is separate from `on_event` (display progress).
+    """
     engine = _run_browser_use if config.engine == ENGINE_BROWSER_USE else _run_custom
     return engine(
         task,
@@ -85,4 +91,5 @@ def run_browser_task(
         start_url=start_url,
         extra_tools=extra_tools,
         on_event=on_event,
+        on_transcript=on_transcript,
     )

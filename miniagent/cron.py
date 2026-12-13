@@ -11,7 +11,7 @@ tick at 09:30 does not — the same arithmetic whether the tick ran at 08:59, at
 09:00, or two minutes late. Nothing is guessed, and a task cannot fire twice.
 
 Only *after* that, for tasks that matched, is a model asked to do something.
-It is a different agent from the chat one (`config/cron_prompt.md`, no history,
+It is a different agent from the chat one (`agents/cron/system_prompt.md`, no history,
 thinking off): a job is one instruction to carry out, and the household
 assistant's persona and forty messages of conversation only make that harder.
 Its answer is delivered into the recipient's conversation as a message from the
@@ -41,6 +41,8 @@ import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
+
+from .worklog import write_worklog
 
 # Weekday names as people write them, to `datetime.weekday()`.
 _WEEKDAYS = {
@@ -325,9 +327,16 @@ class Cron:
             # is latency and, on a small model, invention.
             result = self.operator.run(prompt, reasoning_effort="off")
         except Exception as exc:  # noqa: BLE001 - a job must not kill the ticker
+            self._worklog(task_id, chat_id, prompt, [], "error", 0,
+                          f"{type(exc).__name__}: {exc}")
             self.log(f"cron: {task_id} failed for {chat_id}: "
                      f"{type(exc).__name__}: {exc}")
             return
+
+        # The job's own context, kept out of the chat: only the reply is
+        # delivered. A failed write is logged and never blocks the message.
+        self._worklog(task_id, chat_id, prompt, result.messages,
+                      result.stop_reason, result.steps, result.error)
 
         text = (result.text or "").strip()
         if not text:
@@ -340,6 +349,18 @@ class Cron:
                      f"({delivered.get('reason')})")
             return
         self.log(f"cron: {task_id} -> {chat_id}")
+
+    def _worklog(self, task_id: str, chat_id: str, prompt: str,
+                 messages: list[dict], stop_reason: str, steps: int,
+                 error: str | None) -> None:
+        """Keep the job's transcript out of the conversation it reports to."""
+        try:
+            write_worklog("cron", task=prompt, messages=messages,
+                          stop_reason=stop_reason, steps=steps, error=error,
+                          extra={"task_id": task_id, "chat_id": chat_id})
+        except Exception as exc:  # noqa: BLE001 - a worklog must not fail a job
+            self.log(f"cron: could not write worklog for {task_id} "
+                     f"({chat_id}): {exc}")
 
     def _prompt(self, task_id: str, when: tuple[int, int, set[int]],
                 moment: datetime, action: str) -> str:

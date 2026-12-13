@@ -46,6 +46,7 @@ def run_browser_task(
     start_url: str | None = None,
     extra_tools: Sequence[Any] = (),
     on_event: Callable[[str, dict[str, Any]], None] | None = None,
+    on_transcript: Callable[[list[dict], str, int, str | None], None] | None = None,
 ) -> str:
     """Browse one task with browser-use and return its summary.
 
@@ -128,6 +129,19 @@ def run_browser_task(
         shutil.rmtree(scratch, ignore_errors=True)
         if on_event:
             on_event("browser", {"phase": "stop", "detail": "browser-use"})
+
+    if on_transcript is not None:
+        # The package owns its trace format; take the message list when it
+        # exposes one, so the worklog gets as much as this engine can give.
+        messages: list[dict] = []
+        collect = getattr(result, "all_messages", None)
+        if callable(collect):
+            try:
+                messages = [message for message in collect() if isinstance(message, dict)]
+            except Exception:  # noqa: BLE001 - a worklog must not fail the run
+                messages = []
+        on_transcript(messages, str(result.status), int(result.steps or 0),
+                      result.error)
 
     if result.status == "error":
         raise BrowserError(f"browser-use failed: {result.error or 'unknown error'}")

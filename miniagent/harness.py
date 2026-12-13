@@ -217,7 +217,7 @@ class Agent:
 
     provider: Provider
     toolbox: Toolbox
-    # No default on purpose: the prompt is configuration (config/system_prompt.md),
+    # No default on purpose: the prompt is configuration (agents/<agent>/system_prompt.md),
     # and a built-in copy would silently drift from the file you actually edit.
     system_prompt: str
     # Today's date, stamped into the system message on every turn. A callable

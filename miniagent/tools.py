@@ -50,6 +50,7 @@ from .config import (
     load_text,
     load_tool_schemas,
 )
+from .worklog import display_path, write_worklog
 
 # Tools that are declared in config/tools.json but whose implementation depends
 # on machine-local configuration. Declared and absent means "not set up on this
@@ -304,8 +305,35 @@ def _browser_tool(
     def browser_use(task: str, url: str | None = None) -> str:
         if not str(task or "").strip():
             raise ToolError("task is empty")
+        worklog_path = None
+
+        def record(messages: list[dict], stop_reason: str, steps: int,
+                   error: str | None) -> None:
+            """Keep the browsing transcript, which never enters the chat."""
+            nonlocal worklog_path
+            try:
+                worklog_path = write_worklog(
+                    "browser", task=str(task).strip(), messages=messages,
+                    stop_reason=stop_reason, steps=steps, error=error,
+                    extra={"start_url": str(url).strip() if url else None},
+                )
+            except Exception as exc:  # noqa: BLE001 - a worklog must not fail the run
+                print(f"browser worklog: could not write ({exc})",
+                      file=sys.stderr, flush=True)
+
+        def record_error(exc: BaseException) -> None:
+            """A run that failed before the engine reported a transcript."""
+            if worklog_path is not None:
+                return  # the engine already recorded this run
+            record([], f"error: {type(exc).__name__}", 0,
+                   f"{type(exc).__name__}: {exc}")
+
+        def note() -> str:
+            return (f"\n\nworklog: {display_path(worklog_path)}"
+                    if worklog_path is not None else "")
+
         try:
-            return run_browser_task(
+            result = run_browser_task(
                 task,
                 provider=provider_factory(),
                 workspace=box.workspace,
@@ -315,9 +343,15 @@ def _browser_tool(
                 start_url=str(url).strip() if url else None,
                 extra_tools=[search] if search is not None else (),
                 on_event=box.on_event,
+                on_transcript=record,
             )
         except BrowserError as exc:
-            raise ToolError(str(exc)) from None
+            record_error(exc)
+            raise ToolError(f"{exc}{note()}") from None
+        except Exception as exc:
+            record_error(exc)
+            raise
+        return result + note()
 
     return browser_use
 
@@ -330,7 +364,7 @@ def _coding_tool(
     """The `coding_agent` implementation, or None when there is no provider to run it.
 
     A coding sub-agent with the same shape as `browser_use`: its own Agent, its
-    own prompt (`config/coding_prompt.md`), its own step budget, and a toolbox
+    own prompt (`agents/coding_agent/system_prompt.md`), its own step budget, and a toolbox
     of the edit-and-test tools — no browsing, no searching, no sub-sub-agents.
     The point is context isolation in both directions: the sub-agent's file
     reads and test output never enter the chat's context, and the chat's
@@ -423,9 +457,36 @@ def _coding_tool(
             max_steps=coding_max_steps,
             on_event=forward,
         )
-        result = agent.run(task_prompt)
+        try:
+            result = agent.run(task_prompt)
+        except Exception as exc:  # noqa: BLE001 - record the failure, then report it
+            try:
+                log_path = write_worklog(
+                    "coding_agent", task=task_prompt, messages=[],
+                    stop_reason="error", steps=0,
+                    error=f"{type(exc).__name__}: {exc}",
+                    extra={"plan_path": plan_path},
+                )
+                worklog = f"\n\nworklog: {display_path(log_path)}"
+            except Exception:  # noqa: BLE001 - a worklog must not hide the error
+                worklog = ""
+            raise ToolError(
+                f"the coding agent failed: {type(exc).__name__}: {exc}{worklog}"
+            ) from exc
+        # The full transcript goes to the worklog; only the report below
+        # reaches the chat. Written before the provider-error check so a failed
+        # run still leaves its context on disk.
+        try:
+            log_path = write_worklog(
+                "coding_agent", task=task_prompt, messages=result.messages,
+                stop_reason=result.stop_reason, steps=result.steps,
+                error=result.error, extra={"plan_path": plan_path},
+            )
+            worklog = f"\n\nworklog: {display_path(log_path)}"
+        except Exception as exc:  # noqa: BLE001 - the report still matters
+            worklog = f"\n\nworklog: could not be written ({exc})"
         if result.stop_reason == "provider_error":
-            raise ToolError(f"the coding model failed: {result.error}")
+            raise ToolError(f"the coding model failed: {result.error}{worklog}")
         summary = (result.text or "").strip()
         footer = (f"the coding agent finished after {result.steps} steps"
                   if result.stop_reason == "final_answer"
@@ -434,7 +495,7 @@ def _coding_tool(
         if not summary:
             summary = ("the coding agent finished without a written report; "
                        "check the working tree and the test output yourself")
-        return f"{footer}.\n\n{summary}"
+        return f"{footer}.\n\n{summary}{worklog}"
 
     return coding_agent
 

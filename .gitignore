@@ -3,7 +3,12 @@ __pycache__
 .miniagent/
 # Per-user compaction archives: runtime conversation content, not source.
 memory/*/
-config/system_prompt.md
+# The live persona prompt is machine-local; agents/franky/sample.system_prompt.md
+# is the committed shape.
+agents/franky/system_prompt.md
+# Worklogs are runtime records (page text, code, test output): keep them local.
+agents/*/worklog/*
+!agents/*/worklog/.gitkeep
 # Machine-specific settings: LAN address, public host name, model endpoint.
 # Copy config/sample.local.json to config/local.json and edit that copy.
 config/local.json

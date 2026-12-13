@@ -35,12 +35,21 @@ miniagent/
 config/
 ├── sample.local.json        # generic machine settings; copy to local.json
 ├── local.json               # this deployment's addresses and endpoint (gitignored)
-├── sample.system_prompt.md  # neutral template for system_prompt.md
-├── system_prompt.md         # policy text sent as the system message (gitignored)
-├── cron_prompt.md           # prompt for the scheduled-jobs agent
-├── browser_prompt.md        # prompt for the browsing sub-agent
-├── coding_prompt.md         # prompt for the coding sub-agent
 └── tools.json               # the schemas the model reads to choose a tool
+agents/                      # one folder per agent: its policy and its worklog
+├── franky/                  # the main chat agent
+│   ├── sample.system_prompt.md  # neutral template; copy to system_prompt.md
+│   ├── system_prompt.md         # live persona (gitignored)
+│   └── worklog/                 # handoff notes; the chat record lives elsewhere
+├── browser/                 # the browsing sub-agent
+│   ├── system_prompt.md
+│   └── worklog/             # one JSONL file per run (gitignored)
+├── coding_agent/            # the coding sub-agent
+│   ├── system_prompt.md
+│   └── worklog/             # one JSONL file per run (gitignored)
+└── cron/                    # the scheduled-jobs agent
+    ├── system_prompt.md
+    └── worklog/
 cron/
 ├── sample.task.json         # committed example schedule
 └── task.json                # the live schedule (gitignored)
@@ -655,8 +664,10 @@ Configuration lives in `config/`; the live schedule lives in `cron/`:
 | --- | --- | --- |
 | `sample.local.json` | a generic template for `local.json` | shows the shape without committing real addresses |
 | `local.json` | this machine's bind address, allowed host names, provider blocks plus the `mainProvider` flag, Google redirect, the chat step budget (`server.max_steps`, default 50), the browser sub-agent's step budget (`server.browser_max_steps`), and the coding sub-agent's step budget (`server.coding_max_steps`, default 100) | local to one deployment, so it is gitignored |
-| `sample.system_prompt.md` | a neutral template for `system_prompt.md` | lets a fresh clone start without committing one deployment's persona |
-| `system_prompt.md` | the policy text sent as the system message | you tune it constantly; kept out of the repo so the persona stays local |
+| `agents/franky/sample.system_prompt.md` | a neutral template for `agents/franky/system_prompt.md` | lets a fresh clone start without committing one deployment's persona |
+| `agents/franky/system_prompt.md` | the policy text sent as the system message | you tune it constantly; kept out of the repo so the persona stays local |
+| `agents/<agent>/system_prompt.md` | a sub-agent's policy (browser, coding_agent, cron) | describes a capability, not one deployment's persona, so it is committed |
+| `agents/<agent>/worklog/` | the full context of each sub-agent run, one JSONL file per run | holds page text, code and test output that must not enter the chat; local to one deployment |
 | `tools.json` | name, description, parameters for each tool | this is the JSON the model reads when choosing |
 | `cron/sample.task.json` | a generic example schedule | the live schedule is personal and stays in `cron/task.json` (gitignored) |
 | `websearch/sample.config.json` | a template with every provider enabled and one selected | shows the shape without committing an API key |
@@ -673,13 +684,13 @@ Start machine-local copies from the templates:
 
 ```bash
 cp config/sample.local.json config/local.json
-cp config/sample.system_prompt.md config/system_prompt.md
+cp agents/franky/sample.system_prompt.md agents/franky/system_prompt.md
 cp cron/sample.task.json cron/task.json
 cp websearch/sample.config.json websearch/config.json   # only if you want web search
 cp browseruse/sample.config.json browseruse/config.json # only if you want browser use
 ```
 
-The system prompt is required: without `config/system_prompt.md` (or a
+The system prompt is required: without `agents/franky/system_prompt.md` (or a
 `--system-prompt` path) startup fails with `ConfigError`.
 
 For values it defines, precedence is CLI flag, then `MINIAGENT_*` environment
@@ -713,7 +724,7 @@ It is re-stamped before **every turn**, not once per process: the server session
 is meant to outlive the terminal and therefore crosses midnight, and a
 conversation that spans two days should not keep insisting on the first one.
 Recomputing is a clock read, so the date needs no scheduler and no repair —
-which is also why `config/system_prompt.md` is never edited at runtime. The date
+which is also why `agents/franky/system_prompt.md` is never edited at runtime. The date
 comes from `miniagent/clock.py`; pass `Agent(..., date_line=lambda: "...")` to
 override it.
 
@@ -817,8 +828,9 @@ of them in the main transcript would poison every later turn. So the tool is a
 **sub-agent**: the custom engine's `browseruse/custom/agent.py` builds a second
 `Agent` with its own toolbox (`browser_navigate`, `browser_click`,
 `browser_type`, …, and `web_search` when configured), its own system prompt
-(`config/browser_prompt.md`), its own transcript and its own step budget. When
-it answers, everything but the summary is discarded. The main agent sees one
+(`agents/browser/system_prompt.md`), its own transcript and its own step budget. When
+it answers, everything but the summary is discarded from the chat; the full
+transcript is kept as a worklog under `agents/browser/worklog/`. The main agent sees one
 tool result of a few lines, with source URLs it can quote — and a last line
 reporting how much context the browser session used before it was thrown away,
 which is visible when the tool result is expanded in the web UI.
@@ -872,7 +884,7 @@ The step budget normally comes from `server.browser_max_steps` in
 `browseruse/config.json` are only defaults for a browser tool built without a
 server config — keep them equal to the main setting to avoid drift. The
 browsing sub-agent is told its budget through `{{max_steps}}` in
-`config/browser_prompt.md`, substituted at build time.
+`agents/browser/system_prompt.md`, substituted at build time.
 
 ### The coding sub-agent
 
@@ -881,12 +893,13 @@ plans and reviews, and a separate agent applies the change, runs the tests,
 and reports back. Its point is context isolation in both directions — the
 sub-agent's file reads and test output never enter the chat's context, and
 the chat's context never enters the sub-agent's; the task and the plan file
-it is given are its entire world. Only its report returns.
+it is given are its entire world. Only its report returns; the full transcript
+is kept in `agents/coding_agent/worklog/`, not in the chat.
 
 It gets the edit-and-test tools (`list_dir`, `read_file`, `write_file`,
 `run_python`, `run_terminal_command`) and nothing else — no browsing, no
 searching, no further sub-agents. It never commits, pushes, or deploys; the
-human reviews the diff. Its policy lives in `config/coding_prompt.md` and its
+human reviews the diff. Its policy lives in `agents/coding_agent/system_prompt.md` and its
 budget in `server.coding_max_steps` (`config/local.json`, default `100`,
 range 1–1000). Without a provider to run it, the tool is simply not offered,
 the same way `web_search` is skipped without a key.

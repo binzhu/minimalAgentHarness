@@ -169,12 +169,14 @@ def run_browser_task(
     start_url: str | None = None,
     extra_tools: Sequence[Tool] = (),
     on_event: Callable[[str, dict[str, Any]], None] | None = None,
+    on_transcript: Callable[[list[dict], str, int, str | None], None] | None = None,
 ) -> str:
     """Browse for one task and return the sub-agent's summary.
 
-    The browser, the tab, and the sub-agent's transcript are all created and
-    discarded here. The returned string is the only thing that reaches the
-    caller's context, which is the entire point.
+    The browser, the tab, and the sub-agent's transcript are discarded here;
+    the returned string is the only thing that reaches the caller's context.
+    `on_transcript` is the escape hatch for a worklog: it receives the full
+    message list before it is dropped, and must not send it to the chat.
     """
     task = str(task or "").strip()
     if not task:
@@ -243,6 +245,11 @@ def run_browser_task(
             used_messages = len(agent.messages)
             used_chars = report.chars
             used_tokens = report.tokens
+            if on_transcript is not None:
+                # The full browsing transcript: page snapshots, clicks, wrong
+                # turns. It goes to the worklog, never to the main chat.
+                on_transcript(result.messages, result.stop_reason,
+                              result.steps, result.error)
 
     if result.stop_reason == "provider_error":
         raise BrowserError(f"the browsing model failed: {result.error}")
