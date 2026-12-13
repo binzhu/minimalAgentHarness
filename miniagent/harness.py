@@ -16,6 +16,7 @@ retries, streaming, persistence, sub-agents, and cost accounting.
 from __future__ import annotations
 
 import json
+import posixpath
 import sys
 import time
 from dataclasses import dataclass, field
@@ -42,6 +43,64 @@ SUMMARY_HEADER = "[summary of the earlier conversation — those messages were c
 # threshold, so it needs no constant of its own.
 LADDOOM_BLOCK_AT = 3
 LADDOOM_STOP_AT = 6
+
+# Per-turn soft budget: when the count of calls to one tool name reaches
+# exactly this number in a turn, a labelled system note is injected into the
+# transcript before that call runs. Soft by design — the call still executes,
+# the note is injected once per tool per turn, and nothing is blocked or
+# stopped here (the doom-loop ladder above owns the hard stops).
+SOFT_BUDGET_AT = 10
+SOFT_BUDGET_NOTE = (
+    "SYSTEM NOTE: you have made {count} calls to {name} this turn. "
+    "You are likely re-searching things you've already ruled out. "
+    "Consolidate what you know and answer, or make a clearly different call."
+)
+
+# Argument keys whose string values are workspace-relative paths, so the
+# doom-loop signature canonicalizes them the way Toolbox._resolve does:
+# "src/app.py" and "./src/app.py" name the same file and must count as the
+# same call.
+PATH_ARGUMENT_KEYS = frozenset({"path", "plan_path"})
+
+
+def _canonical_path(value: str) -> str:
+    """Collapse a leading "./" and normalize, matching Toolbox._resolve.
+
+    Pure string canonicalization: no filesystem access. "src/app.py" and
+    "./src/app.py" both become "src/app.py".
+    """
+    if value.startswith("./"):
+        value = value[2:]
+    return posixpath.normpath(value)
+
+
+def _canonical_arguments(name: str, arguments: str) -> str:
+    """A signature-only canonical form of a tool call's raw arguments.
+
+    Parses the arguments as JSON and, when they parse, sorts dict keys
+    recursively and normalizes known path-bearing arguments with posixpath,
+    then re-serializes deterministically. On any parse failure the raw string
+    is returned untouched: a malformed-arguments call is still one distinct
+    signature, and this must never raise — it runs on every dispatch. The
+    tool itself always receives the ORIGINAL string; this is only for the
+    streak counter.
+    """
+    try:
+        parsed = json.loads(arguments)
+    except (ValueError, TypeError):
+        return arguments
+
+    def canon(node: Any, key: str | None = None) -> Any:
+        if isinstance(node, dict):
+            return {k: canon(v, k) for k, v in node.items()}
+        if isinstance(node, list):
+            return [canon(item) for item in node]
+        if isinstance(node, str) and key in PATH_ARGUMENT_KEYS:
+            return _canonical_path(node)
+        return node
+
+    canonical = canon(parsed)
+    return json.dumps(canonical, sort_keys=True, separators=(",", ":"))
 
 
 def estimate_tokens(chars: int) -> int:
@@ -194,6 +253,9 @@ class Agent:
     # Signatures already issued at least once this turn — the doom-loop ladder's
     # "the model saw the previous result" set. Re-seeded per run().
     _retried: set[tuple[str, str]] = field(default_factory=set, repr=False)
+    # Calls per tool NAME this turn, for the soft budget (SOFT_BUDGET_AT).
+    # Re-seeded per run(), like `_retried`.
+    _name_calls: dict[str, int] = field(default_factory=dict, repr=False)
 
     def __post_init__(self) -> None:
         # The prompt file is what a human edits; the date is appended to a copy
@@ -455,6 +517,7 @@ class Agent:
         # arguments resets that signature's streak.
         streaks: dict[tuple[str, str], int] = {}
         self._retried: set[tuple[str, str]] = set()
+        self._name_calls: dict[str, int] = {}
 
         for step in range(1, self.max_steps + 1):
             # 0. A stop between steps costs nothing to honour: nothing has been
@@ -528,7 +591,27 @@ class Agent:
             #    result must be tied back to its call id, or the model loses
             #    track of which answer belongs to which question.
             for index, call in enumerate(reply.tool_calls):
-                signature = (call.name, call.arguments)
+                # The streak signature uses the canonicalized arguments, so
+                # key order and a leading "./" on a path cannot hide a repeat
+                # from the ladder. The tool itself still gets the raw string.
+                signature = (call.name,
+                             _canonical_arguments(call.name, call.arguments))
+                # Per-turn soft budget: count every dispatch by tool NAME,
+                # including blocked ones. At exactly SOFT_BUDGET_AT, inject a
+                # labelled note into the transcript before the call runs —
+                # once per tool per turn, and the call always runs.
+                name_count = self._name_calls.get(call.name, 0) + 1
+                self._name_calls[call.name] = name_count
+                if name_count == SOFT_BUDGET_AT:
+                    # Labelled like the summary header, so a page reading the
+                    # transcript can tell it from what the user or the model
+                    # said.
+                    self.messages.append({
+                        "role": "user",
+                        "content": SOFT_BUDGET_NOTE.format(
+                            count=name_count, name=call.name),
+                        "time": time.time(),
+                    })
                 if signature not in self._retried:
                     # First (or first-after-a-change) issue of this call this
                     # turn: run it and seed the streak at 1.

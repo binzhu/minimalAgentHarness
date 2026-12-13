@@ -174,6 +174,93 @@ def main() -> int:
     check(failures, len(toolbox.calls) == 4,
           f"every call ran on its first repeat, got {len(toolbox.calls)}")
 
+    # -- TWEAK 1a: path spelling does not hide a streak -------------------- #
+    print("normalization: ./src/app.py and src/app.py are the same call")
+    provider = Mixed([("tick", json.dumps({"path": "src/app.py"})),
+                      ("tick", json.dumps({"path": "./src/app.py"})),
+                      ("tick", json.dumps({"path": "./src/app.py"})),
+                      None])
+    toolbox = CountingToolbox()
+    agent = Agent(provider=provider, toolbox=toolbox,
+                  system_prompt="You are a test agent.", max_steps=50)
+    events, result = run(agent)
+    warnings = [e for e in events if e[0] == "loop_warning"]
+    check(failures, [w[1]["count"] for w in warnings] == [2, 3],
+          f"the path spelling variants share one streak (observe, block), got "
+          f"{[w[1]['count'] for w in warnings]}")
+    ran = [c for c in toolbox.calls if c[0] == "tick"]
+    check(failures, len(ran) == 2,
+          f"only the first two spellings ran, got {len(ran)}")
+    check(failures, [c[1] for c in ran]
+          == [json.dumps({"path": "src/app.py"}),
+              json.dumps({"path": "./src/app.py"})],
+          f"the tool still receives the original argument strings: {ran}")
+    check(failures, result.stop_reason == "final_answer",
+          f"the turn still finished normally, got {result.stop_reason}")
+
+    # -- TWEAK 1b: JSON key order does not hide a streak ------------------- #
+    print("normalization: reordered JSON keys are the same call")
+    provider = Mixed([("tick", '{"a": 1, "b": 2}'),
+                      ("tick", '{"b": 2, "a": 1}'),
+                      ("tick", '{"b": 2, "a": 1}'),
+                      ("tick", '{"b": 2, "a": 1}'),
+                      ("tick", '{"b": 2, "a": 1}'),
+                      ("tick", '{"b": 2, "a": 1}'),
+                      None])
+    toolbox = CountingToolbox()
+    agent = Agent(provider=provider, toolbox=toolbox,
+                  system_prompt="You are a test agent.", max_steps=50)
+    events, result = run(agent)
+    check(failures, result.stop_reason == "doom_loop",
+          f"the reordered keys tripped the ladder, got {result.stop_reason}")
+    stop_at = [w for w in events if w[0] == "loop_warning"
+               and w[1]["action"] == "stop"]
+    check(failures, len(stop_at) == 1 and stop_at[0][1]["count"] == 6,
+          "the streak reached the stop threshold across the reordering")
+
+    # -- TWEAK 1c: non-JSON arguments never crash the signature ------------ #
+    print("normalization: non-JSON arguments fall back to the raw string")
+    provider = Repeater(name="tick", arguments="not json at all {")
+    toolbox = CountingToolbox()
+    agent = Agent(provider=provider, toolbox=toolbox,
+                  system_prompt="You are a test agent.", max_steps=50)
+    events, result = run(agent)
+    check(failures, result.stop_reason == "doom_loop",
+          f"the raw-string ladder still works for malformed JSON, got "
+          f"{result.stop_reason}")
+    check(failures, [c[1] for c in toolbox.calls] == ["not json at all {"] * 2,
+          "the tool received the raw arguments untouched")
+
+    # -- TWEAK 2: per-tool-name soft budget -------------------------------- #
+    print("soft budget: 10 different calls to one tool, one note, no stop")
+    args = [{"i": i} for i in range(12)]
+    provider = Mixed([("tick", json.dumps(a)) for a in args] + [None])
+    toolbox = CountingToolbox()
+    agent = Agent(provider=provider, toolbox=toolbox,
+                  system_prompt="You are a test agent.", max_steps=50)
+    events, result = run(agent)
+    notes = [m for m in agent.messages
+             if m.get("role") == "user"
+             and "SYSTEM NOTE" in str(m.get("content", ""))]
+    check(failures, len(notes) == 1,
+          f"exactly one soft-budget note was injected, got {len(notes)}")
+    check(failures, bool(notes) and "10 calls to tick" in notes[0]["content"],
+          "the note names the tool and the count of 10")
+    note_at = agent.messages.index(notes[0])
+    tenth = next(i for i, m in enumerate(agent.messages)
+                 if m.get("role") == "tool" and "i\": 9" in str(m.get("content", "")))
+    check(failures, note_at < tenth,
+          "the note precedes the 10th tool result in the transcript")
+    check(failures, result.stop_reason == "final_answer",
+          f"the turn still ends normally, got {result.stop_reason}")
+    check(failures, len(toolbox.calls) == 12,
+          f"every call ran (soft budget never blocks), got {len(toolbox.calls)}")
+    wire_notes = [m for m in agent._wire_messages()
+                  if m.get("role") == "user"
+                  and "SYSTEM NOTE" in str(m.get("content", ""))]
+    check(failures, len(wire_notes) == 1,
+          "the note reaches the model on the wire exactly once")
+
     print()
     if failures:
         print(f"FAIL: {len(failures)} check(s) failed")
