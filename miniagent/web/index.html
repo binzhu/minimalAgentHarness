@@ -271,6 +271,40 @@
   .effort-pop .row { display: flex; align-items: center; justify-content: space-between; }
   .effort-pop .lvl { color: var(--text); font-weight: 600; }
   .effort-pop .hintline { font-size: .7rem; }
+  .cam-wrap { position: relative; display: inline-flex; }
+  .cam-pop {
+    position: absolute; bottom: calc(100% + .45rem); left: 0; z-index: 30;
+    display: flex; flex-direction: column; gap: .15rem;
+    min-width: 10rem; padding: .35rem;
+    background: #171a22; border: 1px solid var(--line); border-radius: .55rem;
+    box-shadow: 0 .5rem 1.4rem rgba(0, 0, 0, .45);
+    font-size: .85rem;
+  }
+  .cam-pop[hidden] { display: none; }
+  .cam-pop button {
+    display: flex; align-items: center; gap: .5rem; width: 100%;
+    padding: .45rem .55rem; border: 0; border-radius: .4rem;
+    background: transparent; color: var(--text); font: inherit;
+    text-align: left; cursor: pointer;
+  }
+  .cam-pop button:hover { background: #232838; }
+  .clip-pop {
+    position: absolute; bottom: calc(100% + .45rem); left: 0; z-index: 30;
+    display: flex; flex-direction: column; gap: .15rem;
+    min-width: 12rem; padding: .35rem;
+    background: #171a22; border: 1px solid var(--line); border-radius: .55rem;
+    box-shadow: 0 .5rem 1.4rem rgba(0, 0, 0, .45);
+    font-size: .85rem;
+  }
+  .clip-pop[hidden] { display: none; }
+  .clip-pop button {
+    display: flex; align-items: center; gap: .5rem; width: 100%;
+    padding: .45rem .55rem; border: 0; border-radius: .4rem;
+    background: transparent; color: var(--text); font: inherit;
+    text-align: left; cursor: pointer;
+  }
+  .clip-pop button:hover { background: #232838; }
+  .composer-wrap { position: relative; }
   #hint { color: var(--dim); font-size: .8rem; }
   button {
     font: inherit; padding: .35rem .9rem; border-radius: .45rem; cursor: pointer;
@@ -295,8 +329,15 @@
 </div>
 <form id="compose" autocomplete="off">
   <div id="thumbs" class="thumbs" hidden></div>
-  <textarea id="text" rows="2"
-            placeholder="message — Enter to send, Shift+Enter for a newline, paste an image"></textarea>
+  <div class="composer-wrap">
+    <textarea id="text" rows="2"
+              placeholder="message — Enter to send, Shift+Enter for a newline, paste an image"></textarea>
+    <!-- Offered when the composer is focused and the clipboard holds an
+         image; tapping it attaches the clipboard image like a paste would. -->
+    <div id="clipPop" class="clip-pop" role="menu" aria-label="clipboard image" hidden>
+      <button id="clipAttach" type="button" role="menuitem">📎 Attach clipboard image</button>
+    </div>
+  </div>
   <div class="bar">
     <span class="left">
       <!-- One conversation-wide setting, kept on the server so every window
@@ -319,10 +360,17 @@
       <span id="hint"></span>
     </span>
     <span class="actions">
-      <!-- The camera is the same file picker with `capture`: on a phone it opens
-           the rear camera, on a desktop it is just another picker. Ask before
-           getUserMedia — this needs no permission and works over plain http. -->
-      <button id="camera" class="ghost" type="button" title="take a photo">📷</button>
+      <!-- The camera button opens a small menu: take a photo (rear camera)
+           or pick from the photo library. The two inputs differ only by the
+           `capture` attribute; the OS handles both. -->
+      <span class="cam-wrap">
+        <button id="camera" class="ghost" type="button" aria-haspopup="menu"
+                aria-expanded="false" title="photo or library">📷</button>
+        <div id="camPop" class="cam-pop" role="menu" aria-label="add a photo" hidden>
+          <button id="camShot" type="button" role="menuitem">📷 Take a photo</button>
+          <button id="camLib" type="button" role="menuitem">🖼️ Photo library</button>
+        </div>
+      </span>
       <button id="mode" class="ghost" type="button" hidden
               title="how a PDF or Office file is read">docs: auto</button>
       <button id="attach" class="ghost" type="button"
@@ -337,6 +385,7 @@
   <input id="file" type="file" multiple hidden
          accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx">
   <input id="shot" type="file" accept="image/*" capture="environment" hidden>
+  <input id="shotLib" type="file" accept="image/*" hidden>
 </form>
 <script src="/markdown.js"></script>
 <script src="/app.js"></script>

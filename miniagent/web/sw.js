@@ -7,7 +7,7 @@
    untouched: a cached answer there is a wrong answer, and an EventSource that
    a worker answers from disk never reconnects to the conversation. */
 
-const CACHE = "miniagent-shell-v8";
+const CACHE = "miniagent-shell-v13";
 const SHELL = [
   "/",
   "/app.js",
@@ -43,6 +43,25 @@ self.addEventListener("activate", (event) => {
 
 self.addEventListener("fetch", (event) => {
   const request = event.request;
+  // Share target: the OS posts a shared image (e.g. a screenshot) to the
+  // installed app at /?share=1. Read the form, stash the file in a cache the
+  // page reads on load, then redirect to a clean URL.
+  if (request.method === "POST" && new URL(request.url).searchParams.get("share") === "1") {
+    event.respondWith((async () => {
+      try {
+        const form = await request.formData();
+        const file = form.get("file");
+        if (file instanceof File) {
+          const cache = await caches.open("miniagent-shared");
+          await cache.put("/__shared_file", new Response(file));
+        }
+      } catch (err) {
+        // A malformed share is dropped silently.
+      }
+      return Response.redirect("/?shared=1", 303);
+    })());
+    return;
+  }
   if (request.method !== "GET") return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;

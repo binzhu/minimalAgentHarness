@@ -39,8 +39,14 @@
   const thumbsEl = document.getElementById("thumbs");
   const attachBtn = document.getElementById("attach");
   const cameraBtn = document.getElementById("camera");
+  const camPop = document.getElementById("camPop");
+  const camShotBtn = document.getElementById("camShot");
+  const camLibBtn = document.getElementById("camLib");
   const fileInput = document.getElementById("file");
   const shotInput = document.getElementById("shot");
+  const shotLibInput = document.getElementById("shotLib");
+  const clipPop = document.getElementById("clipPop");
+  const clipAttachBtn = document.getElementById("clipAttach");
   const modeBtn = document.getElementById("mode");
   const effortBtn = document.getElementById("effort");
   const effortLabel = document.getElementById("effortLabel");
@@ -654,6 +660,60 @@
       for (const node of renderGroup(group)) append(node);
     }
   }
+
+  // -- share-target registration diagnostic ---------------------------------
+  // Share targets only work if the browser registered them at install time.
+  // This logs what the page's registration actually holds, so a missing share
+  // target can be told apart from a browser that never registered one. Visit
+  // the page with #sharedebug in the URL to print it to the console.
+  async function shareDebug() {
+    if (!location.hash.includes("sharedebug")) return;
+    const lines = [];
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      lines.push("registration: " + (reg ? "yes, scope " + reg.scope : "none"));
+      if (reg) {
+        const man = await fetch("/manifest.webmanifest", { cache: "no-store" });
+        const data = await man.json();
+        lines.push("manifest share_target: " +
+                   JSON.stringify(data.share_target || null));
+        lines.push("manifest start_url: " + data.start_url);
+        lines.push("manifest scope: " + data.scope);
+      }
+      lines.push("secure context: " + window.isSecureContext);
+      lines.push("UserAgent: " + navigator.userAgent);
+    } catch (err) {
+      lines.push("diagnostic failed: " + err);
+    }
+    console.log("[sharedebug]\n" + lines.join("\n"));
+    hint(lines.join(" · "));
+  }
+  shareDebug();
+
+  // -- shared files (installed app) ---------------------------------------- //
+
+  // The manifest registers a share target: sharing an image (e.g. a screenshot)
+  // to the installed app POSTs a multipart form to /?share=1, which the service
+  // worker intercepts, stashes the file, and redirects here. Reading it back is
+  // a cache entry the worker wrote. A browser tab that is not the installed app
+  // never sees these launches.
+  async function takeSharedFile() {
+    const params = new URLSearchParams(location.search);
+    if (params.get("shared") !== "1") return;
+    history.replaceState(null, "", location.pathname);
+    if (!("caches" in window)) return;
+    try {
+      const cache = await caches.open("miniagent-shared");
+      const response = await cache.match("/__shared_file");
+      if (!response) return;
+      await cache.delete("/__shared_file");
+      const file = await response.file ? await response.file() : null;
+      if (file) await addAttachments([file]);
+    } catch (err) {
+      // A stale or unreadable entry is not worth a visible error.
+    }
+  }
+  takeSharedFile();
 
   // -- scroll-back -------------------------------------------------------- //
 
@@ -1519,7 +1579,34 @@
   });
 
   attachBtn.addEventListener("click", () => fileInput.click());
-  cameraBtn.addEventListener("click", () => shotInput.click());
+  // The camera button opens a small menu: rear camera or photo library. The
+  // menu closes on selection, an outside click, or Escape — same pattern as
+  // the effort popup.
+  function setCamPop(open) {
+    camPop.hidden = !open;
+    cameraBtn.setAttribute("aria-expanded", String(open));
+  }
+  cameraBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    setCamPop(camPop.hidden);
+  });
+  camShotBtn.addEventListener("click", () => {
+    setCamPop(false);
+    shotInput.click();
+  });
+  camLibBtn.addEventListener("click", () => {
+    setCamPop(false);
+    shotLibInput.click();
+  });
+  document.addEventListener("click", (event) => {
+    if (!camPop.hidden && !camPop.contains(event.target)
+            && event.target !== cameraBtn) {
+      setCamPop(false);
+    }
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !camPop.hidden) setCamPop(false);
+  });
 
   logoutBtn.addEventListener("click", async () => {
     try {
@@ -1533,7 +1620,7 @@
     signedOut();
   });
 
-  for (const input of [fileInput, shotInput]) {
+  for (const input of [fileInput, shotInput, shotLibInput]) {
     input.addEventListener("change", () => {
       const chosen = [...input.files];
       input.value = "";   // picking the same file twice must still fire
@@ -1550,6 +1637,56 @@
       (file.type || "").startsWith("image/"))) return;
     event.preventDefault();
     addAttachments(files);
+  });
+
+  // Focusing the composer checks the clipboard for an image and offers to
+  // attach it. clipboard.read() needs a secure context (the site is HTTPS)
+  // and may ask the user once for permission; where it is unavailable or
+  // denied this is a silent no-op — pasting still works exactly as before.
+  let clipCheckedAt = 0;
+  function setClipPop(open) {
+    clipPop.hidden = !open;
+  }
+  async function checkClipboardImage() {
+    const now = Date.now();
+    if (now - clipCheckedAt < 3000) return;   // do not spam the permission
+    clipCheckedAt = now;
+    if (!navigator.clipboard || !navigator.clipboard.read) return;
+    let items;
+    try {
+      items = await navigator.clipboard.read();
+    } catch (err) {
+      return;   // denied or unsupported — stay quiet
+    }
+    for (const item of items || []) {
+      const mime = (item.types || []).find((type) => type.startsWith("image/"));
+      if (!mime) continue;
+      try {
+        const blob = await item.getType(mime);
+        clipBlob = blob;
+        setClipPop(true);
+      } catch (err) {
+        // Type unreadable — treat as no image.
+      }
+      return;
+    }
+  }
+  let clipBlob = null;
+  textEl.addEventListener("focus", () => { checkClipboardImage(); });
+  textEl.addEventListener("pointerdown", () => { checkClipboardImage(); });
+  clipAttachBtn.addEventListener("click", async () => {
+    setClipPop(false);
+    const blob = clipBlob;
+    clipBlob = null;
+    if (!blob) return;
+    const file = new File([blob], "clipboard-image.png", { type: blob.type });
+    await addAttachments([file]);
+  });
+  document.addEventListener("click", (event) => {
+    if (!clipPop.hidden && !clipPop.contains(event.target)) setClipPop(false);
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !clipPop.hidden) setClipPop(false);
   });
 
   // auto \u2192 text \u2192 image \u2192 auto: the server's per-page verdict, or the
