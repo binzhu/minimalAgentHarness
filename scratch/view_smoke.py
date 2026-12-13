@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -82,9 +83,9 @@ def main() -> int:
                 request.add_header(key, value)
             try:
                 with urllib.request.urlopen(request, timeout=15) as response:
-                    return response.status, response.read()
+                    return response.status, response.read(), response.headers
             except urllib.error.HTTPError as exc:
-                return exc.code, exc.read()
+                return exc.code, exc.read(), exc.headers
 
         # Upload a markdown file as the operator.
         data = base64.b64encode(b"# Smoke\n\nhello viewer\n").decode()
@@ -98,21 +99,34 @@ def main() -> int:
         doc_id = payload["attachment"]["id"]
         print("uploaded:", doc_id, payload["attachment"]["mime"])
 
-        code, body = get(f"/view/{doc_id}")
+        code, body, _hdrs = get(f"/view/{doc_id}")
         assert code == 200, f"/view -> {code}"
         page = body.decode()
         assert "{{" not in page, "leftover token"
         assert 'href="/"' in page, "no brand link"
         assert "smoke.md" in page, "no filename"
         assert doc_id in page, "no doc id"
+        # The CSP is script-src 'self': an inline <script> would never run,
+        # so every script tag on the page must carry a src.
+        assert "<script>" not in page, "inline script without src"
+        for match in re.finditer(r"<script\b[^>]*>", page):
+            assert "src=" in match.group(0), f"inline script: {match.group(0)}"
+        assert '<script src="/view.js"' in page, "view.js not referenced"
         print("/view ok:", len(page), "bytes")
 
-        code, body = get(f"/view/{'0' * 16}")
+        code, body, hdrs = get("/view.js")
+        assert code == 200, f"/view.js -> {code}"
+        mime = (hdrs.get("Content-Type") or "").split(";")[0].strip()
+        assert mime == "text/javascript", f"/view.js mime -> {mime}"
+        assert b"document.currentScript.dataset" in body, "view.js body wrong"
+        print("/view.js ok:", mime)
+
+        code, body, _hdrs = get(f"/view/{'0' * 16}")
         assert code == 404, f"unknown /view -> {code}"
         assert json.loads(body).get("error") == "not_found"
         print("/view unknown id -> 404 ok")
 
-        code, body = get(f"/file/{doc_id}")
+        code, body, _hdrs = get(f"/file/{doc_id}")
         assert code == 200, f"/file -> {code}"
         assert body == b"# Smoke\n\nhello viewer\n"
         print("/file ok")

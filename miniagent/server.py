@@ -95,6 +95,7 @@ def _ui_text(name: str) -> str:
 WEB_ASSETS = {
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/markdown.js": ("markdown.js", "text/javascript; charset=utf-8"),
+    "/view.js": ("view.js", "text/javascript; charset=utf-8"),
     # The installed-app trio. The manifest and icons are what make the page
     # installable; `sw.js` is served from the root so its scope is the whole
     # site (a worker under `/icons/` would only control that folder).

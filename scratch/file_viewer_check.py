@@ -175,7 +175,13 @@ def test_route(root: Path) -> None:
         check("page shows filename", "notes.md" in page)
         check("page carries doc id", doc_id in page)
         check("page has no leftover tokens", "{{" not in page)
-        check("page fetches /file route", "/file/" in page)
+        # The fetch logic lives in the external view.js (the CSP forbids
+        # inline scripts), so the page must reference it and view.js must
+        # build the /file/<id> route.
+        check("page references external view.js", '<script src="/view.js"' in page)
+        js_code, _js_headers, js_body = get("/view.js")
+        check("/view.js answers 200", js_code == 200, f"got {js_code}")
+        check("view.js fetches /file route", b"/file/" in js_body)
 
         code, _headers, body = get(f"/view/{'0' * 16}")
         check("unknown doc id is 404", code == 404, f"got {code}")
