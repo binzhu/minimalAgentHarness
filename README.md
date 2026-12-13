@@ -867,9 +867,12 @@ avoids a screenshot plus an extra model request. Telemetry is forced off, and
 the agent's workspace is a temporary directory deleted at the end of the call.
 
 The step budget normally comes from `server.browser_max_steps` in
-`config/local.json` (default `30`, range 1–100). That one value overrides the
-`max_steps` of whichever engine is selected, so the two engine blocks above
-are only defaults for a browser tool built without a server config.
+`config/local.json` (default `30`, range 1–1000). That one value overrides the
+`max_steps` of whichever engine is selected, so the two engine blocks in
+`browseruse/config.json` are only defaults for a browser tool built without a
+server config — keep them equal to the main setting to avoid drift. The
+browsing sub-agent is told its budget through `{{max_steps}}` in
+`config/browser_prompt.md`, substituted at build time.
 
 ### The coding sub-agent
 

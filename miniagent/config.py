@@ -172,7 +172,7 @@ def load_local_config(path: str | Path | None = None) -> LocalConfig:
     max_steps = _optional_int(server, "max_steps", "server", target,
                               minimum=1, maximum=1000)
     browser_steps = _optional_int(server, "browser_max_steps", "server",
-                                 target, minimum=1, maximum=100)
+                                 target, minimum=1, maximum=1000)
     coding_steps = _optional_int(server, "coding_max_steps", "server",
                                  target, minimum=1, maximum=1000)
 

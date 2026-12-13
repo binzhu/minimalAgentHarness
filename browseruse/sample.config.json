@@ -29,13 +29,16 @@
 
   "custom": {
     // max_steps: the browsing sub-agent's budget before it reports what it has.
+    // This file's values are defaults only: when the tool is built through the
+    // server, server.browser_max_steps in config/local.json overrides both
+    // max_steps below, so keep them equal to that setting to avoid drift.
     // max_page_chars: how much page text one snapshot may carry.
     //
     // user_agent: "" keeps Chrome's own. Setting a normal Chrome UA is useful
     // when a site serves different markup to a headless browser. It does not
     // defeat a server-side block such as Google's "unusual traffic" page.
     // headers: extra HTTP headers on every request, e.g. Accept-Language.
-    "max_steps": 8,
+    "max_steps": 100,
     "max_page_chars": 6000,
     "user_agent": "",
     "headers": {}
@@ -51,7 +54,7 @@
     // Set them to browse with a different (for example cheaper) model. For a
     // local OpenAI-compatible server, api_key can be any non-empty string
     // unless that server is configured with its own key.
-    "max_steps": 30,
+    "max_steps": 100,
     "timeout_seconds": 600,
     "use_vision": false,
     "judge": false,

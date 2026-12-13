@@ -294,6 +294,10 @@ def _browser_tool(
     if provider_factory is None:
         return None
     prompt = load_text(DEFAULT_BROWSER_PROMPT_PATH)
+    # The prompt quotes the budget through `{{max_steps}}`, substituted here —
+    # the same pattern the main system prompt uses — so the sub-agent knows the
+    # room it has instead of discovering the limit by hitting it.
+    prompt = prompt.replace("{{max_steps}}", str(browser_max_steps))
     # The browsing agent may search for a page to open before it opens one.
     search = box.get("web_search")
 
