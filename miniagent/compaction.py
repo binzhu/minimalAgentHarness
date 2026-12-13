@@ -208,8 +208,11 @@ class Compactor:
         cut = self._tail_start(messages, start)
         if cut is None:
             return None
+        # A failed turn stays in the record but never reaches the model, so it
+        # must not enter the summary either: skip messages flagged `failed`
+        # (set when a turn errors) exactly as `Agent.context_messages` does.
         dropped = [message for message in messages[start:cut]
-                   if not is_summary(message)]
+                   if not is_summary(message) and not message.get("failed")]
         if not dropped:
             return None
 
@@ -222,15 +225,22 @@ class Compactor:
             entry = self.archive.write_segment(dropped, summary)
             segment = entry["seq"] if entry else None
 
-        tokens_before = tokens_before or _estimate(messages[start:], self.counter,
+        # The counts describe the *context* — what the model saw and will see
+        # — and a failed turn is not part of that context, so it is measured
+        # out of every figure here.
+        window_before = [message for message in messages[start:]
+                         if not message.get("failed")]
+        window_after = [message for message in messages[cut:]
+                        if not message.get("failed")]
+        tokens_before = tokens_before or _estimate(window_before, self.counter,
                                                    self.overhead_tokens)
         # Latest summary only: the new one replaces earlier summaries on the
         # wire. Earlier ones stay on disk and in their sealed segments. The
         # before/after counts are the size of the *context*, not the record.
-        before = 1 + len(messages) - start
-        after = 2 + len(messages) - cut
+        before = 1 + len(window_before)
+        after = 2 + len(window_after)
         tokens_after = self.counter.count(SUMMARY_HEADER + summary)
-        tokens_after += _estimate(messages[cut:], self.counter, self.overhead_tokens)
+        tokens_after += _estimate(window_after, self.counter, self.overhead_tokens)
         return Compaction(
             before=before,
             after=after,

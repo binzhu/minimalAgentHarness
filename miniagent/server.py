@@ -860,6 +860,9 @@ class Handler(BaseHTTPRequestHandler):
             since = int(parse_qs(query).get("since", ["0"])[0])
         except ValueError:
             since = 0
+        # Keep the `since` beside the subscriber so a gap sent down this
+        # stream can be logged with the point the client was trying to follow.
+        since_at_subscribe = since
         sub = self.session.subscribe(since)
 
         self.send_response(200)
@@ -880,6 +883,8 @@ class Handler(BaseHTTPRequestHandler):
                 records, gap = sub.next_batch(HEARTBEAT)
                 if gap is not None:
                     record = {"seq": gap, "event": "gap"}
+                    log(f"events: gap sent to subscriber (resume at "
+                        f"seq {gap}, subscribed since {since_at_subscribe})")
                     self.wfile.write(
                         f"event: gap\ndata: {json.dumps(record)}\n\n".encode("utf-8")
                     )

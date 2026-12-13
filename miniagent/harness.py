@@ -240,6 +240,11 @@ class Agent:
             head = [{"role": "system", "content": self.system_prompt}]
             start = max(0, min(self.context_start, len(messages)))
         window = messages[start:]
+        # A failed turn stays in the record (the transcript keeps everything)
+        # but never reaches the model: its messages are flagged when the turn
+        # errors and every consumer of the window — the wire, the context
+        # report, the compaction trigger — derives from this list.
+        window = [message for message in window if not message.get("failed")]
         if self.summary:
             return head + [{"role": "user",
                             "content": SUMMARY_HEADER + self.summary}] + window
@@ -328,13 +333,15 @@ class Agent:
         wire: list[dict] = []
         for message in self.context_messages():
             # `time` is for the transcript and the UI; the model must never see
-            # a field its API does not define.
-            # `time` is for the transcript and the UI; the model must never see
             # a field its API does not define. `reasoning` is stored for the
             # page to replay but is never sent back: providers treat the
             # thinking channel as output-only.
+            # `name` on a tool message is display-only (the page labels the
+            # bubble); no provider defines a name field there.
+            role = message.get("role")
             clean = {key: value for key, value in message.items()
-                     if key not in ("time", "reasoning")}
+                     if key not in ("time", "reasoning")
+                     and not (key == "name" and role == "tool")}
             # An assistant message with no text and no tool calls is not a
             # message any chat endpoint takes back: Ollama answers
             # `content: null` with HTTP 400 ("invalid message content type:
@@ -471,7 +478,8 @@ class Agent:
                 self.messages.append(reply_message)
             self._emit("assistant", step=step, content=reply.content,
                        reasoning=reply.reasoning,
-                       tool_calls=[tc.name for tc in reply.tool_calls],
+                       tool_calls=[{"name": tc.name, "arguments": tc.arguments}
+                                   for tc in reply.tool_calls],
                        time=reply_message["time"])
 
             # 1b. A stop that arrived while the model was answering. The text
@@ -512,7 +520,11 @@ class Agent:
                     last_signature = signature
 
                 self.messages.append(
-                    {"role": "tool", "tool_call_id": call.id, "content": result}
+                    # `name` is display-only: the page draws the tool result as
+                    # "NAME · result" live and after a reload. `_wire_messages`
+                    # strips it, so the provider never sees it.
+                    {"role": "tool", "tool_call_id": call.id, "content": result,
+                     "name": call.name}
                 )
                 self._emit("tool_result", step=step, name=call.name, result=result)
 

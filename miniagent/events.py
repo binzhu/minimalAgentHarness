@@ -18,7 +18,7 @@ from typing import Any
 
 # Events kept for replay. A reattaching client asks for everything after the
 # sequence number it last saw; if that point has aged out it gets a `gap`.
-RING_SIZE = 2000
+RING_SIZE = 10000
 
 # Per-client backlog before we start dropping the oldest events. A client that
 # stops reading must never stall the agent.

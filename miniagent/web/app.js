@@ -523,6 +523,24 @@
   // One message as one node, or nothing for a role the page does not draw.
   // The live window and an archived segment go through this same path, so a
   // page loaded from the archive looks like the conversation did.
+  // One tool call as a collapsed block: `→ name` as the summary, and the
+  // arguments (a raw JSON string) pretty-printed in the body. Arguments that
+  // do not parse are shown raw rather than dropped; empty arguments leave the
+  // block with just the summary line. Used by both renderMessage (reload) and
+  // the live assistant handler.
+  function toolCallBlock(name, argumentsRaw) {
+    let args = String(argumentsRaw || "");
+    try {
+      args = JSON.stringify(JSON.parse(args), null, 2);
+    } catch (err) {
+      // Not valid JSON — keep the raw string so nothing is lost.
+    }
+    const details = el("details", "tool");
+    details.append(el("summary", "call", "→ " + name));
+    if (args) details.append(el("pre", null, args));
+    return details;
+  }
+
   function renderMessage(message) {
     if (message.role === "user") {
       const parts = partsOf(message.content);
@@ -547,22 +565,93 @@
         box.append(details);
       }
       if (message.content) box.append(markdownBlob(message.content).node);
+      // Stored tool calls: each becomes a collapsed block whose body is the
+      // pretty-printed arguments — the same builder the live turn uses.
+      if (Array.isArray(message.tool_calls) && message.tool_calls.length) {
+        // Same `.tools` grouping the live turn uses, so a reload matches it.
+        const tools = el("div", "tools");
+        for (const call of message.tool_calls) {
+          const name = (call && call.function && call.function.name) || "tool";
+          const raw = call && call.function ? call.function.arguments : "";
+          tools.append(toolCallBlock(name, raw));
+        }
+        box.append(tools);
+      }
       stamp(box, message.time);
       return box;
     }
     if (message.role === "tool") {
-      return toolBlock("tool result", message.content);
+      return toolBlock((message.name || "tool") + " · result", message.content);
     }
     return null;
+  }
+
+  // Tool results are stored as their own messages (role "tool"), but the live
+  // view accumulates them inside the assistant message's .tools container.
+  // This pass groups each run of consecutive tool messages into its preceding
+  // assistant message so a reload looks structurally identical to the live
+  // turn. A tool message with no preceding assistant stays its own group and
+  // renders standalone (defensive; should not happen).
+  function groupToolResults(messages) {
+    const groups = [];
+    for (const message of messages || []) {
+      const last = groups[groups.length - 1];
+      if (message && message.role === "tool" && last &&
+          last.message && last.message.role === "assistant") {
+        last.tools.push(message);
+        continue;
+      }
+      groups.push({ message, tools: [] });
+    }
+    return groups;
+  }
+
+  // The assistant box's .tools container, built by renderMessage's assistant
+  // branch. If the message had no tool_calls there is none yet; create one,
+  // inserted before the stamp so the stamp stays the last child.
+  function toolsContainer(box) {
+    for (const child of Array.from(box.children)) {
+      if (child.classList && child.classList.contains("tools")) return child;
+    }
+    let stampEl = null;
+    for (const child of Array.from(box.children)) {
+      if (child.classList && child.classList.contains("stamp")) stampEl = child;
+    }
+    const tools = el("div", "tools");
+    if (stampEl) box.insertBefore(tools, stampEl);
+    else box.append(tools);
+    return tools;
+  }
+
+  // One group as DOM nodes: the message's own node, with any grouped tool
+  // results folded into its .tools container. If the message drew nothing,
+  // its tool results fall back to standalone blocks.
+  function renderGroup(group) {
+    const nodes = [];
+    const node = renderMessage(group.message);
+    if (!node) {
+      for (const tool of group.tools) {
+        const toolNode = renderMessage(tool);
+        if (toolNode) nodes.push(toolNode);
+      }
+      return nodes;
+    }
+    if (group.tools.length) {
+      const tools = toolsContainer(node);
+      for (const tool of group.tools) {
+        tools.append(toolBlock((tool.name || "tool") + " · result", tool.content));
+      }
+    }
+    nodes.push(node);
+    return nodes;
   }
 
   function renderTranscript(messages) {
     // The record is drawn whole. Kept for compatibility with a page that has
     // loaded an archived page: those stay above the live part.
     log.replaceChildren(historyTop, ...historyNodes());
-    for (const message of messages) {
-      const node = renderMessage(message);
-      if (node) append(node);
+    for (const group of groupToolResults(messages)) {
+      for (const node of renderGroup(group)) append(node);
     }
   }
 
@@ -601,9 +690,8 @@
 
   function renderSegment(segment) {
     const nodes = [el("div", "note history-label", rangeText(segment))];
-    for (const message of segment.messages || []) {
-      const node = renderMessage(message);
-      if (node) nodes.push(node);
+    for (const group of groupToolResults(segment.messages || [])) {
+      for (const node of renderGroup(group)) nodes.push(node);
     }
     return nodes;
   }
@@ -715,8 +803,12 @@
       }
       if (drew) stopTyping();
       turn.lastAssistant = ev.content || "";
-      for (const name of ev.tool_calls || []) {
-        turn.tools.append(el("div", "call", "→ " + name));
+      for (const tc of ev.tool_calls || []) {
+        // A mid-deployment page or an old cached shell may still see the
+        // plain-string shape; handle both.
+        const name = (typeof tc === "string") ? tc : (tc.name || "tool");
+        const args = (typeof tc === "string") ? "" : (tc.arguments || "");
+        turn.tools.append(toolCallBlock(name, args));
       }
       // Step boundary: the next step streams into its own answer fragment.
       turn.stepStreamed = false;
@@ -793,16 +885,15 @@
         turn.box.remove();
       }
       turn = null;
-      // A failed turn is rolled back on the server, so what is on screen is no
-      // longer what the transcript holds; re-read rather than patch it up.
-      // The error event that arrived just before this one is part of what the
-      // re-read replaces, so pass it along to be drawn after the transcript.
-      // A provider failure's raw text is a URL and a socket exception; that is
-      // in the server log now, and the chat gets a sentence a person can read.
+      // A failed turn stays in the transcript (flagged, so the model never
+      // sees it), so there is nothing to re-read: the page is append-only and
+      // the error sentence is simply appended. A provider failure's raw text
+      // is a URL and a socket exception; that is in the server log now, and
+      // the chat gets a sentence a person can read.
       if (!ev.ok) {
-        resync(ev.stop_reason === "provider_error"
+        append(el("div", "msg error", ev.stop_reason === "provider_error"
           ? "Model provider failed."
-          : ev.error);
+          : (ev.error || "the turn did not finish")));
       }
     },
 
@@ -833,6 +924,13 @@
     },
 
     gap() {
+      // The replay ring aged past this window's position. While a turn is
+      // running the page must stay append-only: the stream keeps running and
+      // the seq dedupe in openStream makes any later replay safe, so nothing
+      // is redrawn — a resync here used to wipe the in-progress bubble.
+      // Between turns a gap still means the page lost the thread, and a
+      // re-read is the way back to the server's state.
+      if (busy) return;
       resync();
     },
 
@@ -921,10 +1019,17 @@
   }
 
   // The only way back to the server's state: read the transcript, then listen
-  // from where it says to start. Used on load, after a gap, after a rolled-back
-  // turn, and when the stream drops (a restarted server reuses sequence numbers).
+  // from where it says to start. Used on load, after a gap while idle, and
+  // when the stream drops (a restarted server reuses sequence numbers). Never
+  // while a turn is running — the log is append-only during a turn.
   async function resync(failure) {
     if (resyncing || closing) return;
+    // Append-only invariant: while a turn is running the log is never
+    // replaced. `/transcript` deliberately stops short of the in-progress
+    // turn, so a resync mid-turn would wipe the bubble being streamed into.
+    // The only full redraws left are the initial page load (which runs while
+    // idle) and the reset handler.
+    if (busy) return;
     resyncing = true;
     setState("loading", "busy");
     try {
@@ -954,9 +1059,8 @@
       setBusy(!!data.busy);
       showStop(!!data.busy);
       setState(data.busy ? "working" : "ready", data.busy ? "busy" : "ok");
-      // A failed turn is rolled back, so the transcript has no trace of why
-      // it failed. Keep the message the server sent with `turn_end` visible
-      // after the log has been replaced.
+      // Kept for callers that hand a sentence to draw after the redraw; a
+      // failed turn no longer resyncs (see the turn_end handler).
       if (failure) append(el("div", "msg error", failure));
       // While a turn runs, `since` is the start of that turn and the transcript
       // stops short of it — so the turn arrives once, from the stream.

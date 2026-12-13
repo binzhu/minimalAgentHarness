@@ -68,6 +68,16 @@ STEP_LIMIT_NOTICE = ("I had to stop after {steps} steps, the limit for one "
                      "message and I will carry on from here.")
 
 
+# Appended as an assistant message when a turn fails outright (a provider or
+# harness error), so the transcript records why it stopped. Like the step-limit
+# notice it is a stored message — but it is also flagged `failed`, so the note
+# and the failed turn's messages it follows are kept on the record while every
+# context-building path skips them: the failure never reaches the model.
+FAILED_TURN_NOTICE = ("The last attempt did not finish — {error}. Nothing "
+                      "above it is carried into the next reply; send your "
+                      "message again if you want to try once more.")
+
+
 class Session:
     """The conversation, its lease, and the clients watching it."""
 
@@ -323,19 +333,29 @@ class Session:
         # transcript, so the next message continues from it instead of asking
         # the question again. A turn that ran out of steps is kept too: it is a
         # normal ending, and its tool results belong to the question that was
-        # asked — rolling it back would take the user's own message with it, so
-        # it looked like a new message kept going away. Only a turn that ended
-        # with nothing (a provider or harness error) is removed. `ok` therefore
-        # means "what the page drew is what the transcript holds", not "the
-        # model finished" — which is exactly what the page uses it for (a
-        # failed turn is re-read, this one is not).
+        # asked. `ok` means "the page can keep drawing what it has" — a failed
+        # turn no longer forces a re-read, because the record now keeps it too.
         kept = ok or stop_reason in {"cancelled", "max_steps"}
         if not kept:
-            # Rollback invariant: a turn that did not end in an answer is
-            # removed whole. Popping only the trailing user message is not
-            # enough — a failed multi-step turn can end on tool results, and
-            # those belong to a question that is no longer being asked.
-            del self.agent.messages[max(turn_start, 0):]
+            # A turn that errored is NO LONGER deleted: the transcript keeps
+            # everything, so the failure stays on the record. Its messages are
+            # flagged `failed` instead, which every context-building path
+            # (`Agent.context_messages` -> wire messages, context report,
+            # compaction) skips, so the model never sees a failed turn — the
+            # old rollback's guarantee, kept without losing the record.
+            # Appending the note keeps the transcript valid for a reload and
+            # explains, in plain words, why the turn ended without an answer.
+            for message in self.agent.messages[max(turn_start, 0):]:
+                message["failed"] = True
+            note = FAILED_TURN_NOTICE.format(error=error or "unknown error")
+            self.agent.messages.append(
+                {"role": "assistant", "content": note, "time": time.time(),
+                 "failed": True}
+            )
+            log(f"turn: {self._where()} failed ({stop_reason}: {error}); "
+                f"{len(self.agent.messages) - max(turn_start, 0)} messages "
+                f"kept in the transcript, flagged failed and skipped by the "
+                f"context")
 
         # A step-limited turn keeps its partial work, and says so in the chat.
         # The message is an ordinary assistant message: it persists, so the
@@ -582,7 +602,11 @@ class Session:
                  "reasoning": message.get("reasoning"),
                  # A step that only thought and called a tool has no content;
                  # the page needs to know there was a call to render the step.
-                 "tool_calls": message.get("tool_calls")}
+                 "tool_calls": message.get("tool_calls"),
+                 # Display-only: the page draws tool results as "NAME · result"
+                 # after a reload, same as the live event. `_wire_messages`
+                 # strips it before the provider sees the message.
+                 "name": message.get("name")}
                 for message in active_window(source)
             ]
             return {"messages": messages, "since": since, "busy": self._busy,
