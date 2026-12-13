@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import json
 import re
 import secrets
 from collections import OrderedDict
@@ -46,12 +47,34 @@ _CACHE_SIZE = 16
 SUFFIXES = frozenset(fmt.kind for fmt in FORMATS)
 IMAGE_MIMES = frozenset(fmt.mime for fmt in FORMATS if fmt.category == "image")
 
+# The mimes one format claims per stored suffix. A format may cover more than
+# one extension with one kind — markdown and plain text share a kind, kept
+# apart only by what the client called the file — so the mime the bytes are
+# served under comes from here, not from the format's single `mime`.
+_KIND_MIMES = {
+    "md": ("text/markdown", "text/plain"),
+}
+
+
+def _mime_for(kind: str, name: str | None) -> str:
+    """What to serve bytes stored under `kind` back as, given the file name."""
+    mimes = _KIND_MIMES.get(kind)
+    if not mimes:
+        return ""
+    if (name or "").lower().endswith(".txt"):
+        return mimes[1]
+    return mimes[0]
+
 
 @dataclass
 class _Entry:
     format: Format
     media: Media
     path: Path
+    # What the bytes are served back as. Usually the format's own mime; a
+    # format covering more than one extension (markdown and plain text) picks
+    # it per file from the display name.
+    mime: str = ""
 
 
 class UploadStore:
@@ -61,6 +84,13 @@ class UploadStore:
         self.dir = Path(directory)
         self._cache: OrderedDict[str, str] = OrderedDict()
         self._entries: dict[str, _Entry] = {}
+        # Display names, from the upload that wrote the file. Not part of the
+        # bytes, so an entry re-indexed from disk after a restart has none;
+        # `name()` falls back to the stored path's name then.
+        self._names: dict[str, str] = {}
+        # The display names themselves are not in the bytes either, so they are
+        # written beside the file and read back by `_index` after a restart.
+        self._names_path = self.dir / "names.json"
 
     # -- writing ------------------------------------------------------------ #
 
@@ -109,8 +139,12 @@ class UploadStore:
             path.unlink(missing_ok=True)
             path.with_suffix(".pdf").unlink(missing_ok=True)
             raise
-        self._entries[attachment_id] = _Entry(fmt, media, path)
-        return {**media.upload(attachment_id), "mime": fmt.mime, "bytes": len(data)}
+        display = getattr(media, "name", "") or _clean_name(name, fmt.kind)
+        self._names[attachment_id] = display
+        self._remember_name(attachment_id, display)
+        mime = _mime_for(fmt.kind, display) or fmt.mime
+        self._entries[attachment_id] = _Entry(fmt, media, path, mime)
+        return {**media.upload(attachment_id), "mime": mime, "bytes": len(data)}
 
     def purge(self) -> None:
         """Forget every stored file: a reset transcript references none."""
@@ -129,6 +163,13 @@ class UploadStore:
             attachment_id: entry for attachment_id, entry in self._entries.items()
             if attachment_id in wanted
         }
+        kept = {key: value for key, value in self._names.items()
+                if key in wanted}
+        self._names = kept
+        if kept:
+            self._write_names(kept)
+        else:
+            self._names_path.unlink(missing_ok=True)
         try:
             entries = list(self.dir.iterdir())
         except OSError:
@@ -150,7 +191,7 @@ class UploadStore:
         entry = self._entry(image_id)
         if entry is None or entry.format.category != "image":
             return None
-        return entry.path, entry.format.mime
+        return entry.path, entry.mime or entry.format.mime
 
     def data_url(self, image_id: str) -> str | None:
         """The base64 form the model backend expects, cached per id."""
@@ -191,7 +232,19 @@ class UploadStore:
             return None
         if not entry.path.is_file():
             return None
-        return entry.path, entry.format.mime
+        return entry.path, entry.mime or entry.format.mime
+
+    def name(self, doc_id: str) -> str | None:
+        """The display name behind a document id, or `None` when unknown.
+
+        The name comes from the upload that wrote the file; an entry re-indexed
+        from disk after a restart has none of its own, so the stored path's
+        name (`<id>.<ext>`) is the fallback.
+        """
+        entry = self._entry(doc_id)
+        if entry is None or entry.format.category != "document":
+            return None
+        return self._names.get(doc_id) or entry.path.name
 
     def describe(self, doc_id: str, mode: str = "auto") -> dict | None:
         """The transcript part for a document: what it is, and what it costs."""
@@ -248,10 +301,46 @@ class UploadStore:
                 media = fmt.load(path, path.name)
             except AttachmentError:
                 continue
-            entry = _Entry(fmt, media, path)
+            mime = _mime_for(fmt.kind, path.name) or fmt.mime
+            entry = _Entry(fmt, media, path, mime)
             self._entries[attachment_id] = entry
+            known = self._known_names()
+            display = known.get(attachment_id)
+            if display:
+                self._names[attachment_id] = display
+                # The stored bytes keep the kind suffix, so a `.txt` re-indexed
+                # from disk would otherwise come back as markdown. The name is
+                # the witness of what the client called the file.
+                mime = _mime_for(entry.format.kind, display) or entry.format.mime
+                if mime != entry.mime:
+                    entry.mime = mime
             return entry
         return None
+
+    # -- display names ------------------------------------------------------- #
+
+    def _known_names(self) -> dict[str, str]:
+        try:
+            raw = json.loads(self._names_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(raw, dict):
+            return {}
+        return {str(key): str(value) for key, value in raw.items()}
+
+    def _remember_name(self, attachment_id: str, display: str) -> None:
+        names = self._known_names()
+        names[attachment_id] = display
+        self._names[attachment_id] = display
+        self._write_names(names)
+
+    def _write_names(self, names: dict[str, str] | None = None) -> None:
+        data = names if names is not None else self._names
+        try:
+            self._names_path.write_text(
+                json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        except OSError:
+            pass  # a name is cosmetic; losing it must not lose the upload
 
 
 def _clean_name(name: str | None, kind: str) -> str:

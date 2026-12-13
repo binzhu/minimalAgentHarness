@@ -78,6 +78,7 @@ RUNTIME_DIR = PROJECT_ROOT / ".miniagent"
 WEB_DIR = Path(__file__).resolve().parent / "web"
 WEB_INDEX = WEB_DIR / "index.html"
 LOGIN_PAGE = WEB_DIR / "login.html"
+VIEW_PAGE = WEB_DIR / "view.html"
 # The one copy of the product name. The UI files carry this token where they
 # show it -- tab title, header brand, login heading, install manifest -- and
 # the server fills it in, so renaming the app is a one-line change.
@@ -99,6 +100,10 @@ WEB_ASSETS = {
     # site (a worker under `/icons/` would only control that folder).
     "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
     "/sw.js": ("sw.js", "text/javascript; charset=utf-8"),
+    # The document viewer's shell. `/view/<id>` is templated per document and
+    # served by the route below; this entry only lets the precache list a
+    # static copy of the page (its tokens unfilled) for offline fallback.
+    "/view.html": ("view.html", "text/html; charset=utf-8"),
     "/icons/icon-192.png": ("icons/icon-192.png", "image/png"),
     "/icons/icon-512.png": ("icons/icon-512.png", "image/png"),
     "/icons/icon-maskable-512.png": ("icons/icon-maskable-512.png", "image/png"),
@@ -769,6 +774,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._image(url.path[len("/image/"):])
         if url.path.startswith("/file/"):
             return self._file(url.path[len("/file/"):])
+        if url.path.startswith("/view/"):
+            return self._view(url.path[len("/view/"):])
         self._json(404, {"error": "not_found", "path": url.path})
 
     def _asset(self, route: str) -> None:
@@ -807,6 +814,44 @@ class Handler(BaseHTTPRequestHandler):
         if entry is None:
             return self._json(404, {"error": "not_found", "path": "/file"})
         self._stored(entry, "/file")
+
+    def _view(self, doc_id: str) -> None:
+        """The document viewer: one page that opens one stored file.
+
+        Behind the same identity check as every other chat route — this
+        dispatcher's `do_GET` has already refused an anonymous request before
+        any of these branches run, exactly as it does for `/file/<id>`.
+        """
+        entry = self.uploads.file(doc_id)
+        if entry is None:
+            return self._json(404, {"error": "not_found", "path": "/view"})
+        path, _mime = entry
+        name = self.uploads.name(doc_id) or path.name
+        try:
+            page = _ui_text("view.html")
+        except OSError:
+            return self._json(500, {"error": "web_ui_missing",
+                                    "path": str(VIEW_PAGE)})
+        body = (page.replace(APP_NAME_TOKEN, APP_NAME)
+                    .replace("{{DOC_ID}}", html.escape(doc_id, quote=True))
+                    .replace("{{FILENAME}}", html.escape(name, quote=True))
+                    .encode("utf-8"))
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        # The page fetches /file/<id> and nothing else, and renders the
+        # document through markdown.js (textContent, never markup) or an
+        # iframe of the same origin.
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; "
+            "connect-src 'self'; img-src 'self'; frame-src 'self'; "
+            "base-uri 'none'; form-action 'none'",
+        )
+        self.end_headers()
+        self.wfile.write(body)
 
     def _stored(self, entry: tuple[Path, str], route: str) -> None:
         """Send one stored file's bytes, or the 404 its route reports."""

@@ -7,9 +7,12 @@
    untouched: a cached answer there is a wrong answer, and an EventSource that
    a worker answers from disk never reconnects to the conversation. */
 
-const CACHE = "miniagent-shell-v13";
+const CACHE = "miniagent-shell-v14";
 const SHELL = [
   "/",
+  // "/view/<id>" is templated per document, so it is never precached; the
+  // page itself is listed here so an installed app can fall back to it.
+  "/view.html",
   "/app.js",
   "/markdown.js",
   "/manifest.webmanifest",

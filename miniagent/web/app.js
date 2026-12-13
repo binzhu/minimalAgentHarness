@@ -399,8 +399,37 @@
         link.append(el("span", "doc-mode", pages + " \u00b7 " + how));
       }
       row.append(link);
+      // The preview card: a static card beside the chip with an "Open" button
+      // into the viewer page. Static — no expansion, no re-render state.
+      row.append(docCard(file));
     }
     return row;
+  }
+
+  // Byte counts are only worth showing when there is one to show.
+  function sizeText(bytes) {
+    const size = Number(bytes);
+    if (!Number.isFinite(size) || size <= 0) return "";
+    if (size < 1024) return size + " B";
+    if (size < 1024 * 1024) return (size / 1024).toFixed(1) + " KB";
+    return (size / (1024 * 1024)).toFixed(1) + " MB";
+  }
+
+  function docCard(file) {
+    const card = el("div", "doccard");
+    card.append(el("span", "doccard-icon", "\ud83d\udcc4"));
+    const info = el("span", "doccard-info");
+    info.append(el("span", "doccard-name", file.name || "document"));
+    const size = sizeText(file.bytes);
+    if (size) info.append(el("span", "doccard-size", size));
+    card.append(info);
+    const open = el("button", "ghost doccard-open", "Open");
+    open.type = "button";
+    open.addEventListener("click", () => {
+      window.location.href = "/view/" + encodeURIComponent(String(file.id));
+    });
+    card.append(open);
+    return card;
   }
 
   // Content is a plain string in a message with no attachments, and a list of

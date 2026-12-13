@@ -11,6 +11,11 @@ browser the same numbers it enforces.
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 MAX_DOC_BYTES = 8 * 1024 * 1024
 
+# Text is attached to be read and sent to the model, so it gets a smaller cap
+# than the rasterised document formats: a megabyte of prose is already far
+# past what one attachment should contribute to a conversation's context.
+MAX_TEXT_BYTES = 1024 * 1024
+
 # Attachments per turn. A turn is one question; four images or three documents
 # is already a lot of context to answer it with.
 MAX_TURN_IMAGES = 4

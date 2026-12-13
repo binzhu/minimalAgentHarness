@@ -19,11 +19,14 @@ from ..protocol import Format
 
 
 def discover() -> tuple[Format, ...]:
+    # Public modules first in alphabetical order, then the underscored ones.
+    # The underscore is the order signal: `_markdown` claims any UTF-8 text,
+    # so the magic-byte formats must be asked before it, never after.
+    names = sorted(info.name for info in pkgutil.iter_modules(__path__))
+    names.sort(key=lambda name: name.startswith("_"))
     found: list[Format] = []
-    for info in pkgutil.iter_modules(__path__):
-        if info.name.startswith("_"):
-            continue
-        module = importlib.import_module(f"{__name__}.{info.name}")
+    for name in names:
+        module = importlib.import_module(f"{__name__}.{name}")
         found.extend(getattr(module, "FORMATS", ()))
     return tuple(found)
 

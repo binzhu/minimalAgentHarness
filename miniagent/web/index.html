@@ -82,6 +82,20 @@
   }
   .doc-name { overflow-wrap: anywhere; }
   .doc-mode { font-size: .75rem; color: var(--dim); }
+  /* The preview card beside a document chip: icon, name, size, and the one
+     button that opens the viewer page. Static — it never expands. */
+  .doccard {
+    display: flex; align-items: center; gap: .45rem; padding: .4rem .55rem;
+    border-radius: .45rem; border: 1px solid var(--line); background: #12141a;
+    max-width: 16rem;
+  }
+  .doccard-icon { flex: none; }
+  .doccard-info {
+    display: flex; flex-direction: column; gap: .05rem; min-width: 0; flex: 1;
+  }
+  .doccard-name { overflow-wrap: anywhere; font-size: .85rem; }
+  .doccard-size { font-size: .75rem; color: var(--dim); }
+  .doccard-open { flex: none; }
   /* Markdown body. The bubble keeps pre-wrap for the plain-text user echo;
      rendered markdown manages its own whitespace so a list or table lays out
      as blocks rather than as one long line. */

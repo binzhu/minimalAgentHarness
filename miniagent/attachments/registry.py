@@ -45,7 +45,7 @@ def documents() -> tuple[Format, ...]:
 
 
 def labels(category: str) -> list[str]:
-    """Distinct labels in display order: `["PDF", "Word", "Excel", "PowerPoint"]`."""
+    """Distinct labels in display order, e.g. `["PDF", "Word", ..., "Markdown"]`."""
     source = images() if category == "image" else documents()
     seen: list[str] = []
     for fmt in source:
