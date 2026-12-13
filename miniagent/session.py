@@ -68,6 +68,16 @@ STEP_LIMIT_NOTICE = ("I had to stop after {steps} steps, the limit for one "
                      "message and I will carry on from here.")
 
 
+# Appended as an assistant message when the harness ends a turn because the
+# model kept re-issuing the same tool call, mirroring STEP_LIMIT_NOTICE: the
+# partial work is kept and the chat says why the answer stopped.
+DOOM_LOOP_NOTICE = ("I had to stop: I kept repeating the same tool call with "
+                    "the same result and the harness ended the turn to break "
+                    "the loop. Everything above is what I did up to that "
+                    "point, and it may be incomplete. Send another message and "
+                    "I will carry on from here.")
+
+
 # Appended as an assistant message when a turn fails outright (a provider or
 # harness error), so the transcript records why it stopped. Like the step-limit
 # notice it is a stored message — but it is also flagged `failed`, so the note
@@ -88,6 +98,9 @@ class Session:
                  archive: Archive | None = None) -> None:
         self.agent = agent
         self.conversation = conversation or Conversation(agent)
+        # The harness logs doom-loop trips with the chat id; it does not know
+        # the conversation, so the session tells it.
+        self.agent.log_tag = str(getattr(self.conversation, "id", "?") or "?")
         self.events = events or EventBus()
         self.lease = Lease(lease_ttl)
         self.lease_ttl = lease_ttl
@@ -335,7 +348,7 @@ class Session:
         # normal ending, and its tool results belong to the question that was
         # asked. `ok` means "the page can keep drawing what it has" — a failed
         # turn no longer forces a re-read, because the record now keeps it too.
-        kept = ok or stop_reason in {"cancelled", "max_steps"}
+        kept = ok or stop_reason in {"cancelled", "max_steps", "doom_loop"}
         if not kept:
             # A turn that errored is NO LONGER deleted: the transcript keeps
             # everything, so the failure stays on the record. Its messages are
@@ -370,6 +383,18 @@ class Session:
             self.emit("assistant", step=0, content=notice, reasoning=None,
                       tool_calls=[], time=self.agent.messages[-1]["time"])
             log(f"turn: {self._where()} hit the step limit after {steps} "
+                f"steps; partial work and a notice were kept")
+
+        # A doom-looped turn keeps its partial work too, and says so in the
+        # chat — the same shape as the step-limit case above.
+        if stop_reason == "doom_loop":
+            notice = DOOM_LOOP_NOTICE
+            self.agent.messages.append(
+                {"role": "assistant", "content": notice, "time": time.time()}
+            )
+            self.emit("assistant", step=0, content=notice, reasoning=None,
+                      tool_calls=[], time=self.agent.messages[-1]["time"])
+            log(f"turn: {self._where()} ended in a doom loop after {steps} "
                 f"steps; partial work and a notice were kept")
 
         self._persist()

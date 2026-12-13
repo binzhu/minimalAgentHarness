@@ -23,6 +23,7 @@ from math import ceil
 from typing import Any, Callable
 
 from .clock import today_line
+from .log import log
 from .providers import AssistantMessage, Provider, ProviderError
 from .tokenizer import IMAGE_TOKENS, counter_for
 from .tools import Toolbox
@@ -32,6 +33,15 @@ from .tools import Toolbox
 # can tell it from something the user said. Defined here because the harness
 # composes the message the model receives; `compaction.py` re-exports it.
 SUMMARY_HEADER = "[summary of the earlier conversation — those messages were compacted]\n\n"
+
+
+# Doom-loop ladder thresholds, on the count of identical (name, arguments)
+# tool calls the model has re-issued after seeing the previous result.
+# OpenRouter's tested defaults: warn from the 2nd repeat, block at the 3rd,
+# and end the turn at the 6th. The "warn" step is every count below the block
+# threshold, so it needs no constant of its own.
+LADDOOM_BLOCK_AT = 3
+LADDOOM_STOP_AT = 6
 
 
 def estimate_tokens(chars: int) -> int:
@@ -138,7 +148,7 @@ class AgentResult:
     text: str
     messages: list[dict]
     steps: int
-    stop_reason: str  # "final_answer" | "max_steps" | "provider_error" | "cancelled"
+    stop_reason: str  # "final_answer" | "max_steps" | "doom_loop" | "provider_error" | "cancelled"
     error: str | None = None
 
 
@@ -178,6 +188,12 @@ class Agent:
     # The latest compaction summary, or None. It travels with every request as
     # a labelled message and is never stored in `messages` (it is synthetic).
     summary: str | None = None
+    # Which chat this agent belongs to, for the doom-loop log lines. Set by
+    # the session; a bare CLI agent simply logs "?".
+    log_tag: str = "?"
+    # Signatures already issued at least once this turn — the doom-loop ladder's
+    # "the model saw the previous result" set. Re-seeded per run().
+    _retried: set[tuple[str, str]] = field(default_factory=set, repr=False)
 
     def __post_init__(self) -> None:
         # The prompt file is what a human edits; the date is appended to a copy
@@ -429,10 +445,16 @@ class Agent:
                    time=sent_at)
 
         # Loop hygiene: models (especially small local ones) often repeat the
-        # exact call they just made instead of reading the result. Remembering
-        # signatures lets the harness answer the repeat for free.
-        seen: dict[tuple[str, str], str] = {}
-        last_signature: tuple[str, str] | None = None
+        # exact call they just made instead of reading the result. `streaks`
+        # counts how many times in a row the model has issued the same
+        # (name, arguments) call *after seeing the previous result*; the ladder
+        # below observes at 2, blocks at 3, and stops the turn at 6. A streak
+        # grows only on a retry the model made with the previous result in
+        # context: several identical calls in one reply count as one, a
+        # different tool in between does not reset a streak, and changing the
+        # arguments resets that signature's streak.
+        streaks: dict[tuple[str, str], int] = {}
+        self._retried: set[tuple[str, str]] = set()
 
         for step in range(1, self.max_steps + 1):
             # 0. A stop between steps costs nothing to honour: nothing has been
@@ -505,19 +527,64 @@ class Agent:
             # 3. Run every requested tool and append each result. The tool
             #    result must be tied back to its call id, or the model loses
             #    track of which answer belongs to which question.
-            for call in reply.tool_calls:
+            for index, call in enumerate(reply.tool_calls):
                 signature = (call.name, call.arguments)
-                if signature == last_signature and signature in seen:
-                    result = (
-                        f"ERROR: you just called {call.name} with these exact arguments, "
-                        f"and already got this result:\n{seen[signature]}\n"
-                        "Do not repeat it. Use the result above and continue."
-                    )
-                    self._emit("tool_skipped", step=step, name=call.name)
-                else:
+                if signature not in self._retried:
+                    # First (or first-after-a-change) issue of this call this
+                    # turn: run it and seed the streak at 1.
+                    self._retried.add(signature)
+                    streaks[signature] = 1
                     result = self.toolbox.call(call.name, call.arguments)
-                    seen[signature] = result
-                    last_signature = signature
+                else:
+                    # The model saw this call's previous result and issued it
+                    # again. The ladder decides what happens.
+                    count = streaks[signature] + 1
+                    streaks[signature] = count
+                    action = None
+                    if count >= LADDOOM_STOP_AT:
+                        action = "stop"
+                        result = (
+                            f"ERROR: the harness ended the turn: you have called "
+                            f"{call.name} with these exact arguments {count} "
+                            f"times in a row and each time got the same result."
+                        )
+                    elif count >= LADDOOM_BLOCK_AT:
+                        action = "block"
+                        result = (
+                            f"ERROR: you have called {call.name} with these exact "
+                            f"arguments {count} times in a row and each time got "
+                            f"the same result. The harness is blocking the repeat. "
+                            f"Do something different: use the results you already "
+                            f"have, or take a different action. If the task is "
+                            f"done, answer the user."
+                        )
+                    else:
+                        # Below the block threshold (observe@2 on the 2nd
+                        # repeat): warn the page, but the call still runs.
+                        action = "observe"
+                        result = self.toolbox.call(call.name, call.arguments)
+
+                    self._emit("tool_skipped", step=step, name=call.name)
+                    self._emit("loop_warning", step=step, name=call.name,
+                               count=count, action=action)
+                    log(f"doom-loop: chat={self.log_tag} tool={call.name} "
+                        f"x{count} action={action} step={step}")
+                    if action == "stop":
+                        # Every tool call in the reply needs a result or the
+                        # next request is not a transcript any model server
+                        # accepts, so the calls this reply had not reached yet
+                        # get a placeholder and the turn ends after this step.
+                        for rest in reply.tool_calls[index + 1:]:
+                            self.messages.append(
+                                {"role": "tool", "tool_call_id": rest.id,
+                                 "content": "SKIPPED: the turn ended (doom loop).",
+                                 "name": rest.name}
+                            )
+                        self.messages.append(
+                            {"role": "tool", "tool_call_id": call.id,
+                             "content": result, "name": call.name}
+                        )
+                        return self._stopped(step, "doom_loop")
 
                 self.messages.append(
                     # `name` is display-only: the page draws the tool result as

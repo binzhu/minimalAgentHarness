@@ -60,8 +60,8 @@
   // authoritative: the page draws what the event stream says and asks the
   // server again whenever it loses the thread of it.
   const EVENTS = ["start", "delta", "assistant", "final", "tool_result",
-                  "tool_skipped", "stop", "error", "turn_end", "compact",
-                  "reset", "gap", "shutdown"];
+                  "tool_skipped", "loop_warning", "stop", "error", "turn_end",
+                  "compact", "reset", "gap", "shutdown"];
 
   let lastSeq = 0;      // highest sequence number already drawn
   let busy = false;     // is a turn running (in any window, not just this one)
@@ -886,6 +886,17 @@
       turn.tools.append(el("div", "call", "↺ " + ev.name + " · duplicate call, already in context"));
     },
 
+    loop_warning(ev) {
+      // The doom-loop ladder: observe@2 warns, block@3 refuses the call,
+      // stop@6 (the `stop` event below) ends the turn.
+      if (!turn) beginTurn("");
+      const what = ev.action === "block" ? "blocked — the harness refused it"
+        : ev.action === "stop" ? "repeated again — ending the turn"
+        : "stop if it happens again";
+      turn.tools.append(el("div", "note",
+        "repeated identical call: " + (ev.name || "tool") + " (x" + ev.count + ") — " + what));
+    },
+
     final(ev) {
       if (!turn) beginTurn("");
       const text = ev.content || "";
@@ -898,7 +909,8 @@
     },
 
     stop(ev) {
-      // `cancelled` is the stop button; `max_steps` is the step budget.
+      // `cancelled` is the stop button; `max_steps` is the step budget;
+      // `doom_loop` is the harness breaking a repeated identical tool call.
       // The dots promise more text, so they go: in their place, a line inside
       // the bubble saying the answer ended early. It is drawn, not transcript,
       // so a reload shows the answer alone.
@@ -915,6 +927,8 @@
       // words; this line only marks where the live answer ended.
       const label = ev.reason === "max_steps"
         ? "step limit reached after " + ev.steps + " steps"
+        : ev.reason === "doom_loop"
+        ? "stopped after " + ev.steps + " steps: the same tool call kept repeating"
         : "stopped after " + ev.steps + " steps (" + ev.reason + ")";
       append(el("div", "note", label));
     },
