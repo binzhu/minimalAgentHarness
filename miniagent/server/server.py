@@ -1684,15 +1684,17 @@ def main(argv: list[str] | None = None) -> int:
         session = Session(agent, conversation=conversation, compactor=compactor,
                           archive=archive)
         # Keep the bytes the record still names and drop what a previous run
-        # left behind. The record is the active window *plus* the sealed
-        # segments: an attachment only an archived message points at must
-        # survive, or it renders broken after a reload. `Session.__init__` has
-        # already rebuilt the context, so this scans the ready record.
+        # left behind. The record is the live window, the newest sealed segment
+        # in the transcript file, and every older segment in the archive: an
+        # attachment only an archived message points at must survive, or it
+        # renders broken after a scroll-back. `Session.__init__` has already
+        # rebuilt the context, so this scans the ready record.
         uploads.retain(session.attachment_ids())
         if conversation.messages:
             head = "resumed" if chat_id == "default" else f"resumed {chat_id}"
-            # Two numbers, because they differ after a compaction: the record
-            # keeps every message, and the model is sent a window of it.
+            # Two numbers, because they differ after a compaction: the file
+            # keeps the newest segment plus the window, and the model is sent
+            # the window only.
             print(f"{head}: {len(active_window(conversation.messages))} messages "
                   f"(context {len(agent.context_messages())}) "
                   f"from {transcripts.path(chat_id)}", flush=True)

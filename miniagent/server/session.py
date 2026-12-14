@@ -166,12 +166,13 @@ class Session:
     def _rebuild_context(self) -> None:
         """Restore the transcript and point the harness at the model's window.
 
-        The transcript (`agent.messages`) is the whole record. The model reads
-        `system + latest summary + record[context_start:]`, and the harness
-        composes that view itself, so startup only has to restore the record
-        and the two numbers. A file written before the split holds the active
-        window only; its head is put back from the sealed segments here, so the
-        record is whole from the first restart under this format.
+        The transcript (`agent.messages`) holds the newest sealed segment plus
+        the live window. The model reads `system + latest summary +
+        messages[context_start:]`, and the harness composes that view itself, so
+        startup only has to restore these messages and the two numbers. Older
+        sealed messages stay in the archive for scroll-back. A version-1 file
+        holds the active window only; its head is put back from the sealed
+        segments here, so the record is whole from the first restart.
         """
         loaded = self.agent.messages
         if self.conversation.legacy:
@@ -496,9 +497,31 @@ class Session:
         the session permanently busy.
         """
         try:
-            self.conversation.save()
+            keep, base_seq = self._trim_point()
+            self.conversation.save(keep=keep, base_seq=base_seq)
         except Exception as exc:  # noqa: BLE001 - persistence is best-effort
             self.emit("error", message=f"could not persist the transcript: {exc}")
+
+    def _trim_point(self) -> tuple[int | None, int | None]:
+        """How much sealed history the transcript file keeps, and from where.
+
+        The file holds the newest sealed segment plus the live window. Older
+        segments are read from the archive on scroll-back, and a reload starts
+        again from this file, so that older part is deliberately not saved.
+        `None` means nothing is sealed, or there is no archive: save the whole
+        record.
+        """
+        if self.archive is None or self.agent.context_start <= 1:
+            return None, None
+        newest = self.archive.history(limit=1)
+        if not newest:
+            return None, None
+        page = newest[0]
+        messages = page.get("messages") or []
+        seq = page.get("seq")
+        if not messages or not isinstance(seq, int):
+            return None, None
+        return len(messages), seq
 
     def _maybe_compact(self) -> bool:
         """Summarise the older part of the transcript after a finished turn.
@@ -534,8 +557,8 @@ class Session:
             log(f"compaction: {where} skipped — only the kept tail is in the "
                 f"window (~{tokens:,} tokens); nothing before it to summarise")
             return False
-        # Only the model's view moves. The record keeps every message, so a
-        # compaction can never make one disappear from the chat.
+        # Only the model's view moves. The dropped stretch is already in the
+        # archive, so a compaction can never make a message disappear.
         self.agent.summary = result.summary
         self.agent.context_start = result.cut
         # Anti-thrash check: re-measure with the same metric the trigger used
@@ -603,17 +626,16 @@ class Session:
     def transcript(self) -> dict:
         """Reconstruct the page for a reload: live window plus newest segments.
 
-        The served messages are the live window (everything since the last
-        seal) plus the tail of the sealed head that covers the newest
-        `RELOAD_SEGMENTS` archived segments — the record's messages, cut so
-        nothing is drawn twice (the segments and the sealed head hold the same
-        messages). When that leaves older sealed messages behind,
-        `oldest_segment` is the cursor scroll-back uses to load just the
-        segments *older* than these, and `complete` is False; when the whole
-        sealed head fits, `oldest_segment` is None and `complete` is True.
-        Summaries never appear (they are context, not record). While a turn is
-        running the result stops short of it, because the turn is replayed
-        from `since` instead — once as events, not twice.
+        The served messages are the newest sealed segment plus the live window
+        — what the transcript file holds. Scroll-back pages older segments from
+        the archive; they live in the page only and are dropped on reload, so a
+        reload starts again from the last segment plus the window.
+        `oldest_segment` is the cursor the page passes back to `/history`; when
+        nothing is older, it is None and `complete` is True. A file from an
+        older format holds the whole record instead, so its cut is worked out
+        from the segments. Summaries never appear (they are context, not
+        record). While a turn is running the result stops short of it, because
+        the turn is replayed from `since` instead — once as events, not twice.
         """
         with self._lock:
             if self._busy:
@@ -622,31 +644,33 @@ class Session:
             else:
                 source = self.agent.messages
                 since = self.events.seq
-            # A reload serves the live window plus the newest
-            # RELOAD_SEGMENTS sealed segments, not the whole record. The
-            # archive segments and the record's sealed head hold the *same*
-            # messages (compaction archives the dropped stretch and the
-            # record keeps everything), so the served messages come from the
-            # record only: count what the newest segments hold and cut the
-            # sealed head at the same point, so nothing is double-drawn.
-            # Everything cut stays reachable through the scroll-back pages.
-            seal = max(0, int(getattr(self.conversation, "seal", 0) or 0))
-            oldest_segment = None
-            complete = True
+            # Version 3 files hold exactly the newest sealed segment plus the
+            # live window, so the page gets the file as it is; scroll-back
+            # asks for the segments before `base_seq`. An older file holds the
+            # whole record, so cut the sealed head at the newest segments to
+            # serve the same shape, without drawing a message twice.
+            base = getattr(self.conversation, "base_seq", None)
             cut = 0
-            if self.archive is not None and seal > 0:
-                newest = self.archive.history(before=None,
-                                              limit=RELOAD_SEGMENTS)
-                held = min(seal, sum(len(page.get("messages") or [])
-                                     for page in newest))
-                if held < seal:
-                    cut = seal - held
-                    older_seq = self.archive.last_seq() - len(newest)
-                    if older_seq >= 1:
-                        oldest_segment = older_seq
-                        complete = not self.archive.has_before(older_seq)
-                    else:
-                        complete = False
+            oldest_segment = None
+            if base is not None:
+                oldest_segment = base - 1 if base > 1 else None
+                complete = oldest_segment is None
+            else:
+                complete = True
+                seal = max(0, int(getattr(self.conversation, "seal", 0) or 0))
+                if self.archive is not None and seal > 0:
+                    newest = self.archive.history(before=None,
+                                                  limit=RELOAD_SEGMENTS)
+                    held = min(seal, sum(len(page.get("messages") or [])
+                                         for page in newest))
+                    if held < seal:
+                        cut = seal - held
+                        older_seq = self.archive.last_seq() - len(newest)
+                        if older_seq >= 1:
+                            oldest_segment = older_seq
+                            complete = not self.archive.has_before(older_seq)
+                        else:
+                            complete = False
             messages = [
                 {"role": message.get("role"),
                  "content": message.get("content") or "",

@@ -41,10 +41,11 @@ Two smaller properties keep the notes from drifting:
   policy); earlier summaries live on under `summaries/` and in their sealed
   segments, and a `summary_mode` field on each index line records the policy
   so a future switch to cumulative summaries is self-describing.
-* **The transcript is never trimmed.** Compaction moves the model's window
-  (`Agent.context_start`) and sets `Agent.summary`; `Agent.messages` keeps
-  every message, and only `/reset` clears it. The archive still gets a copy of
-  the stretch that left the window, so it stays greppable on disk.
+* **The transcript keeps one segment plus the window.** Compaction moves the
+  model's window (`Agent.context_start`) and sets `Agent.summary`; the stretch
+  that leaves the window is written to the archive and becomes the newest
+  segment in the transcript file, and older segments are dropped from it. Only
+  `/reset` deletes anything, and that is the live file only.
 * **A failed summary changes nothing.** If the summariser errors, the record
   and the window are left exactly as they were and the error is reported.
 """

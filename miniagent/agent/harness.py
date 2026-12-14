@@ -290,8 +290,8 @@ class Agent:
             head = [{"role": "system", "content": self.system_prompt}]
             start = max(0, min(self.context_start, len(messages)))
         window = messages[start:]
-        # A failed turn stays in the record (the transcript keeps everything)
-        # but never reaches the model: its messages are flagged when the turn
+        # A failed turn stays in the transcript but never reaches the model:
+        # its messages are flagged when the turn
         # errors and every consumer of the window — the wire, the context
         # report, the compaction trigger — derives from this list.
         window = [message for message in window if not message.get("failed")]

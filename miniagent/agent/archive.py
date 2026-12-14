@@ -20,8 +20,10 @@ Layout, one directory per conversation:
     transcripts/<chat id>.json  # the live window (the existing store)
 
 The design note calls the last file `live.json`; it is the transcript file the
-server already writes. It holds `[system, summary…, tail…]`, so `archive/` plus
-that file is the whole conversation with no message stored twice.
+server already writes. It holds the newest sealed segment plus the live window
+(no system prompt and no summary), so `archive/` plus that file is the whole
+conversation. The newest segment is in both, on purpose: the file alone is
+enough to open a chat, and a reload never reads the archive for its first page.
 
 A segment is JSONL: a header line describing the file, then one message per
 line exactly as the transcript holds it. JSONL so `grep` works on it.
@@ -162,9 +164,9 @@ class Archive:
     def messages(self) -> list[dict]:
         """Every sealed message, oldest first.
 
-        Used once: to put the head back on a transcript file written before
-        the record format, when that file held only the active window. New
-        files carry the whole record, so this is not on a normal load path.
+        Used once: to put the head back on a version-1 transcript file, which
+        held only the active window. New files carry the newest segment and the
+        window, so this is not on a normal load path.
         """
         with self._lock:
             out: list[dict] = []

@@ -350,11 +350,12 @@ The server keeps one chat per user and writes each to
 `.miniagent/transcripts/<user>.json` at the end of every turn (the operator's
 is `default.json`) — a temporary file, then a rename, so a crash mid-write
 leaves the previous transcript intact instead of a truncated one. The file holds
-the **whole record** — every message ever, with no system prompt and no summary
-— plus `seal`, a count of the messages at its front that have left the model's
-window. Compaction moves that number; it never removes a message. The context
-is `system + latest summary + record[seal:]`. Starting the server again resumes
-them:
+the **newest sealed segment plus the live window** — no system prompt, no
+summary — plus `seal`, a count of the messages at its front that have left the
+model's window, and `base_seq`, the archive segment they came from. Older
+messages live only in `memory/<user>/archive/`, so a long chat does not store
+its whole history twice. The context is `system + latest summary + window`.
+Starting the server again resumes them:
 
 ```
 $ python3 agentctl.py restart
@@ -364,11 +365,12 @@ context: bin maxContext 16,384: compacting at 13,107 of 16,384 tokens (exact: qw
 
 `/reset` is the only thing that clears the transcript: it empties the file and
 the context, and deletes the file. The sealed segments in `memory/<user>/`
-survive as the audit copy (see *Auto compaction*). Only message text and
-attachment *ids* are stored: the bytes stay
+survive as the record (see *Auto compaction*). Scrolling up loads older segments
+in the page only; a reload starts again from the newest segment plus the live
+window. Only message text and attachment *ids* are stored: the bytes stay
 in the upload store, which re-indexes them on first use, so history costs
-kilobytes rather than megabytes of base64. Files the whole record — active file
-*and* sealed segments — no longer names are deleted at startup.
+kilobytes rather than megabytes of base64. Files that neither the transcript
+nor any sealed segment names are deleted at startup.
 
 A transcript is saved only after a turn **finished**, which is why a stored one
 is always valid to send: no assistant message is left waiting for a tool result
@@ -387,7 +389,7 @@ cookie, and every request after that acts as that user:
 ├── users.json               # who may sign in (seeded with Alice and Bob
 │                            #   when there is no Google client)
 ├── sessions.json            # cookie token → user id, mode 0600
-├── transcripts/alice.json   # one conversation per user (the whole record + seal)
+├── transcripts/alice.json   # a user's chat: newest segment + live window
 └── uploads/alice/           # that conversation's files, unreachable from another
 
 memory/alice/                # a copy of what left the window (see Auto compaction)
@@ -556,13 +558,13 @@ and every turn says what compaction did with it: `compaction: bin not needed
 lines: the cut index, how many messages stayed in the window, the summary size,
 the time the call took, and the record's size.
 
-**Compaction never removes a message.** It only moves the point where the
-model's window starts (`context_start`) and sets the summary. The file keeps
-the whole record, so a compaction cannot erase anything from the chat. A copy
-of the stretch that left the window is also written to
-`memory/<user>/archive/0001.jsonl`, with the summary beside it in
-`summaries/0001.md` and a line in `index.jsonl` — for grep and for the record's
-history, not because the transcript needs it. Only `/reset` clears the
+**Compaction never loses a message.** It only moves the point where the
+model's window starts (`context_start`) and sets the summary. The stretch that
+left the window is written to `memory/<user>/archive/0001.jsonl`, with the
+summary beside it in `summaries/0001.md` and a line in `index.jsonl`. That
+segment becomes the newest sealed segment in the transcript file, ahead of the
+live window; older segments stay in the archive. So the file stays the size of
+one segment plus the window, not the whole history. Only `/reset` clears the
 transcript. That is the invariant: without `/reset`, nothing is deleted.
 
 Summarising starts from the newest messages only. The previous summary is not
