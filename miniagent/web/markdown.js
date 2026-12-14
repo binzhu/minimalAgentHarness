@@ -145,6 +145,59 @@
     return -1;
   }
 
+  // A bare http(s) URL in plain text. Trailing punctuation that usually ends
+  // a sentence — or a closing paren whose partner appeared earlier in the run
+  // — is trimmed off; it belongs to the prose, not the link.
+  const BARE_URL = /https?:\/\/[^\s<>"`]+/g;
+
+  function trimBareUrl(raw, run, end) {
+    let url = raw;
+    while (/[.,;:!?]$/.test(url)) url = url.slice(0, -1);
+    while (url.endsWith(")")) {
+      let depth = 0;
+      for (let j = 0; j < url.length; j++) {
+        if (url[j] === "(") depth++;
+        else if (url[j] === ")") depth--;
+      }
+      if (depth > 0) break;  // a "(" before the URL closes this one
+      url = url.slice(0, -1);
+    }
+    while (/[.,;:!?]$/.test(url)) url = url.slice(0, -1);
+    // A URL touching the end of the buffer may still grow (it may be mid
+    // stream), so it stays plain text; a later update() links it once
+    // something terminates it. Same discipline as parseLink.
+    if (url.startsWith("http") && end >= run.length) return null;
+    if (!safeUrl(url)) return null;
+    return url;
+  }
+
+  // Splits a plain-text run into text nodes and <a> anchors for bare URLs.
+  // Only ever fed runs that reached here as ordinary characters: code spans
+  // and explicit [label](url) / image constructs consume their text before
+  // any buffer flush, so their URLs are never linkified a second time.
+  function autolinkText(out, run) {
+    BARE_URL.lastIndex = 0;
+    let last = 0;
+    let match;
+    while ((match = BARE_URL.exec(run)) !== null) {
+      const url = trimBareUrl(match[0], run, match.index + match[0].length);
+      if (!url) continue;
+      if (match.index > last) {
+        out.append(document.createTextNode(run.slice(last, match.index)));
+      }
+      const a = el("a", "md-link");
+      a.href = url;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.textContent = url;
+      out.append(a);
+      const tail = match[0].slice(url.length);  // trimmed sentence punctuation
+      if (tail) out.append(document.createTextNode(tail));
+      last = match.index + match[0].length;
+    }
+    if (last < run.length) out.append(document.createTextNode(run.slice(last)));
+  }
+
   // Inline spans, with newlines rendered as <br>. Soft breaks matter here:
   // model answers separate lines with a single newline far more often than
   // with a blank one, and collapsing those turns a list into a paragraph.
@@ -152,7 +205,7 @@
     let buffer = "";
     const flush = () => {
       if (buffer) {
-        out.append(document.createTextNode(buffer));
+        autolinkText(out, buffer);
         buffer = "";
       }
     };
