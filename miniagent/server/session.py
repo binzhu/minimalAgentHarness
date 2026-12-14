@@ -147,6 +147,12 @@ class Session:
         # Set by `stop_turn`, polled by the turn thread. Cleared when a turn
         # starts, so a stop that lands just after one ends cannot end the next.
         self._cancel = threading.Event()
+        # The last turn's suggestion actions, kept for the page and only for
+        # the page: the tag is stripped from the stored answer, so without
+        # this a reload between turns would drop the buttons before the next
+        # turn starts. Never written to disk, never sent to the model; a new
+        # turn replaces it, and `reset` clears it.
+        self._last_suggest: list[dict] = []
 
         # The observability seam already existed on Agent; the session is simply
         # another consumer of it, and turns it into the event stream. The
@@ -198,6 +204,12 @@ class Session:
     # -- events ------------------------------------------------------------- #
 
     def _on_agent_event(self, event: str, payload: dict[str, Any]) -> None:
+        # Remember the buttons above the composer, so a reload between turns
+        # can draw them again. They are display state, not transcript: the
+        # answer itself is stored without the tag.
+        if event == "suggest":
+            with self._lock:
+                self._last_suggest = list(payload.get("actions") or [])
         self.emit(event, **payload)
 
     def emit(self, event: str, **payload: Any) -> None:
@@ -308,6 +320,9 @@ class Session:
                 return {"ok": False, "reason": "busy",
                         "message": "turn in progress, please wait"}
             self._cancel.clear()
+            # The previous turn's suggestion cards belong to a finished answer;
+            # this turn replaces them (or leaves none).
+            self._last_suggest = []
             self._busy = True
             self._turn_seq = self.events.seq
             self._turn_msg_start = len(self.agent.messages)
@@ -611,6 +626,8 @@ class Session:
                                    if self._compacting and not self._busy
                                    else "turn in progress, please wait"}
             self.conversation.reset()
+            # The cleared conversation's cards must not survive it.
+            self._last_suggest = []
         self.emit("reset", messages=0)
         return {"ok": True}
 
@@ -690,7 +707,11 @@ class Session:
             ]
             return {"messages": messages, "since": since, "busy": self._busy,
                     "seq": self.events.seq, "oldest_segment": oldest_segment,
-                    "complete": complete}
+                    "complete": complete,
+                    # The last finished turn's suggestion cards. Display-only:
+                    # they are not in the messages above, and an empty list
+                    # means the answer offered none.
+                    "suggestions": list(self._last_suggest)}
 
     def attachment_ids(self) -> list[str]:
         """Every attachment id the record still refers to.

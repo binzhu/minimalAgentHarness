@@ -29,6 +29,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import heic
 from .limits import DOC_MODES, MAX_DOC_BYTES, MAX_IMAGE_BYTES
 from .protocol import AttachmentError, Format, Media
 from .registry import FORMATS, find, labels
@@ -115,6 +116,17 @@ class UploadStore:
         """
         if not data:
             raise AttachmentError("file is empty")
+        if heic.is_heic(data):
+            # A phone photo arrives as taken and is converted here, once: the
+            # cap is checked against the bytes that arrived, the store keeps
+            # the JPEG every renderer and the model can read. The cap goes
+            # first — decoding a huge photo only to refuse it is work for
+            # nothing.
+            if len(data) > MAX_IMAGE_BYTES:
+                raise AttachmentError(
+                    f"image is larger than {MAX_IMAGE_BYTES // (1024 * 1024)} MB")
+            data = heic.to_jpeg(data)
+            mime = "image/jpeg"
         fmt = find(data)
         if fmt is None:
             raise AttachmentError(_unsupported(mime))

@@ -152,6 +152,15 @@ class UserStore:
             raise ValueError("a user needs an id like 'alice' and a name")
         for index, existing in enumerate(self._users):
             if existing["id"] == cleaned["id"]:
+                # A provider profile knows only the sign-in fields; `admin`
+                # and `maxContext` are operator-set state that lives beside
+                # them. A whole-record replacement would silently erase both
+                # on every sign-in — the wipe the 2026-12-14 users.json lost
+                # its flags to — so they are carried over unless the incoming
+                # record explicitly carries them.
+                for field in ("admin", "maxContext"):
+                    if field not in cleaned and field in existing:
+                        cleaned[field] = existing[field]
                 self._users[index] = cleaned
                 break
         else:

@@ -79,7 +79,6 @@
   // Images chosen for the next message. They stay in the page until the turn
   // is accepted: uploading is worth doing only once there is a turn to attach
   // them to, and a refused turn keeps them on screen instead of losing them.
-  const LONG_EDGE = 1568;  // bigger costs tokens without adding detail
 
   // What the server can read and what it calls those kinds. The page used to
   // keep its own copy of this list — one that silently drifted every time the
@@ -101,8 +100,8 @@
       { kind: "pptx", mime: "application/vnd.openxmlformats-officedocument.presentationml.presentation", label: "PowerPoint", extensions: [".pptx"], modes: ["auto", "text", "image"] },
     ],
     limits: {
-      max_image_bytes: 8 * 1024 * 1024,
-      max_document_bytes: 8 * 1024 * 1024,
+      max_image_bytes: 40 * 1024 * 1024,
+      max_document_bytes: 40 * 1024 * 1024,
       max_turn_images: 4,
       max_turn_files: 3,
     },
@@ -110,7 +109,8 @@
 
   let MAX_IMAGES = 4;
   let MAX_FILES = 3;
-  let MAX_DOC_BYTES = 8 * 1024 * 1024;
+  let MAX_DOC_BYTES = 40 * 1024 * 1024;
+  let MAX_IMAGE_BYTES = 40 * 1024 * 1024;
   let DOC_EXTS = [".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx"];
   let DOC_MIMES = new Set();
   let docLabels = [];
@@ -157,6 +157,7 @@
     if (limits.max_turn_images) MAX_IMAGES = limits.max_turn_images;
     if (limits.max_turn_files) MAX_FILES = limits.max_turn_files;
     if (limits.max_document_bytes) MAX_DOC_BYTES = limits.max_document_bytes;
+    if (limits.max_image_bytes) MAX_IMAGE_BYTES = limits.max_image_bytes;
     attachBtn.title = "attach a file — " +
       joinWords(["image"].concat(docLabels));
     renderThumbs();
@@ -454,13 +455,19 @@
   // "latest" pill: it belongs to the composer, not the transcript, and must
   // never scroll away with it. Cards are cleared on every new turn, on
   // turn_end, on error and on reset — a stale suggestion never survives into
-  // the next turn. Labels and messages come from the server, so they are set
+  // the next turn. Between turns they persist: typing or attaching does not
+  // dismiss them. Labels and messages come from the server, so they are set
   // with textContent only, never innerHTML.
   const suggestRow = el("div", "suggest-row");
   suggestRow.hidden = true;
   form.before(suggestRow);
 
+  // A `suggest` event can arrive mid-turn; the cards are buffered here and
+  // drawn only when the turn ends, so they never flash under a running turn.
+  let pendingSuggest = null;
+
   function clearSuggestions() {
+    pendingSuggest = null;
     suggestRow.replaceChildren();
     suggestRow.hidden = true;
   }
@@ -658,6 +665,42 @@
     turn.typing = null;
   }
 
+  // The suggestion tag is scaffolding for the buttons above the composer:
+  // the server strips it from stored text and events, but deltas stream raw,
+  // so the display hides it here — a complete block, a block still streaming
+  // in, and a partial marker at the tail — so the markup never flashes.
+  const SUGGEST_OPEN = "<<<suggestions>>>";
+  const SUGGEST_CLOSE = "<<<end suggestions>>>";
+  function stripSuggestions(text) {
+    let s = String(text || "");
+    let stripped = false;
+    // Every complete block goes, not only the first: the turn's text spans
+    // several model steps, and more than one of them can end with a block.
+    // The server strips them all too, so the live view matches the stored one.
+    for (;;) {
+      const open = s.indexOf(SUGGEST_OPEN);
+      if (open === -1) break;
+      const close = s.indexOf(SUGGEST_CLOSE, open);
+      if (close === -1) {
+        // The block is still streaming in: hide from the marker on.
+        return s.slice(0, open);
+      }
+      s = s.slice(0, open) + s.slice(close + SUGGEST_CLOSE.length);
+      stripped = true;
+    }
+    // No full marker left: hide a partial one at the tail (from 4 characters,
+    // so an ordinary "<" in prose is left alone), then it completes or vanishes.
+    const maxPartial = Math.min(SUGGEST_OPEN.length - 1, s.length);
+    for (let i = maxPartial; i >= 4; i--) {
+      if (s.endsWith(SUGGEST_OPEN.slice(0, i))) {
+        s = s.slice(0, s.length - i);
+        break;
+      }
+    }
+    // The blocks usually sat on their own lines; do not leave a double gap.
+    return stripped ? s.replace(/\n{3,}/g, "\n\n").replace(/\s+$/, "") : s;
+  }
+
   // The answer is one markdown document for the whole turn, so every delta
   // re-renders it rather than appending a second fragment. Replacing the DOM
   // resets the scroll position, so follow the bottom only if the reader was
@@ -672,7 +715,7 @@
     turn.raw += String(text || "");
     turn.sawContent = true;
     const bottom = nearBottom();
-    turn.view.update(turn.raw);
+    turn.view.update(stripSuggestions(turn.raw));
     // The re-render replaces the DOM; a bottom-glued view follows it, an
     // anchored one gets its reader's place re-applied on top.
     maybeFollowBottom();
@@ -1090,11 +1133,11 @@
       setState("working", "busy");
     },
 
-    // Suggested next steps: the agent finished a plan and offers the 2-3
-    // most likely replies as buttons above the composer. Nothing is sent
-    // until a card is clicked.
+    // Suggested next steps: buffered here and drawn at turn_end — the cards
+    // belong to a finished turn, not to a running one. Nothing is sent until
+    // a card is clicked.
     suggest(ev) {
-      renderSuggestions(ev.actions);
+      pendingSuggest = Array.isArray(ev.actions) ? ev.actions : [];
     },
 
     delta(ev) {
@@ -1212,7 +1255,15 @@
       setBusy(false);
       showStop(false);
       setState("ready", "ok");
+      // Draw the turn's suggestion (if it offered one) after clearing, so a
+      // new turn's stale cards never survive and these are the freshest. Only
+      // a turn that ended on its answer offers them: a stopped, step-limited,
+      // doom-looped or failed turn leaves no cards behind.
+      const finished = ev.stop_reason === "final_answer" ||
+        ev.stop_reason === "scheduled";
+      const offered = ev.ok && finished ? pendingSuggest : null;
       clearSuggestions();
+      if (offered && offered.length) renderSuggestions(offered);
       // The pill follows the reader's position now, not the turn: it stays up
       // if the turn ended while they were scrolled away from the tail.
       syncLatestBtn();
@@ -1402,6 +1453,14 @@
       const savedTop = log.scrollTop;
       renderTranscript(data.messages || []);
       turn = null;
+      // The last turn's suggestion cards live in the session, not in the
+      // transcript (the tag is stripped from the stored answer), so put them
+      // back: a reload still offers the step the answer ended on. A running
+      // turn reports none, and its `start` event clears these.
+      clearSuggestions();
+      if (Array.isArray(data.suggestions) && data.suggestions.length) {
+        renderSuggestions(data.suggestions);
+      }
       syncLatestBtn();  // the redraw replaced the anchored turn; the pill
                         // follows where the reader actually is
       setBusy(!!data.busy);
@@ -1748,28 +1807,16 @@
 
   // -- sending ------------------------------------------------------------ //
 
-  // A canvas round trip does three jobs: it decodes whatever the phone or the
-  // clipboard handed us (including formats the model server cannot read), it
-  // bounds the size, and it produces one predictable type — JPEG — so the
-  // upload path never has to guess or sniff.
-  function shrink(file) {
+  // Images go up byte for byte, like documents: no canvas, no re-encode. The
+  // server sniffs the bytes and caps them; what the canvas round trip used to
+  // do — downscale, convert to JPEG — is the sender's call now, so a phone
+  // photo arrives at its original quality.
+  function readImage(file) {
     return new Promise((resolve, reject) => {
-      const url = URL.createObjectURL(file);
-      const image = new Image();
-      image.onload = () => {
-        URL.revokeObjectURL(url);
-        const scale = Math.min(1, LONG_EDGE / Math.max(image.width, image.height));
-        const canvas = document.createElement("canvas");
-        canvas.width = Math.max(1, Math.round(image.width * scale));
-        canvas.height = Math.max(1, Math.round(image.height * scale));
-        canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
-        resolve({ data: canvas.toDataURL("image/jpeg", 0.85), name: file.name || "image" });
-      };
-      image.onerror = () => {
-        URL.revokeObjectURL(url);
-        reject(new Error("unsupported format"));
-      };
-      image.src = url;
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(new Error("could not read that image"));
+      reader.readAsDataURL(file);
     });
   }
 
@@ -1809,8 +1856,14 @@
     if (images.length && imagesRoom <= 0) hint("up to " + MAX_IMAGES + " images per message");
     if (docs.length && docsRoom <= 0) hint("up to " + MAX_FILES + " documents per message");
     for (const file of images.slice(0, Math.max(0, imagesRoom))) {
+      if (file.size > MAX_IMAGE_BYTES) {
+        hint(file.name + " is larger than " +
+          Math.round(MAX_IMAGE_BYTES / (1024 * 1024)) + " MB");
+        continue;
+      }
       try {
-        pending.push({ ...(await shrink(file)), kind: "image" });
+        pending.push({ kind: "image", data: await readImage(file),
+                       name: file.name || "image" });
       } catch (err) {
         hint("could not read that image: " + err.message);
       }
@@ -1883,8 +1936,8 @@
         body: JSON.stringify({ data: item.data, name: item.name }),
       });
       if (!response.ok) {
-        // The server says why in words worth showing: "document has 32 pages;
-        // attach up to 20" is the difference between a fix and a guess.
+        // The server says why in words worth showing: "document is over the
+        // 40 MB cap" is the difference between a fix and a guess.
         const detail = await response.json().catch(() => null);
         throw new Error((detail && detail.message) ||
           ("upload rejected (" + response.status + ")"));

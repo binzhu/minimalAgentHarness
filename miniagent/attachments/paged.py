@@ -22,9 +22,9 @@ This module is the *paged* machine: PDF and every Office format share it. A
 format that is not pages (an archive, a text file) does not come through here
 at all — it is its own module in `formats/`, with its own `Media`.
 
-The cap is `MAX_PAGES`. It is not about disk or memory: every page costs the
-model tokens, a scanned page about a thousand of them, and a 200-page report
-attached by accident is a bill nobody asked for.
+There is no page cap: documents are bounded by bytes instead (`MAX_DOC_BYTES`
+in limits.py), and every page still costs the model tokens, so the byte cap is
+what keeps an accidental 200-page report from becoming an unasked-for bill.
 """
 
 from __future__ import annotations
@@ -45,10 +45,6 @@ from .protocol import AttachmentError, Media
 # --------------------------------------------------------------------------- #
 # Limits and knobs
 # --------------------------------------------------------------------------- #
-
-# Pages past this are refused rather than truncated: half a document silently
-# answered is worse than being told the document is too long.
-MAX_PAGES = 20
 
 # A page is worth reading as text only if it has this much non-space content,
 # of which this much has to be actual letters and digits. Email wording is not
@@ -300,10 +296,6 @@ def classify(path: Path, name: str, kind: str) -> PagedMedia:
     count = page_count(pdf)
     if count == 0:
         raise AttachmentError("document has no pages")
-    if count > MAX_PAGES:
-        raise AttachmentError(
-            f"document has {count} pages; attach up to {MAX_PAGES}"
-        )
     document = PagedMedia(name=name, kind=kind, pdf=pdf)
     for number in range(1, count + 1):
         body = page_text(pdf, number)

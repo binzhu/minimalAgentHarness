@@ -6,10 +6,13 @@ limit can change without editing a handler, and so `/capabilities` can hand the
 browser the same numbers it enforces.
 """
 
-# Bytes on disk. Images and documents are capped separately because a phone
-# photo and a scanned contract are not the same kind of large.
-MAX_IMAGE_BYTES = 8 * 1024 * 1024
-MAX_DOC_BYTES = 8 * 1024 * 1024
+# Bytes on disk. One cap for both kinds: the page uploads images byte for
+# byte now (no client-side shrink), so a phone photo counts for what it is.
+MAX_IMAGE_BYTES = 40 * 1024 * 1024
+# Documents are capped by bytes, not page count alone: a 40 MB scanned
+# contract is one attachment the reader meant to send. Images and text keep
+# their own caps below.
+MAX_DOC_BYTES = 40 * 1024 * 1024
 
 # Text is attached to be read and sent to the model, so it gets a smaller cap
 # than the rasterised document formats: a megabyte of prose is already far

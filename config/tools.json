@@ -50,7 +50,7 @@
     },
     {
       "name": "browser",
-      "description": "Open real web pages and interact with them (click, type, follow results) in a separate browsing agent, and return only a short summary with sources. Use it when a page's live content or an interaction is needed — a form, a dashboard, a site's own search — rather than what a title and snippet can tell you. Describe the outcome you want, not the clicks: 'what does the pricing page say about the Pro plan'. Pass `url` when you know the site that has the answer: search-engine result pages often block automated browsers, while a direct page usually does not.",
+      "description": "Open real web pages and interact with them (click, type, follow results) in a separate browsing agent, and return only a short summary with sources. Use it when a page's live content or an interaction is needed \u2014 a form, a dashboard, a site's own search \u2014 rather than what a title and snippet can tell you. Describe the outcome you want, not the clicks: 'what does the pricing page say about the Pro plan'. Pass `url` when you know the site that has the answer: search-engine result pages often block automated browsers, while a direct page usually does not.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -70,13 +70,13 @@
     },
     {
       "name": "coding_agent",
-      "description": "Hand a coding task to a coding sub-agent: it reads the code, applies the change, runs the tests, and reports back. Use it for mechanical code changes with a clear definition of done; plan and review stay with you. Its full working context is discarded — only its report returns.",
+      "description": "Hand a coding task to a coding sub-agent: it reads the code, applies the change, runs the tests, and reports back. Use it for mechanical code changes with a clear definition of done; plan and review stay with you. Its full working context is discarded \u2014 only its report returns.",
       "parameters": {
         "type": "object",
         "properties": {
           "task": {
             "type": "string",
-            "description": "What to change, where, and what 'done' means — including the test command to run. Be specific; the sub-agent sees only this and the plan file."
+            "description": "What to change, where, and what 'done' means \u2014 including the test command to run. Be specific; the sub-agent sees only this and the plan file."
           },
           "plan_path": {
             "type": "string",
@@ -179,41 +179,6 @@
         },
         "required": [
           "command"
-        ]
-      }
-    },
-    {
-      "name": "suggest_actions",
-      "description": "Offer the user the 2-3 most likely next steps as clickable buttons above the message input. Call this when you have finished a plan or proposal and the user plausibly needs to respond; the label is the button text and the message is what gets sent when the button is clicked. Do not call it every turn — only when the user plausibly needs to choose how to proceed.",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "actions": {
-            "type": "array",
-            "description": "The suggested next steps, 1-3 of them, in the order they should appear.",
-            "minItems": 1,
-            "maxItems": 3,
-            "items": {
-              "type": "object",
-              "properties": {
-                "label": {
-                  "type": "string",
-                  "description": "The button text, kept short (a word or two)."
-                },
-                "message": {
-                  "type": "string",
-                  "description": "The message sent for the user when the button is clicked."
-                }
-              },
-              "required": [
-                "label",
-                "message"
-              ]
-            }
-          }
-        },
-        "required": [
-          "actions"
         ]
       }
     }

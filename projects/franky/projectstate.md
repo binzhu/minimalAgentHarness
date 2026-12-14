@@ -4,7 +4,7 @@ Where the project stands: current state and the shipped record. For what is
 pending, see `projectTracker.md`. Status docs under `statusUpdate/` are the
 historical record — one per change, implementation detail.
 
-Last updated: 2026-12-13
+Last updated: 2026-12-14
 
 
 ## Current state
@@ -26,6 +26,12 @@ Last updated: 2026-12-13
 - **Docs:** `/doc/<path>` viewer + editor for `projects/` and `documents/`;
   `/view/<doc_id>` for uploads. Bare `/projects/...` and `/documents/...`
   paths in chat auto-link.
+- **Attachments:** 40 MB per image/document (text 1 MB), no page-count limit,
+  uploaded byte for byte; iPhone HEIC converts server-side (`pillow_heif`).
+  Public host needs an nginx body-size bump; localhost is unaffected.
+- **Suggestion cards:** the model ends a reply with a `<<<suggestions>>>` tag;
+  the harness strips it and emits the actions as cards above the composer.
+  Replaces the old `suggest_actions` tool.
 - **Transcript reload:** serves the live window + newest 1 sealed segment;
   older via scroll-back (3 segments per request). Reload draws each turn as
   one box, like the live turn.
@@ -61,4 +67,6 @@ Last updated: 2026-12-13
 | 2026-12-13 | Reload draws a turn as one box like the live turn | `4e20990` |
 | 2026-12-13 | Structural refactor: `miniagent/{agent,server}`, `tools/`, agent.json | `02fe577` |
 | 2026-12-13 | Composer: photo menu, clipboard image, share-target | (commit) |
+| 2026-12-13 | Slash autocomplete, action cards, lightbox, back arrow | `d3d8ecc` |
+| 2026-12-14 | 40 MB upload caps, no page limit, HEIC, tag-based suggestion cards | `statusUpdate/2026-12-14T09-30-uploads-40mb-heic-and-tag-suggestions.md` |
 

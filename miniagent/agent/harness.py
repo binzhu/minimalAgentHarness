@@ -26,6 +26,7 @@ from typing import Any, Callable
 from ..config import DEFAULT_MAX_STEPS
 from ..log import log
 from .providers import AssistantMessage, Provider, ProviderError
+from .suggestions import extract_suggestions
 from .tokenizer import IMAGE_TOKENS, counter_for
 from .tools import Toolbox
 
@@ -528,6 +529,15 @@ class Agent:
                     stop_reason="provider_error", error=str(exc),
                 )
 
+            # A suggestion block is scaffolding for the buttons above the
+            # composer, not part of the answer: it is taken out of the reply
+            # here, before the message is stored, emitted, or sent to the
+            # model again on the next step. The actions themselves are only
+            # emitted for the step that ends the turn (below), so a block on an
+            # intermediate step cannot leave buttons for an answer that was
+            # never the last word.
+            reply.content, suggestions = extract_suggestions(reply.content)
+
             reply_message = reply.to_message()
             reply_message["time"] = time.time()
             # The thinking channel is stored with the message so a page reload
@@ -571,6 +581,11 @@ class Agent:
             if not reply.tool_calls:
                 # A thinking model may answer only in the reasoning channel.
                 text = reply.content or reply.reasoning or ""
+                # The turn ends on this answer, so its suggestions are the ones
+                # that belong above the composer. A cancelled turn returned
+                # above and never gets here.
+                if suggestions:
+                    self._emit("suggest", actions=suggestions)
                 self._emit("final", step=step, content=text)
                 return AgentResult(text, self.messages, step, "final_answer")
 

@@ -167,7 +167,9 @@ MAX_HISTORY_SEGMENTS = 20
 # Body caps. A turn carries text and image ids; an upload is the one request
 # that carries bytes, and base64 costs about a third more than the file itself.
 BODY_LIMIT = 1_000_000
-UPLOAD_LIMIT = 12_000_000
+# base64 costs ~4/3, and a 40 MB document cap needs room for that plus
+# the JSON wrapper: 40 * 4/3 ~ 53.3 MB, rounded up.
+UPLOAD_LIMIT = 56_000_000
 
 
 class _TooLarge(Exception):
