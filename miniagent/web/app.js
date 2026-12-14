@@ -655,6 +655,99 @@
     return groups;
   }
 
+  // Consecutive assistant groups that are NOT separated by a user message
+  // are one live turn: the server stores one assistant message per model
+  // step, but the live turn drew them all into a single box. Merging runs
+  // here keeps a reload looking like the turn was; anything that is not an
+  // assistant group (a user message, an orphan tool group) ends the run.
+  function splitAssistantRuns(groups) {
+    const runs = [];
+    let run = null;
+    for (const group of groups) {
+      if (group && group.message && group.message.role === "assistant") {
+        if (!run) { run = []; runs.push(run); }
+        run.push(group);
+        continue;
+      }
+      run = null;
+      if (group) runs.push([group]);
+    }
+    return runs;
+  }
+
+  // One run of assistant groups as ONE box, drawn like the live turn: each
+  // step's thinking as its own collapsed block in order, the answer text as
+  // one markdown fragment (steps separated by a blank line — the same
+  // rule streamAnswer uses), and every step's tool calls and results in a
+  // single .tools container in document order. The stamp comes from the
+  // run's first message: the live turn stamped from its start event. Any
+  // run that is not assistant groups (a user message, an orphan tool
+  // group) goes through renderGroup unchanged.
+  function renderRun(groups) {
+    const firstMessage = groups[0] && groups[0].message;
+    if (!firstMessage || firstMessage.role !== "assistant" ||
+        groups.some((g) => !g.message || g.message.role !== "assistant")) {
+      const out = [];
+      for (const group of groups) for (const node of renderGroup(group)) out.push(node);
+      return out;
+    }
+    let reasoningCount = 0;
+    let sawContent = false;
+    let hasTools = false;
+    for (const group of groups) {
+      if (group.message && group.message.reasoning) reasoningCount++;
+      if (group.message && group.message.content) sawContent = true;
+      const calls = group.message && Array.isArray(group.message.tool_calls)
+        ? group.message.tool_calls.length : 0;
+      if (calls || group.tools.length) hasTools = true;
+    }
+    // A run with nothing to draw at all: fall back to the plain per-group
+    // path so even the degenerate case keeps today's defensive behaviour.
+    if (!reasoningCount && !sawContent && !hasTools) {
+      const out = [];
+      for (const group of groups) for (const node of renderGroup(group)) out.push(node);
+      return out;
+    }
+    const box = el("div", "msg agent");
+    for (const group of groups) {
+      if (group.message && group.message.reasoning) {
+        const details = el("details", "reasoning");
+        details.append(el("summary", null, "thinking"));
+        details.append(el("div", "thinking", group.message.reasoning));
+        box.append(details);
+      }
+    }
+    // The text fragments join with the same blank-line step break the live
+    // path uses (skipped when the fragment before is empty).
+    const raw = [];
+    for (const group of groups) {
+      const content = group.message ? group.message.content : "";
+      if (!content) continue;
+      if (raw.length && raw[raw.length - 1].trim()) raw.push("\n\n");
+      raw.push(String(content));
+    }
+    if (sawContent) box.append(markdownBlob(raw.join("")).node);
+    if (hasTools) {
+      const tools = el("div", "tools");
+      for (const group of groups) {
+        if (Array.isArray(group.message && group.message.tool_calls)) {
+          for (const call of group.message.tool_calls) {
+            const name = (call && call.function && call.function.name) || "tool";
+            const args = call && call.function ? call.function.arguments : "";
+            tools.append(toolCallBlock(name, args));
+          }
+        }
+        for (const tool of group.tools) {
+          tools.append(toolBlock((tool.name || "tool") + " · result", tool.content));
+        }
+      }
+      box.append(tools);
+    }
+    const first = groups[0] && groups[0].message;
+    stamp(box, first ? first.time : undefined);
+    return [box];
+  }
+
   // The assistant box's .tools container, built by renderMessage's assistant
   // branch. If the message had no tool_calls there is none yet; create one,
   // inserted before the stamp so the stamp stays the last child.
@@ -699,8 +792,8 @@
     // The record is drawn whole. Kept for compatibility with a page that has
     // loaded an archived page: those stay above the live part.
     log.replaceChildren(historyTop, ...historyNodes());
-    for (const group of groupToolResults(messages)) {
-      for (const node of renderGroup(group)) append(node);
+    for (const run of splitAssistantRuns(groupToolResults(messages))) {
+      for (const node of renderRun(run)) append(node);
     }
   }
 
