@@ -53,6 +53,10 @@ class ServerSettings:
     port: int | None = None
     allow_hosts: tuple[str, ...] = ()
     context_tokens: int | None = None
+    # The reasoning level new sessions of every user start at, unless their
+    # own record overrides it (see users.json's `reasoning_effort`). One of
+    # Qwen4's four template levels; absent keeps the code default, `low`.
+    reasoning_effort: str | None = None
 
 
 @dataclass(frozen=True)
@@ -110,7 +114,8 @@ def load_local_config(path: str | Path | None = None) -> LocalConfig:
         raise ConfigError(f"{target} must contain a JSON object")
 
     server = _settings_section(raw, "server", target,
-                               ("host", "port", "allow_hosts", "context_tokens"))
+                               ("host", "port", "allow_hosts", "context_tokens",
+                                "reasoning_effort"))
     google = _settings_section(raw, "google", target,
                                ("client_secret", "redirect"))
     _reject_unknown(
@@ -161,6 +166,7 @@ def load_local_config(path: str | Path | None = None) -> LocalConfig:
             allow_hosts=_str_list(server, "allow_hosts", "server", target),
             context_tokens=_optional_int(server, "context_tokens", "server",
                                          target, minimum=0),
+            reasoning_effort=_optional_effort(server, "server", target),
         ),
         main_provider=main_provider,
         api_key=api_key,
@@ -215,6 +221,24 @@ def _optional_int(section: dict, key: str, where: str, target: Path,
         raise ConfigError(f"{target}: {where}.{key} must be at most {maximum}")
     return value
 
+
+
+# Qwen4's chat template accepts exactly these four levels. The same set the
+# session and the page enforce; a typo in the config is a ConfigError like
+# every other malformed value in this file, not a silent fallback.
+EFFORT_LEVELS = ("off", "low", "high", "xhigh")
+
+
+def _optional_effort(block: dict, section: str, target: Path) -> str | None:
+    """One `server.reasoning_effort` value, validated against the template."""
+    value = block.get("reasoning_effort")
+    if value is None:
+        return None
+    if not isinstance(value, str) or value.strip().lower() not in EFFORT_LEVELS:
+        raise ConfigError(
+            f"{target}: \"{section}.reasoning_effort\" must be one of "
+            f"{', '.join(EFFORT_LEVELS)}")
+    return value.strip().lower()
 
 def _str_list(section: dict, key: str, where: str,
               target: Path) -> tuple[str, ...]:

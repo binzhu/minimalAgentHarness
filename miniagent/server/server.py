@@ -1683,8 +1683,14 @@ def main(argv: list[str] | None = None) -> int:
                     f"{compactor.trigger_tokens:,} of "
                     f"{compactor.limit_tokens:,} tokens "
                     f"({compactor.counter.label})")
+        # Reasoning level: the user's record overrides the server's config,
+        # which overrides the code default (Session's `low`). Same shape as
+        # the context budget above: users.json is read at chat build, so an
+        # operator edit applies when that user's chat is next (re)built.
+        effort = (users.get(chat_id) or {}).get("reasoning_effort") \
+            or local.server.reasoning_effort
         session = Session(agent, conversation=conversation, compactor=compactor,
-                          archive=archive)
+                          archive=archive, reasoning_effort=effort)
         # Keep the bytes the record still names and drop what a previous run
         # left behind. The record is the live window, the newest sealed segment
         # in the transcript file, and every older segment in the archive: an

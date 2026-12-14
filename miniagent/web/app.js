@@ -2163,11 +2163,13 @@
   // -- thinking ------------------------------------------------------------ //
 
   // Qwen4's chat template accepts exactly these four levels, in this order:
-  // off, low, high, xhigh. `high` is what it uses when a request does not ask,
-  // so that is where the slider sits before the server answers. One setting
-  // per conversation, held on the server so every window agrees.
+  // off, low, high, xhigh. The conversation default is resolved on the
+  // server: the user's `reasoning_effort` in users.json, else
+  // `server.reasoning_effort` in config/local.json, else `low`. The slider
+  // shows that until the server answers; one setting per conversation, held
+  // server-side so every window agrees.
   const EFFORTS = ["off", "low", "high", "xhigh"];
-  const DEFAULT_EFFORT = "high";
+  const DEFAULT_EFFORT = "low";
   let effort = DEFAULT_EFFORT;
 
   function effortName(value) {
@@ -2185,7 +2187,7 @@
       const response = await fetch("/reasoning", { cache: "no-store" });
       if (!response.ok) return;   // signed out; the page is going to /login
       const data = await response.json();
-      // null means the server has no explicit setting; Qwen4 then uses high.
+      // null would mean the server has no setting; sessions now start at low.
       effort = effortName(data.reasoning_effort);
     } catch (err) {
       return;   // the slider still works, it just shows the default until used

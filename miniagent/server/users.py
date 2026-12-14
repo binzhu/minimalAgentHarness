@@ -152,13 +152,14 @@ class UserStore:
             raise ValueError("a user needs an id like 'alice' and a name")
         for index, existing in enumerate(self._users):
             if existing["id"] == cleaned["id"]:
-                # A provider profile knows only the sign-in fields; `admin`
-                # and `maxContext` are operator-set state that lives beside
+                # A provider profile knows only the sign-in fields; `admin`,
+                # `maxContext` and `reasoning_effort` are operator-set state
+                # that lives beside
                 # them. A whole-record replacement would silently erase both
                 # on every sign-in — the wipe the 2026-12-14 users.json lost
                 # its flags to — so they are carried over unless the incoming
                 # record explicitly carries them.
-                for field in ("admin", "maxContext"):
+                for field in ("admin", "maxContext", "reasoning_effort"):
                     if field not in cleaned and field in existing:
                         cleaned[field] = existing[field]
                 self._users[index] = cleaned
@@ -215,6 +216,15 @@ def _clean(user: dict) -> dict | None:
     # the default; a non-boolean value is dropped, like `maxContext` above.
     if user.get("admin") is True:
         record["admin"] = True
+    # Per-user reasoning level, overriding the server's
+    # `server.reasoning_effort` for this person's sessions. Same treatment
+    # as `maxContext` above: a valid level is kept, anything else is dropped
+    # rather than rejecting the row. Snake case to match the config flag it
+    # mirrors (2026-12-14 decision), not the camelCase neighbours.
+    wanted_effort = user.get("reasoning_effort")
+    if isinstance(wanted_effort, str) and \
+            wanted_effort.strip().lower() in ("off", "low", "high", "xhigh"):
+        record["reasoning_effort"] = wanted_effort.strip().lower()
     return record
 
 

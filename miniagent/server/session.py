@@ -101,7 +101,8 @@ class Session:
                  conversation: Conversation | None = None,
                  events: EventBus | None = None,
                  compactor: Compactor | None = None,
-                 archive: Archive | None = None) -> None:
+                 archive: Archive | None = None,
+                 reasoning_effort: str | None = None) -> None:
         self.agent = agent
         self.conversation = conversation or Conversation(agent)
         # The harness logs doom-loop trips with the chat id; it does not know
@@ -134,11 +135,14 @@ class Session:
         self._compacting = False
         self._turn_seq = 0
         # How much Qwen4 thinks in this conversation: `off`, `low`, `high` or
-        # `xhigh`; `None` leaves the field off the request, which the template
-        # treats as `high`. Per conversation, because it changes how this chat
-        # answers — and it starts unset, so a chat behaves as it always did
-        # until someone moves the slider.
-        self.reasoning_effort: str | None = None
+        # `xhigh`. Per conversation, because it changes how this chat answers.
+        # The caller resolves it: the user's own `reasoning_effort` in
+        # users.json if set, else the server's `server.reasoning_effort` in
+        # config/local.json, else the code default `low` (since 2026-12-14,
+        # where it used to be unset — the template then reads the field as
+        # `high`). Setting it explicitly keeps the slider and the wire form
+        # in agreement from the first turn.
+        self.reasoning_effort: str | None = reasoning_effort or "low"
         # Where the running turn's messages start. A client that opens the page
         # mid-turn gets the transcript *without* that turn and replays it whole
         # from `_turn_seq`, so the user message is not shown twice.
@@ -489,13 +493,12 @@ class Session:
         Qwen4's chat template accepts exactly `off`, `low`, `high` and `xhigh`
         (`high` when the request says nothing). The old `none`/`default` pair
         was neither: `none` makes the template raise, which is why the switch
-        looked broken. `default` still means "let the model choose" and is
-        reported as `high`, the value it chooses. Applies to the next turn, so
-        it is allowed while one is running.
+        looked broken. `default` now means the conversation default, `low`.
+        Applies to the next turn, so it is allowed while one is running.
         """
         value = (effort or "").strip().lower()
         if value in {"", "default", "on", "auto"}:
-            value = "high"
+            value = "low"   # the conversation default since 2026-12-14
         elif value == "none":
             value = "off"   # tolerate an old page that has not reloaded
         elif value not in {"off", "low", "high", "xhigh"}:
