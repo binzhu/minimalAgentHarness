@@ -16,7 +16,7 @@
         "at": "17:00",
         "day": "sat"
       },
-      "action": "Read the newest file in statusUpdate/ and give the user a short summary of where the project stands: what changed, what is next. Keep it under ten lines."
+      "action": "Read the newest file in projects/franky/statusUpdate/ and give the user a short summary of where the project stands: what changed, what is next. Keep it under ten lines."
     }
   ]
 }
