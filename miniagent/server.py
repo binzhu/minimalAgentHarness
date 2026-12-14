@@ -45,7 +45,7 @@ from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import oauth
 from .app import BuiltAgent, build_agent
@@ -58,6 +58,7 @@ from .attachments import (
     UploadStore,
     capabilities,
 )
+from .attachments.limits import MAX_TEXT_BYTES
 from .compaction import DEFAULT_CONTEXT_TOKENS, Compactor
 from .config import (
     DEFAULT_CRON_PROMPT_PATH,
@@ -90,6 +91,50 @@ def _ui_text(name: str) -> str:
     """A UI file with the app name substituted in."""
     text = (WEB_DIR / name).read_text(encoding="utf-8")
     return text.replace(APP_NAME_TOKEN, APP_NAME)
+
+# The two trees the `/doc` routes serve. Personal documents stay under
+# `documents/<username>/`; shared project files under `projects/`.
+PROJECTS_ROOT = PROJECT_ROOT / "projects"
+DOCUMENTS_ROOT = PROJECT_ROOT / "documents"
+DOC_PREFIX = "/doc/"
+DOC_WRITE_EXTS = {".md", ".txt"}
+
+
+def _doc_scope(who: dict | None) -> list[Path]:
+    """The roots this identity may read and write under, or `None`.
+
+    * operator bearer — both roots;
+    * a user with `admin: true` — both roots;
+    * any other signed-in user — only their own `documents/<id>/` folder;
+    * anonymous — nothing (the routes answer `login_required` before this).
+    """
+    if who is None:
+        return None
+    if who.get("kind") == "operator" or who.get("admin") is True:
+        return [PROJECTS_ROOT, DOCUMENTS_ROOT]
+    if who.get("id"):
+        return [DOCUMENTS_ROOT / who["id"]]
+    return None
+
+
+def _resolve_doc_path(relative: str) -> Path | None:
+    """Map a `/doc/<relative-path>` tail to a concrete file, or `None`.
+
+    The tail is unescaped once (browsers send `%2F` for `/`, so a double
+    unescape would let an encoded `%252e%252e` become a real `..`), refuses
+    absolute and empty tails, then resolves against the repo root and checks
+    the result with `is_relative_to`. Resolution follows symlinks, so a link
+    pointing outside a root fails the containment check too.
+    """
+    if not relative or relative.startswith("/"):
+        return None
+    tail = unquote(relative)
+    if not tail or tail.startswith("/"):
+        return None
+    candidate = (PROJECT_ROOT / tail).resolve()
+    if candidate == PROJECT_ROOT or not candidate.is_relative_to(PROJECT_ROOT):
+        return None
+    return candidate
 # Static files the page is allowed to ask for. An allowlist, not a directory
 # walk: there is no path from a request to a file it does not name here.
 WEB_ASSETS = {
@@ -394,6 +439,12 @@ class Handler(BaseHTTPRequestHandler):
     def _operator(self) -> bool:
         who = self._identity()
         return bool(who and who.get("kind") == "operator")
+
+    def _is_admin(self, who: dict | None = None) -> bool:
+        """The operator bearer, or a signed-in user flagged `admin: true`."""
+        who = self._identity() if who is None else who
+        return bool(who and (who.get("kind") == "operator"
+                             or who.get("admin") is True))
 
     def _login_required(self) -> None:
         self._json(401, {"error": "login_required", "login": "/login"})
@@ -777,6 +828,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._file(url.path[len("/file/"):])
         if url.path.startswith("/view/"):
             return self._view(url.path[len("/view/"):])
+        if url.path.startswith(DOC_PREFIX):
+            return self._doc_get(url.path[len(DOC_PREFIX):])
         self._json(404, {"error": "not_found", "path": url.path})
 
     def _asset(self, route: str) -> None:
@@ -835,7 +888,9 @@ class Handler(BaseHTTPRequestHandler):
                                     "path": str(VIEW_PAGE)})
         body = (page.replace(APP_NAME_TOKEN, APP_NAME)
                     .replace("{{DOC_ID}}", html.escape(doc_id, quote=True))
+                    .replace("{{DOC_PATH}}", "")
                     .replace("{{FILENAME}}", html.escape(name, quote=True))
+                    .replace("{{EDITABLE}}", "false")
                     .encode("utf-8"))
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -853,6 +908,159 @@ class Handler(BaseHTTPRequestHandler):
         )
         self.end_headers()
         self.wfile.write(body)
+
+    # -- /doc: path-based files under projects/ and documents/ -------------- #
+
+    def _doc_target(self, relative: str) -> tuple[Path | None, Path | None]:
+        """`(resolved_path, error_json)` for a `/doc` request.
+
+        `error_json` is a `(status, payload)` pair to send as-is, or `None`
+        when the request is in scope: anonymous first (login_required, like
+        every other route), then traversal/escape (404 — a path that does not
+        resolve inside the repo root is reported as missing, not as a hint),
+        then out-of-scope for this identity (403).
+        """
+        who = self._identity()
+        if who is None:
+            return None, (401, {"error": "login_required", "login": "/login"})
+        resolved = _resolve_doc_path(relative)
+        if resolved is None:
+            return None, (404, {"error": "not_found", "path": "/doc"})
+        scopes = _doc_scope(who) or []
+        roots = []
+        for root in scopes:
+            try:
+                roots.append(root.resolve())
+            except OSError:  # pragma: no cover - the repo root always exists
+                continue
+        if any(resolved.is_relative_to(root) for root in roots):
+            return resolved, None
+        return None, (403, {"error": "out_of_scope"})
+
+    def _doc_get(self, relative: str) -> None:
+        """Read one file under an allowed root.
+
+        Markdown/text (strict UTF-8, no NUL, at most `MAX_TEXT_BYTES` — the
+        same rules the text format uses to claim an upload) is rendered
+        through the viewer page. PDFs embed in an iframe. Anything else gets
+        a minimal download response, behind the same auth and scope.
+        """
+        resolved, error = self._doc_target(relative)
+        if error is not None:
+            return self._json(error[0], error[1])
+        assert resolved is not None
+        try:
+            data = resolved.read_bytes()
+        except OSError:
+            return self._json(404, {"error": "not_found", "path": "/doc"})
+        if resolved.suffix.lower() == ".pdf":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/pdf")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        if self._doc_is_text(data):
+            return self._doc_page(resolved)
+        # Non-text: refused rather than served. The viewer only renders text
+        # and PDFs, and a download route would duplicate `/file/<id>` with a
+        # second scope check to keep honest.
+        self._json(415, {"error": "unsupported_type",
+                         "message": "non-text files are not served here"})
+
+    @staticmethod
+    def _doc_is_text(data: bytes) -> bool:
+        """The text format's rules: strict UTF-8, no NUL, within the cap."""
+        if not data or b"\x00" in data:
+            return False
+        try:
+            data.decode("utf-8", "strict")
+        except UnicodeDecodeError:
+            return False
+        return len(data) <= MAX_TEXT_BYTES
+
+    def _doc_page(self, resolved: Path) -> None:
+        """The viewer page for a path, with the path and editability baked in.
+
+        Editability mirrors the write scope exactly, so the button only shows
+        where a PUT would actually succeed.
+        """
+        who = self._identity() or {}
+        editable = bool(_doc_scope(who))
+        relative = unquote(self.path[len(DOC_PREFIX):])
+        try:
+            page = _ui_text("view.html")
+        except OSError:
+            return self._json(500, {"error": "web_ui_missing",
+                                    "path": str(VIEW_PAGE)})
+        body = (page.replace(APP_NAME_TOKEN, APP_NAME)
+                    .replace("{{DOC_ID}}", "")
+                    .replace("{{DOC_PATH}}", html.escape(relative, quote=True))
+                    .replace("{{FILENAME}}", html.escape(resolved.name,
+                                                         quote=True))
+                    .replace("{{EDITABLE}}",
+                             "true" if editable else "false")
+                    .encode("utf-8"))
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        # Same policy as the id-based viewer: the page runs markdown.js from
+        # 'self' and builds DOM with textContent only.
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; "
+            "connect-src 'self'; img-src 'self'; frame-src 'self'; "
+            "base-uri 'none'; form-action 'none'",
+        )
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _doc_put(self, relative: str) -> None:
+        """Overwrite one text file, atomically, within the same scope.
+
+        The body is raw `text/plain`, capped at `MAX_TEXT_BYTES`, must decode
+        as strict UTF-8 with no NUL byte, and the target must be `.md` or
+        `.txt`. The write goes to a temp file in the target directory and is
+        renamed over the original, so a reader never sees a half-written file.
+        """
+        resolved, error = self._doc_target(relative)
+        if error is not None:
+            return self._json(error[0], error[1])
+        assert resolved is not None
+        if resolved.suffix.lower() not in DOC_WRITE_EXTS:
+            return self._json(400, {"error": "bad_extension",
+                                    "message": "only .md and .txt are writable"})
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        if length < 0:
+            return self._json(400, {"error": "bad_request"})
+        if length > MAX_TEXT_BYTES:
+            return self._json(413, {"error": "too_large",
+                                    "message": f"body over {MAX_TEXT_BYTES} bytes"})
+        data = self.rfile.read(length) if length else b""
+        if b"\x00" in data:
+            return self._json(400, {"error": "bad_content",
+                                    "message": "NUL byte: not text"})
+        try:
+            data.decode("utf-8", "strict")
+        except UnicodeDecodeError:
+            return self._json(400, {"error": "bad_content",
+                                    "message": "not valid UTF-8"})
+        try:
+            resolved.parent.mkdir(parents=True, exist_ok=True)
+            temp = resolved.with_name(resolved.name + ".tmp-write")
+            temp.write_bytes(data)
+            os.replace(temp, resolved)
+        except OSError as exc:
+            return self._json(500, {"error": "write_failed",
+                                    "message": str(exc)})
+        self._json(200, {"ok": True})
 
     def _stored(self, entry: tuple[Path, str], route: str) -> None:
         """Send one stored file's bytes, or the 404 its route reports."""
@@ -949,6 +1157,14 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
 
     # -- POST --------------------------------------------------------------- #
+
+    def do_PUT(self) -> None:  # noqa: N802 - http.server naming
+        if not self._host_allowed():
+            return self._json(403, {"error": "forbidden_host"})
+        url = urlsplit(self.path)
+        if url.path.startswith(DOC_PREFIX):
+            return self._doc_put(url.path[len(DOC_PREFIX):])
+        self._json(404, {"error": "not_found", "path": url.path})
 
     def do_POST(self) -> None:  # noqa: N802
         if not self._host_allowed():

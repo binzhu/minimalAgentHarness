@@ -201,6 +201,11 @@ def _clean(user: dict) -> dict | None:
         record["maxContext"] = "max"
     elif isinstance(wanted, int) and not isinstance(wanted, bool) and wanted >= 0:
         record["maxContext"] = wanted
+    # Optional role flag: `true` marks a user who may read and write across
+    # the shared folders (see the server's /doc routes). Absent or false is
+    # the default; a non-boolean value is dropped, like `maxContext` above.
+    if user.get("admin") is True:
+        record["admin"] = True
     return record
 
 

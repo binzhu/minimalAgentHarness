@@ -1,4 +1,11 @@
 notes/*
+# Personal documents are local; the folders (and their .gitkeep placeholders)
+# exist in git, the contents do not.
+documents/*
+!documents/bin/
+!documents/sherry/
+!documents/bin/.gitkeep
+!documents/sherry/.gitkeep
 __pycache__
 .miniagent/
 # Per-user compaction archives: runtime conversation content, not source.

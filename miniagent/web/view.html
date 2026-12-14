@@ -80,7 +80,11 @@
 <main id="body"></main>
 <script src="/markdown.js"></script>
 <!-- The server fills the dataset in; the values are only ever used as
-     textContent or inside encodeURIComponent, never as HTML. -->
-<script src="/view.js" data-doc-id="{{DOC_ID}}" data-file-name="{{FILENAME}}"></script>
+     textContent or inside encodeURIComponent, never as HTML. `data-doc-id`
+     selects the id-based viewer; `data-doc-path` (with `data-editable`)
+     selects the path-based /doc viewer. -->
+<script src="/view.js" data-doc-id="{{DOC_ID}}" data-doc-path="{{DOC_PATH}}"
+        data-editable="{{EDITABLE}}"
+        data-file-name="{{FILENAME}}"></script>
 </body>
 </html>

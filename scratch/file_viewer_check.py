@@ -120,8 +120,12 @@ def test_templating(root: Path) -> None:
     check("FILENAME token present before fill", "{{FILENAME}}" in page)
     # The same replacement the route performs.
     doc_id, name = "0123456789abcdef", "notes.md"
+    # The same replacement the route performs, including the tokens the
+    # path-based /doc viewer added (empty / false in id mode).
     filled = (page.replace("{{DOC_ID}}", doc_id)
-                  .replace("{{FILENAME}}", name))
+                  .replace("{{DOC_PATH}}", "")
+                  .replace("{{FILENAME}}", name)
+                  .replace("{{EDITABLE}}", "false"))
     check("no tokens left", "{{" not in filled)
     check("doc id filled", f'"{doc_id}"' in filled)
     check("brand link to /", '<a href="/">' in filled)
