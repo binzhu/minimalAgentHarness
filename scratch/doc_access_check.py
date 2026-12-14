@@ -16,7 +16,11 @@ Checks, in order:
 * oversized PUT is 413, non-UTF-8 PUT is 400, `.exe` PUT is 400;
 * round-trip: PUT a .md under documents/bin/, GET it back, content matches;
 * the /doc page is templated (path + editability) with no leftover tokens;
-* non-text GET is 415.
+* non-text GET is 415;
+* `?raw=1` returns the file bytes (text/markdown / text/plain, no-store,
+  nosniff) behind the same auth and scope, the viewer page carries the raw
+  URL token filled in, PUT to the raw URL works for admin only, and
+  traversal stays blocked with `?raw=1`.
 
 Run:  python3 scratch/doc_access_check.py
 """
@@ -101,15 +105,17 @@ def main() -> int:
             req.add_header("Content-Type", content_type)
         try:
             with urllib.request.urlopen(req, timeout=10) as response:
-                return response.status, response.read()
+                return response.status, response.read(), response.headers
         except urllib.error.HTTPError as exc:
-            return exc.code, exc.read()
+            return exc.code, exc.read(), exc.headers
 
     def get(path, who="operator"):
-        return request("GET", path, who)
+        code, body, _headers = request("GET", path, who)
+        return code, body
 
     def put(path, who, data: bytes):
-        return request("PUT", path, who, data)
+        code, body, _headers = request("PUT", path, who, data)
+        return code, body
 
     def err(data):
         try:
@@ -210,7 +216,7 @@ def main() -> int:
     check("anonymous GET 401", code == 401, f"got {code}")
     check("anonymous error is login_required",
           err(body).get("error") == "login_required", body.decode()[:120])
-    code, body = request("PUT", "/doc/documents/bin/x.md", "anon", b"x")
+    code, body = put("/doc/documents/bin/x.md", "anon", b"x")
     check("anonymous PUT 401", code == 401, f"got {code}")
 
     # -- bad payloads -----------------------------------------------------------
@@ -250,6 +256,84 @@ def main() -> int:
               f"got {code}")
     code, body = get("/doc/documents//bin/x.md", who="bin")
     check("empty segment 404", code == 404, f"got {code}")
+
+    # -- raw bytes mode (?raw=1) ------------------------------------------------
+    raw_target = DOCUMENTS_ROOT / "bin" / "doc-access-raw.md"
+    raw_content = b"# Raw\n\nbytes, not HTML\n"
+    try:
+        code, body, headers = request(
+            "PUT", "/doc/documents/bin/doc-access-raw.md", "bin", raw_content)
+        check("bin PUT raw-mode fixture 200", code == 200, f"got {code}")
+
+        # Admin GET ?raw=1: bytes back, not the viewer page.
+        code, body, headers = request(
+            "GET", "/doc/documents/bin/doc-access-raw.md?raw=1", "bin")
+        check("raw GET .md 200", code == 200, f"got {code}")
+        check("raw .md content-type text/markdown",
+              (headers.get("Content-Type") or "").startswith("text/markdown"),
+              headers.get("Content-Type") or "?")
+        check("raw body equals file bytes", body == raw_content,
+              body[:60].decode(errors="replace"))
+        check("raw GET no-store + nosniff",
+              headers.get("Cache-Control") == "no-store"
+              and headers.get("X-Content-Type-Options") == "nosniff",
+              f"{headers.get('Cache-Control')} / "
+              f"{headers.get('X-Content-Type-Options')}")
+
+        # .txt -> text/plain.
+        txt_target = DOCUMENTS_ROOT / "bin" / "doc-access-raw.txt"
+        txt_target.write_bytes(b"plain\n")
+        try:
+            code, body, headers = request(
+                "GET", "/doc/documents/bin/doc-access-raw.txt?raw=1", "bin")
+            check("raw GET .txt 200", code == 200, f"got {code}")
+            check("raw .txt content-type text/plain",
+                  (headers.get("Content-Type") or "").startswith("text/plain"),
+                  headers.get("Content-Type") or "?")
+        finally:
+            txt_target.unlink()
+
+        # Out of scope and anonymous still refused on the raw URL.
+        code, body = get("/doc/documents/bin/doc-access-raw.md?raw=1",
+                         who="sherry")
+        check("raw GET out of scope 403", code == 403, f"got {code}")
+        check("raw 403 is out_of_scope",
+              err(body).get("error") == "out_of_scope", body[:120].decode())
+        code, body = get("/doc/documents/bin/doc-access-raw.md?raw=1",
+                         who="anon")
+        check("raw GET anonymous 401", code == 401, f"got {code}")
+        check("raw 401 is login_required",
+              err(body).get("error") == "login_required", body[:120].decode())
+
+        # No raw: still the HTML viewer page, with the raw URL token filled in.
+        code, body = get("/doc/documents/bin/doc-access-raw.md", who="bin")
+        page = body.decode()
+        check("no-raw GET still the viewer page", code == 200
+              and "text/html" not in page[:0] and "{{" not in page
+              and "data-doc-raw=" in page, f"got {code}")
+        check("page carries the raw url token",
+              'data-doc-raw="/doc/documents/bin/doc-access-raw.md?raw=1"'
+              in page, page[page.find("data-doc-raw"):][:120])
+
+        # PUT to the raw URL (query stripped by the dispatcher) still works
+        # for admin, and non-admin PUT stays rejected.
+        code, body = put("/doc/documents/bin/doc-access-raw.md?raw=1", "bin",
+                         b"# Raw v2\n")
+        check("PUT to raw url 200 (admin)", code == 200, f"got {code} {body!r}")
+        check("PUT to raw url wrote the file",
+              raw_target.read_bytes() == b"# Raw v2\n")
+        code, body = put("/doc/documents/bin/doc-access-raw.md?raw=1", "sherry",
+                         b"x")
+        check("PUT to raw url 403 (non-admin)", code == 403, f"got {code}")
+        check("non-admin raw PUT did not write",
+              raw_target.read_bytes() == b"# Raw v2\n")
+
+        # Traversal with ?raw=1 still blocked: the bytes never come back.
+        code, body = get("/doc/%2e%2e/etc/passwd?raw=1", who="bin")
+        check("raw traversal 404", code == 404, f"got {code}")
+        check("raw traversal leaks no bytes", b"root:" not in body)
+    finally:
+        raw_target.unlink(missing_ok=True)
 
     print(f"\n{CHECKS} checks passed")
     return 0

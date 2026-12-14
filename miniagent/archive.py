@@ -144,6 +144,11 @@ class Archive:
             pages = [self._load(seq) for seq in reversed(seqs)]
         return [page for page in pages if page is not None]
 
+    def seqs(self) -> list[int]:
+        """Every segment number that exists, oldest first."""
+        with self._lock:
+            return self._seqs()
+
     def has_before(self, seq: int) -> bool:
         """Is there a segment older than `seq`?"""
         with self._lock:

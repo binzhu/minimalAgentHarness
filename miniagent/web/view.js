@@ -5,11 +5,17 @@
   // only ever reach the page as textContent or inside encodeURIComponent.
   var DOC_ID = document.currentScript.dataset.docId;
   var DOC_PATH = document.currentScript.dataset.docPath || "";
+  var DOC_RAW = document.currentScript.dataset.docRaw || "";
   var EDITABLE = document.currentScript.dataset.editable === "true";
   var FILENAME = document.currentScript.dataset.fileName;
   var body = document.getElementById("body");
   var url = DOC_ID ? "/file/" + encodeURIComponent(DOC_ID)
                    : "/doc/" + DOC_PATH.split("/").map(encodeURIComponent).join("/");
+  // Path mode fetches the file's bytes at the server-provided raw URL (the
+  // same path with ?raw=1); without it the plain /doc URL would return the
+  // viewer page as HTML. Id mode is untouched. An empty DOC_RAW should never
+  // happen in path mode, so this falls back to the old (broken) URL.
+  var rawUrl = DOC_ID ? url : (DOC_RAW || url);
 
   function el(tag, cls, text) {
     var node = document.createElement(tag);
@@ -58,7 +64,7 @@
     var save = button("Save", function () {
       save.disabled = true;
       status.textContent = "";
-      fetch(url, {
+      fetch(rawUrl, {
         method: "PUT",
         headers: { "Content-Type": "text/plain; charset=utf-8" },
         body: box.value,
@@ -71,7 +77,7 @@
           });
         }
         // Re-render from what the server now holds.
-        return fetch(url).then(function (r2) {
+        return fetch(rawUrl).then(function (r2) {
           if (!r2.ok) throw new Error("HTTP " + r2.status);
           return r2.text();
         }).then(function (text) {
@@ -93,7 +99,7 @@
     var btn = el("button", "ghost", "Edit");
     btn.style.cssText = "margin-bottom:.5rem;";
     btn.addEventListener("click", function () {
-      fetch(url).then(function (r) {
+      fetch(rawUrl).then(function (r) {
         if (!r.ok) throw new Error("HTTP " + r.status);
         return r.text();
       }).then(editMode).catch(function (err) {
@@ -111,7 +117,7 @@
     if (EDITABLE) addButton();
   }
 
-  fetch(url).then(function (response) {
+  fetch(rawUrl).then(function (response) {
     if (!response.ok) throw new Error("HTTP " + response.status);
     var mime = (response.headers.get("Content-Type") || "").split(";")[0].trim();
     if (mime === "text/markdown" || mime === "text/plain") {
@@ -119,7 +125,7 @@
     }
     if (mime === "application/pdf") {
       var frame = el("iframe", "pdf");
-      frame.src = url;
+      frame.src = rawUrl;
       body.append(frame);
       return null;
     }

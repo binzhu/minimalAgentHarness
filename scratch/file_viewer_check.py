@@ -124,6 +124,7 @@ def test_templating(root: Path) -> None:
     # path-based /doc viewer added (empty / false in id mode).
     filled = (page.replace("{{DOC_ID}}", doc_id)
                   .replace("{{DOC_PATH}}", "")
+                  .replace("{{DOC_RAW_URL}}", "")
                   .replace("{{FILENAME}}", name)
                   .replace("{{EDITABLE}}", "false"))
     check("no tokens left", "{{" not in filled)

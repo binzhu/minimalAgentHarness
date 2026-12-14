@@ -114,4 +114,3 @@ off every model-facing channel.
 - No credential in the transcript, the model context, the archive, or logs.
 - No automatic credential filling from config files.
 - No sharing of credentials across chats or sessions.
-

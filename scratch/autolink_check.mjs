@@ -292,5 +292,65 @@ function check(name, ok, detail) {
   );
 }
 
+// doc: a bare viewer path becomes an anchor to /doc/<path>
+{
+  const path = "/projects/franky/statusUpdate/2026-12-12-cron.md";
+  const host = render(`see ${path}`);
+  const as = anchorsOf(host);
+  check("doc: one anchor", as.length === 1, `got ${as.length}`);
+  check(
+    "doc: href/text",
+    as[0] && as[0].href === "/doc" + path && as[0].textContent === path,
+    as[0] && JSON.stringify({ href: as[0].href, t: as[0].textContent })
+  );
+  check("doc: surrounding text", host.textContent === `see ${path}`, host.textContent);
+}
+{
+  const host = render("/documents/bin/file.md");
+  const as = anchorsOf(host);
+  check(
+    "doc: at end of buffer linked",
+    as.length === 1 && as[0].href === "/doc/documents/bin/file.md",
+    as[0] && as[0].href
+  );
+}
+{
+  const host = render("the folder /projects/franky/statusUpdate/ has files");
+  check("doc: folder not linked", anchorsOf(host).length === 0);
+}
+{
+  const host = render("open /projects/a/b.md. Then stop");
+  const as = anchorsOf(host);
+  check(
+    "doc: sentence period trimmed",
+    as.length === 1 && as[0].href === "/doc/projects/a/b.md" &&
+      host.textContent === "open /projects/a/b.md. Then stop",
+    host.textContent
+  );
+}
+{
+  const host = render("try `/projects/a/b.md` now");
+  check("doc: code span not linked", anchorsOf(host).length === 0);
+}
+{
+  const host = render("**/projects/a/b.md** and more");
+  const as = anchorsOf(host);
+  check(
+    "doc: linked inside bold",
+    as.length === 1 && as[0].href === "/doc/projects/a/b.md" &&
+      host.textContent === "/projects/a/b.md and more",
+    JSON.stringify(anchorsOf(host).map((a) => a.href)) + " | " + host.textContent
+  );
+}
+{
+  const host = render("see https://example.com/projects/a/b.md here");
+  const as = anchorsOf(host);
+  check(
+    "doc: path inside a URL not linked twice",
+    as.length === 1 && as[0].href === "https://example.com/projects/a/b.md",
+    JSON.stringify(anchorsOf(host).map((a) => a.href))
+  );
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

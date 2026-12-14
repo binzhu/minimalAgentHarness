@@ -267,6 +267,16 @@
     else if (nearBottom()) log.scrollTop = log.scrollHeight;
   }
 
+  // The one-shot jump after sending: the reader's own message plus the
+  // typing dots must land in view, once, regardless of where the viewport
+  // sat while they were typing (a phone keyboard opening after send used to
+  // leave the view a line short of the bottom). A deliberate anchor from a
+  // previous turn is honoured - this only ever serves the fresh send.
+  function jumpToBottom() {
+    latestBtn.hidden = true;
+    log.scrollTop = log.scrollHeight;
+  }
+
   // A deliberate upward scroll during streaming anchors the turn. Only a
   // decrease counts: content arriving below the viewport can shift the offset
   // without the reader moving. (Scroll events fire after layout, so
@@ -505,6 +515,9 @@
 
   function startTyping() {
     if (!turn || turn.typing) return;
+    // Fresh turn (a send): follow the bottom once, after the dots are in.
+    turn.fresh = true;
+    turn.dotsAt = Date.now();
     // The dots are added after `beginTurn` appended (and scrolled to) the box,
     // so without this the bar's extra height leaves the view a few pixels
     // short of the bottom. Only follow when the reader was already there.
@@ -513,7 +526,8 @@
     dots.append(el("span"), el("span"), el("span"));
     turn.typing = dots;
     turn.box.append(dots);
-    if (bottom) maybeFollowBottom();
+    if (turn.fresh && turn.follow !== "anchored") jumpToBottom();
+    else if (bottom) maybeFollowBottom();
   }
 
   // Called on the first character of the turn — content or reasoning, streamed
@@ -864,6 +878,12 @@
 
     delta(ev) {
       if (!turn) beginTurn("");
+      // If the dots never got a frame on screen (fast first token), the
+      // startTyping jump still applies - do it once, before content lands.
+      if (turn.fresh) {
+        turn.fresh = false;
+        if (turn.follow !== "anchored") jumpToBottom();
+      }
       stopTyping();
       if (ev.kind === "reasoning") {
         ensureReasoning();
@@ -1144,9 +1164,9 @@
       // so the first scroll-up fetches only the segments older than these.
       historyCursor = typeof data.oldest_segment === "number"
         ? data.oldest_segment : null;
-      // The record is the whole transcript, so there is no older page to
-      // scroll back to: hide the sentinel instead of offering one that would
-      // draw messages already on screen.
+      // `complete` means the server drew every archived segment, so there is
+      // no older page to scroll back to: hide the sentinel instead of offering
+      // one that would draw messages already on screen.
       if (data.complete) {
         history.done = true;
         historyTop.hidden = true;

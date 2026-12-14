@@ -45,7 +45,7 @@ from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from . import oauth
 from .app import BuiltAgent, build_agent
@@ -829,7 +829,9 @@ class Handler(BaseHTTPRequestHandler):
         if url.path.startswith("/view/"):
             return self._view(url.path[len("/view/"):])
         if url.path.startswith(DOC_PREFIX):
-            return self._doc_get(url.path[len(DOC_PREFIX):])
+            # `?raw=1` asks for the file's bytes instead of the viewer page;
+            # the query never reaches the resolved path.
+            return self._doc_get(url.path[len(DOC_PREFIX):], url.query)
         self._json(404, {"error": "not_found", "path": url.path})
 
     def _asset(self, route: str) -> None:
@@ -889,6 +891,7 @@ class Handler(BaseHTTPRequestHandler):
         body = (page.replace(APP_NAME_TOKEN, APP_NAME)
                     .replace("{{DOC_ID}}", html.escape(doc_id, quote=True))
                     .replace("{{DOC_PATH}}", "")
+                    .replace("{{DOC_RAW_URL}}", "")
                     .replace("{{FILENAME}}", html.escape(name, quote=True))
                     .replace("{{EDITABLE}}", "false")
                     .encode("utf-8"))
@@ -937,13 +940,17 @@ class Handler(BaseHTTPRequestHandler):
             return resolved, None
         return None, (403, {"error": "out_of_scope"})
 
-    def _doc_get(self, relative: str) -> None:
+    def _doc_get(self, relative: str, query: str = "") -> None:
         """Read one file under an allowed root.
 
         Markdown/text (strict UTF-8, no NUL, at most `MAX_TEXT_BYTES` — the
         same rules the text format uses to claim an upload) is rendered
         through the viewer page. PDFs embed in an iframe. Anything else gets
         a minimal download response, behind the same auth and scope.
+
+        With `?raw=1` the bytes themselves are sent instead of the viewer
+        page — same auth and scope — so the page can fetch its source and
+        PUT it back without the HTML getting in the way.
         """
         resolved, error = self._doc_target(relative)
         if error is not None:
@@ -953,6 +960,23 @@ class Handler(BaseHTTPRequestHandler):
             data = resolved.read_bytes()
         except OSError:
             return self._json(404, {"error": "not_found", "path": "/doc"})
+        raw = parse_qs(query).get("raw", [""])[0] == "1"
+        if raw:
+            mime = {".md": "text/markdown", ".txt": "text/plain",
+                    ".pdf": "application/pdf"}.get(resolved.suffix.lower())
+            if mime is None:
+                # Non-text keeps the same 415 as the page route.
+                self._json(415, {"error": "unsupported_type",
+                                 "message": "non-text files are not served here"})
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if resolved.suffix.lower() == ".pdf":
             self.send_response(200)
             self.send_header("Content-Type", "application/pdf")
@@ -995,9 +1019,13 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             return self._json(500, {"error": "web_ui_missing",
                                     "path": str(VIEW_PAGE)})
+        # The page fetches its bytes (and PUTs them back) at this same path
+        # with `?raw=1`; the tail is encoded exactly the way view.js builds it.
+        raw_url = (DOC_PREFIX + quote(relative) + "?raw=1")
         body = (page.replace(APP_NAME_TOKEN, APP_NAME)
                     .replace("{{DOC_ID}}", "")
                     .replace("{{DOC_PATH}}", html.escape(relative, quote=True))
+                    .replace("{{DOC_RAW_URL}}", html.escape(raw_url, quote=True))
                     .replace("{{FILENAME}}", html.escape(resolved.name,
                                                          quote=True))
                     .replace("{{EDITABLE}}",

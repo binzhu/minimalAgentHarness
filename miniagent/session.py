@@ -51,6 +51,12 @@ from .log import log
 COMPACT_WAIT_SECONDS = 60.0
 
 
+# How many newest sealed segments a transcript reload serves on top of
+# the live window. Everything older stays in the archive and the page
+# reaches it through the scroll-back paging (`/history?before=<seq>`).
+RELOAD_SEGMENTS = 1
+
+
 # Shown in the log after a compaction, but never appended to the transcript and
 # never sent to the model: the summary is what it remembers, this is just for
 # the person watching.
@@ -595,16 +601,19 @@ class Session:
     # -- reporting ---------------------------------------------------------- #
 
     def transcript(self) -> dict:
-        """Reconstruct the record for the page, plus the resume point.
+        """Reconstruct the page for a reload: live window plus newest segments.
 
-        The record is the 5 most recent sealed segments plus the active window
-        (the messages since the last seal), concatenated oldest-first. Because
-        the active window holds only what the segments do not, this is
-        duplication-free, and `oldest_segment` is the cursor scroll-back uses
-        to load just the segments *older* than these. Summaries never appear
-        (they are context, not record). While a turn is running the result
-        stops short of it, because the turn is replayed from `since` instead —
-        once as events, not twice.
+        The served messages are the live window (everything since the last
+        seal) plus the tail of the sealed head that covers the newest
+        `RELOAD_SEGMENTS` archived segments — the record's messages, cut so
+        nothing is drawn twice (the segments and the sealed head hold the same
+        messages). When that leaves older sealed messages behind,
+        `oldest_segment` is the cursor scroll-back uses to load just the
+        segments *older* than these, and `complete` is False; when the whole
+        sealed head fits, `oldest_segment` is None and `complete` is True.
+        Summaries never appear (they are context, not record). While a turn is
+        running the result stops short of it, because the turn is replayed
+        from `since` instead — once as events, not twice.
         """
         with self._lock:
             if self._busy:
@@ -613,10 +622,31 @@ class Session:
             else:
                 source = self.agent.messages
                 since = self.events.seq
-            # The record is the whole transcript, so nothing is reconstructed
-            # from the archive here: a compaction cannot take a message out of
-            # the chat. `complete` tells the page there is no older page to
-            # scroll back to (the record already holds all of it).
+            # A reload serves the live window plus the newest
+            # RELOAD_SEGMENTS sealed segments, not the whole record. The
+            # archive segments and the record's sealed head hold the *same*
+            # messages (compaction archives the dropped stretch and the
+            # record keeps everything), so the served messages come from the
+            # record only: count what the newest segments hold and cut the
+            # sealed head at the same point, so nothing is double-drawn.
+            # Everything cut stays reachable through the scroll-back pages.
+            seal = max(0, int(getattr(self.conversation, "seal", 0) or 0))
+            oldest_segment = None
+            complete = True
+            cut = 0
+            if self.archive is not None and seal > 0:
+                newest = self.archive.history(before=None,
+                                              limit=RELOAD_SEGMENTS)
+                held = min(seal, sum(len(page.get("messages") or [])
+                                     for page in newest))
+                if held < seal:
+                    cut = seal - held
+                    older_seq = self.archive.last_seq() - len(newest)
+                    if older_seq >= 1:
+                        oldest_segment = older_seq
+                        complete = not self.archive.has_before(older_seq)
+                    else:
+                        complete = False
             messages = [
                 {"role": message.get("role"),
                  "content": message.get("content") or "",
@@ -632,11 +662,11 @@ class Session:
                  # after a reload, same as the live event. `_wire_messages`
                  # strips it before the provider sees the message.
                  "name": message.get("name")}
-                for message in active_window(source)
+                for message in active_window(source)[cut:]
             ]
             return {"messages": messages, "since": since, "busy": self._busy,
-                    "seq": self.events.seq, "oldest_segment": None,
-                    "complete": True}
+                    "seq": self.events.seq, "oldest_segment": oldest_segment,
+                    "complete": complete}
 
     def attachment_ids(self) -> list[str]:
         """Every attachment id the record still refers to.

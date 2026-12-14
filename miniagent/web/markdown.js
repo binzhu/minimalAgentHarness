@@ -145,10 +145,23 @@
     return -1;
   }
 
-  // A bare http(s) URL in plain text. Trailing punctuation that usually ends
-  // a sentence — or a closing paren whose partner appeared earlier in the run
-  // — is trimmed off; it belongs to the prose, not the link.
-  const BARE_URL = /https?:\/\/[^\s<>"`]+/g;
+  // A bare link in plain text: an http(s) URL, or a path into one of the two
+  // trees the viewer serves (`/documents/...` and `/projects/...`). One
+  // pattern, one pass, so a URL that contains `/projects/` is consumed whole
+  // and its tail is never linked a second time.
+  const BARE_LINK = /https?:\/\/[^\s<>"`]+|\/(?:documents|projects)\/[^\s<>"'`()\[\]{}]+/g;
+
+  // A bare viewer path becomes `<a href="/doc" + path>`. Only a file that
+  // ends in an extension links: a folder mention stays text, and a path that
+  // is still arriving stays text too. Trailing sentence punctuation belongs
+  // to the prose, not to the file name.
+  function docPath(raw, run, start) {
+    const before = start > 0 ? run[start - 1] : "";
+    if (before && /[\w.\/:@-]/.test(before)) return null;  // part of a longer token
+    const path = raw.replace(/[.,;:!?]+$/, "");
+    if (!/\.[A-Za-z0-9]{1,8}$/.test(path)) return null;
+    return path;
+  }
 
   function trimBareUrl(raw, run, end) {
     let url = raw;
@@ -171,29 +184,35 @@
     return url;
   }
 
-  // Splits a plain-text run into text nodes and <a> anchors for bare URLs.
+  // Splits a plain-text run into text nodes and <a> anchors for bare links.
   // Only ever fed runs that reached here as ordinary characters: code spans
   // and explicit [label](url) / image constructs consume their text before
   // any buffer flush, so their URLs are never linkified a second time.
   function autolinkText(out, run) {
-    BARE_URL.lastIndex = 0;
+    BARE_LINK.lastIndex = 0;
     let last = 0;
     let match;
-    while ((match = BARE_URL.exec(run)) !== null) {
-      const url = trimBareUrl(match[0], run, match.index + match[0].length);
-      if (!url) continue;
+    while ((match = BARE_LINK.exec(run)) !== null) {
+      const raw = match[0];
+      // A URL points off-site and keeps its own text. A viewer path is drawn
+      // as written but opens the in-app viewer at /doc/<path>.
+      const isUrl = raw.startsWith("http");
+      const text = isUrl
+        ? trimBareUrl(raw, run, match.index + raw.length)
+        : docPath(raw, run, match.index);
+      if (!text) continue;
       if (match.index > last) {
         out.append(document.createTextNode(run.slice(last, match.index)));
       }
       const a = el("a", "md-link");
-      a.href = url;
+      a.href = isUrl ? text : "/doc" + text;
       a.target = "_blank";
       a.rel = "noopener noreferrer";
-      a.textContent = url;
+      a.textContent = text;
       out.append(a);
-      const tail = match[0].slice(url.length);  // trimmed sentence punctuation
+      const tail = raw.slice(text.length);  // trimmed sentence punctuation
       if (tail) out.append(document.createTextNode(tail));
-      last = match.index + match[0].length;
+      last = match.index + raw.length;
     }
     if (last < run.length) out.append(document.createTextNode(run.slice(last)));
   }
