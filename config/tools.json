@@ -50,7 +50,7 @@
     },
     {
       "name": "browser",
-      "description": "Open real web pages and interact with them (click, type, follow results) in a separate browsing agent, and return only a short summary with sources. Use it when a page's live content or an interaction is needed \u2014 a form, a dashboard, a site's own search \u2014 rather than what a title and snippet can tell you. Describe the outcome you want, not the clicks: 'what does the pricing page say about the Pro plan'. Pass `url` when you know the site that has the answer: search-engine result pages often block automated browsers, while a direct page usually does not.",
+      "description": "Open real web pages and interact with them (click, type, follow results) in a separate browsing agent, and return only a short summary with sources. Use it when a page's live content or an interaction is needed — a form, a dashboard, a site's own search — rather than what a title and snippet can tell you. Describe the outcome you want, not the clicks: 'what does the pricing page say about the Pro plan'. Pass `url` when you know the site that has the answer: search-engine result pages often block automated browsers, while a direct page usually does not.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -70,13 +70,13 @@
     },
     {
       "name": "coding_agent",
-      "description": "Hand a coding task to a coding sub-agent: it reads the code, applies the change, runs the tests, and reports back. Use it for mechanical code changes with a clear definition of done; plan and review stay with you. Its full working context is discarded \u2014 only its report returns.",
+      "description": "Hand a coding task to a coding sub-agent: it reads the code, applies the change, runs the tests, and reports back. Use it for mechanical code changes with a clear definition of done; plan and review stay with you. Its full working context is discarded — only its report returns.",
       "parameters": {
         "type": "object",
         "properties": {
           "task": {
             "type": "string",
-            "description": "What to change, where, and what 'done' means \u2014 including the test command to run. Be specific; the sub-agent sees only this and the plan file."
+            "description": "What to change, where, and what 'done' means — including the test command to run. Be specific; the sub-agent sees only this and the plan file."
           },
           "plan_path": {
             "type": "string",
@@ -179,6 +179,31 @@
         },
         "required": [
           "command"
+        ]
+      }
+    },
+    {
+      "name": "pdf_fill",
+      "description": "Fill a PDF form and save a new filled copy. Use when the user wants a PDF form (school enrollment, government, registration...) filled in. Two modes, auto-detected: fillable PDFs (AcroForm) fill by field name exactly; flat PDFs (blanks are drawn lines) get best-effort label-anchored placement with checkboxes ticked by option text. Always returns a report of what placed and what did not — relay UNPLACED fields to the user instead of claiming success. Output path defaults to <source>-filled.pdf; pass out_path to choose it (workspace-relative).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "pdf_path": {
+            "type": "string",
+            "description": "Workspace-relative path to the PDF to fill."
+          },
+          "fields": {
+            "type": "object",
+            "description": "Field name -> value. For AcroForm, use the PDF's field names. For flat PDFs, keys are matched to nearby labels (e.g. 'date of birth': '03/15/2019'); boolean or yes/no values tick matching checkboxes."
+          },
+          "out_path": {
+            "type": "string",
+            "description": "Optional workspace-relative output path. Defaults to the source file with a '-filled' suffix. Never overwrites the source."
+          }
+        },
+        "required": [
+          "pdf_path",
+          "fields"
         ]
       }
     }

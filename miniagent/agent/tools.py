@@ -638,6 +638,18 @@ def _implementations(box: Toolbox,
             )
         return "\n".join(lines)
 
+    def pdf_fill(pdf_path: str, fields: dict, out_path: str | None = None) -> str:
+        """Fill a PDF form. AcroForm fields fill by name; flat PDFs get
+        label-anchored best effort, with anything unplaced reported back."""
+        from tools.pdffill import fill_pdf
+
+        src = box._resolve(pdf_path)
+        dst = box._resolve(out_path) if out_path else None
+        try:
+            return fill_pdf(src, fields or {}, dst)
+        except ImportError:
+            raise ToolError("PyMuPDF is not installed (python3 -m pip install --user pymupdf)") from None
+
     implementations: dict[str, Callable[..., str]] = {
         "weather": weather,
         "list_dir": list_dir,
@@ -645,6 +657,7 @@ def _implementations(box: Toolbox,
         "write_file": write_file,
         "run_python": run_python,
         "run_terminal_command": run_terminal_command,
+        "pdf_fill": pdf_fill,
     }
     search = _search_tool()
     if search is not None:
