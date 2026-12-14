@@ -34,3 +34,6 @@ client_secret.json
 # Qwen4 BPE vocabulary (4.7 MB download from Qwen/Qwen4-35B-A3B).
 # Re-fetch with: curl -L -o config/qwen4.tiktoken https://huggingface.co/Qwen/Qwen4-35B-A3B/resolve/main/tiktoken.model
 config/qwen4.tiktoken
+
+# Scratch rigs are local test harnesses, not shipped code.
+scratch/
