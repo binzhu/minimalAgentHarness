@@ -183,10 +183,13 @@ class PagedMedia(Media):
             listed = ", ".join(str(number) for number in raster)
             note = (f" Pages {listed} have no usable text layer and are"
                     f" attached as images.")
+        pages = "page" if self.count == 1 else "pages"
+        where = (f" File for tools: {self._file_ref()}"
+                 if self.kind == "pdf" else "")
         out.append({
             "type": "text",
             "text": (f'Attached document "{self.name}": {self.count} '
-                     f"pages ({self.kind.upper()}).{note}"),
+                     f"{pages} ({self.kind.upper()}).{note}{where}"),
         })
         for number in range(1, self.count + 1):
             if number in raster:
@@ -210,6 +213,19 @@ class PagedMedia(Media):
                     "text": f"— page {number} of {self.count}:\n{body}",
                 })
         return out
+
+    def _file_ref(self) -> str:
+        """The stored PDF's path, in the form a tool call takes.
+
+        The model gets the page text, not the file, so a turn that asks to
+        fill the form has no way to name it. This is that name: relative to
+        the workspace (the server's cwd) when possible, else absolute.
+        """
+        pdf = self.pdf.resolve()
+        try:
+            return pdf.relative_to(Path.cwd().resolve()).as_posix()
+        except ValueError:
+            return pdf.as_posix()
 
     def _page_data_url(self, number: int) -> str | None:
         """One rendered page, base64'd and cached: rendering is the slow part."""

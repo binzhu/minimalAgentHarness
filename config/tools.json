@@ -184,7 +184,7 @@
     },
     {
       "name": "pdf_fill",
-      "description": "Fill a PDF form and save a new filled copy. Use when the user wants a PDF form (school enrollment, government, registration...) filled in. Two modes, auto-detected: fillable PDFs (AcroForm) fill by field name exactly; flat PDFs (blanks are drawn lines) get best-effort label-anchored placement with checkboxes ticked by option text. Always returns a report of what placed and what did not — relay UNPLACED fields to the user instead of claiming success. Output path defaults to <source>-filled.pdf; pass out_path to choose it (workspace-relative).",
+      "description": "Fill a PDF form and save a new filled copy. Use when the user wants a PDF form (school enrollment, government, registration...) filled in. Call it first with no `fields`: it returns the form map, the exact key strings this PDF accepts. Then call it again with the values under those keys. Fillable PDFs (AcroForm) use their field names; flat PDFs use the printed labels. Every field comes back with one status: ok, trunc (placed but shortened), miss (no such label; includes a closest match) or fail (label found, no blank takes the value). The last line is VERDICT: clean or N need attention — relay misses and fails to the user instead of claiming success. Output path defaults to <source>-filled.pdf; pass out_path to choose it (workspace-relative).",
       "parameters": {
         "type": "object",
         "properties": {
@@ -194,7 +194,7 @@
           },
           "fields": {
             "type": "object",
-            "description": "Field name -> value. For AcroForm, use the PDF's field names. For flat PDFs, keys are matched to nearby labels (e.g. 'date of birth': '03/15/2019'); boolean or yes/no values tick matching checkboxes."
+            "description": "Field name -> value. Leave it out to get the form map first, and use the key strings it returns. Boolean or yes/no values tick matching checkboxes."
           },
           "out_path": {
             "type": "string",
@@ -202,8 +202,7 @@
           }
         },
         "required": [
-          "pdf_path",
-          "fields"
+          "pdf_path"
         ]
       }
     }

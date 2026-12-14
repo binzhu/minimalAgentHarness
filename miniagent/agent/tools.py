@@ -638,9 +638,10 @@ def _implementations(box: Toolbox,
             )
         return "\n".join(lines)
 
-    def pdf_fill(pdf_path: str, fields: dict, out_path: str | None = None) -> str:
-        """Fill a PDF form. AcroForm fields fill by name; flat PDFs get
-        label-anchored best effort, with anything unplaced reported back."""
+    def pdf_fill(pdf_path: str, fields: dict | None = None, out_path: str | None = None) -> str:
+        """Fill a PDF form. With no `fields`, return the form map: the exact
+        key strings this PDF takes. With `fields`, place each value and report
+        one status (ok/trunc/miss/fail) per field plus a VERDICT line."""
         from tools.pdffill import fill_pdf
 
         src = box._resolve(pdf_path)
