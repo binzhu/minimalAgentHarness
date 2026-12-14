@@ -1,3 +1,5 @@
+> **Superseded (2026-12-13):** this planning list now lives in `projects/franky/projectTracker.md` (Open work + Decisions). Kept as the historical record.
+
 # Planned work — priority order, sizing, and dependencies
 
 Date: 2026-12-11 (Fri)

@@ -61,7 +61,7 @@
   // server again whenever it loses the thread of it.
   const EVENTS = ["start", "delta", "assistant", "final", "tool_result",
                   "tool_skipped", "loop_warning", "stop", "error", "turn_end",
-                  "compact", "reset", "gap", "shutdown"];
+                  "compact", "reset", "gap", "shutdown", "suggest"];
 
   let lastSeq = 0;      // highest sequence number already drawn
   let busy = false;     // is a turn running (in any window, not just this one)
@@ -288,7 +288,17 @@
     if (busy && turn && turn.follow === "anchored") anchorTop = top;
     else if (busy && turn && top < lastScrollTop - 1) anchorTurn();
     lastScrollTop = top;
+    syncLatestBtn();
   });
+
+  // The pill is about the reader's position, not about whether a turn is
+  // running: it offers the tail whenever they are not looking at it, and goes
+  // away the moment they scroll back down. It used to appear only through
+  // `anchorTurn`, which needs a running turn — so reading a long answer
+  // between turns, or scrolling up in a settled chat, gave no way back.
+  function syncLatestBtn() {
+    latestBtn.hidden = nearBottom();
+  }
 
   // The scroll event confirms an upward gesture asynchronously, and the next
   // delta can land in between and snap the view back before the anchor ever
@@ -360,6 +370,60 @@
     return "/image/" + encodeURIComponent(String(id));
   }
 
+  // -- image lightbox ------------------------------------------------------ //
+  // One overlay node, built lazily on the first click and reused for every
+  // image. Opened from a transcript thumbnail; closed by the ✕ button, by
+  // Escape, or by a click anywhere outside the image (not on the image
+  // itself). Focus moves into the overlay on open and returns to the
+  // thumbnail on close; the page behind stops scrolling while it is open.
+  let lightbox = null;
+  let lightboxImg = null;
+  let lightboxCloseBtn = null;
+  let lightboxReturnTo = null;
+
+  function onLightboxKey(event) {
+    if (event.key === "Escape") closeLightbox();
+  }
+
+  function openLightbox(img) {
+    if (!lightbox) {
+      lightbox = el("div", "lightbox");
+      lightboxImg = el("img");
+      lightboxImg.alt = "attached image, enlarged";
+      // A click on the image itself must not close the overlay.
+      lightboxImg.addEventListener("click", (event) => event.stopPropagation());
+      lightboxCloseBtn = el("button", "lightbox-close", "\u2715");
+      lightboxCloseBtn.type = "button";
+      lightboxCloseBtn.setAttribute("aria-label", "close");
+      lightboxCloseBtn.addEventListener("click", closeLightbox);
+      lightbox.append(lightboxCloseBtn, lightboxImg);
+      // Any click inside the overlay that is not the image (i.e. the area
+      // around it) closes it.
+      lightbox.addEventListener("click", closeLightbox);
+      document.body.append(lightbox);
+      document.addEventListener("keydown", onLightboxKey);
+    }
+    lightboxReturnTo = img;
+    lightboxImg.src = img.src;
+    lightbox.hidden = false;
+    // The log is the scroll container; lock the page itself so nothing
+    // behind the overlay scrolls.
+    document.body.classList.add("lightbox-open");
+    lightboxCloseBtn.focus();
+  }
+
+  function closeLightbox() {
+    if (!lightbox || lightbox.hidden) return;
+    lightbox.hidden = true;
+    lightboxImg.removeAttribute("src");
+    document.body.classList.remove("lightbox-open");
+    document.removeEventListener("keydown", onLightboxKey);
+    if (lightboxReturnTo) {
+      lightboxReturnTo.focus();
+      lightboxReturnTo = null;
+    }
+  }
+
   function shots(ids) {
     const row = el("div", "shots");
     for (const id of ids) {
@@ -367,9 +431,64 @@
       img.src = imageUrl(id);
       img.alt = "attached image";
       img.loading = "lazy";
+      // Clicking (or Enter on) a thumbnail opens the lightbox; the CSS
+      // gives it cursor: zoom-in so the click is discoverable.
+      img.tabIndex = 0;
+      img.setAttribute("role", "button");
+      img.title = "enlarge";
+      img.addEventListener("click", () => openLightbox(img));
+      img.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          openLightbox(img);
+        }
+      });
       row.append(img);
     }
     return row;
+  }
+
+  // -- suggested actions --------------------------------------------------- //
+  // The agent can offer the 2-3 most likely next steps as buttons above the
+  // composer (the `suggest` event). The row lives outside #log, like the
+  // "latest" pill: it belongs to the composer, not the transcript, and must
+  // never scroll away with it. Cards are cleared on every new turn, on
+  // turn_end, on error and on reset — a stale suggestion never survives into
+  // the next turn. Labels and messages come from the server, so they are set
+  // with textContent only, never innerHTML.
+  const suggestRow = el("div", "suggest-row");
+  suggestRow.hidden = true;
+  form.before(suggestRow);
+
+  function clearSuggestions() {
+    suggestRow.replaceChildren();
+    suggestRow.hidden = true;
+  }
+
+  function renderSuggestions(actions) {
+    clearSuggestions();
+    if (!Array.isArray(actions)) return;
+    for (const action of actions) {
+      if (!action || typeof action.label !== "string" ||
+          typeof action.message !== "string") continue;
+      const label = action.label.trim();
+      const message = action.message.trim();
+      if (!label || !message) continue;
+      const card = el("button", "suggest-card", label);
+      card.type = "button";
+      card.title = message;
+      card.addEventListener("click", () => {
+        // Same guards as the composer's own submit: nothing while a turn
+        // is running in any window.
+        if (busy) {
+          hint("another window is responding — wait for it to finish");
+          return;
+        }
+        send(message);
+      });
+      suggestRow.append(card);
+    }
+    suggestRow.hidden = suggestRow.children.length === 0;
   }
 
   // Assistant text is markdown, but it is never markup: markdown.js builds
@@ -963,10 +1082,19 @@
 
   const handlers = {
     start(ev) {
+      clearSuggestions();
+      hideSlash();
       beginTurn(ev.task || "", ev.images || [], ev.files || [], ev.time);
       setBusy(true);
       showStop(true);
       setState("working", "busy");
+    },
+
+    // Suggested next steps: the agent finished a plan and offers the 2-3
+    // most likely replies as buttons above the composer. Nothing is sent
+    // until a card is clicked.
+    suggest(ev) {
+      renderSuggestions(ev.actions);
     },
 
     delta(ev) {
@@ -1076,6 +1204,7 @@
     },
 
     error(ev) {
+      clearSuggestions();
       append(el("div", "msg error", ev.message || "error"));
     },
 
@@ -1083,9 +1212,10 @@
       setBusy(false);
       showStop(false);
       setState("ready", "ok");
-      // The pill only offers "jump to the newest line" while there is a
-      // stream running; the transcript is drawn at the tail after a resync.
-      latestBtn.hidden = true;
+      clearSuggestions();
+      // The pill follows the reader's position now, not the turn: it stays up
+      // if the turn ended while they were scrolled away from the tail.
+      syncLatestBtn();
       stopTyping();  // a turn that produced no text must not leave dots behind
       // A turn that said nothing (a failed one) gets no timestamp under an
       // empty bubble. Otherwise the stamp goes last, below any tool results.
@@ -1120,6 +1250,7 @@
       history.done = true;
       historyTop.hidden = true;
       pendingNotes = [];
+      clearSuggestions();
       log.replaceChildren(historyTop);
       turn = null;
       closing = false;
@@ -1271,7 +1402,8 @@
       const savedTop = log.scrollTop;
       renderTranscript(data.messages || []);
       turn = null;
-      latestBtn.hidden = true;  // the anchored turn was replaced by the redraw
+      syncLatestBtn();  // the redraw replaced the anchored turn; the pill
+                        // follows where the reader actually is
       setBusy(!!data.busy);
       showStop(!!data.busy);
       setState(data.busy ? "working" : "ready", data.busy ? "busy" : "ok");
@@ -1346,6 +1478,12 @@
                    title + " · " + (footer || "answered locally, not sent to the model")));
     box.append(el("pre", null, text));
     append(box);
+    // A slash command is a question the reader asked, so its answer is where
+    // they want to be — unlike a streamed delta, this follows even from an
+    // anchored position, and lifts the anchor so the next delta does not
+    // drag the view back up to where the turn had pinned it.
+    if (turn && turn.follow === "anchored") turn.follow = "bottom";
+    jumpToBottom();
   }
 
   function duration(seconds) {
@@ -1453,16 +1591,131 @@
     }
   }
 
-  const COMMAND_HELP = [
-    "  /status    session state, model, and how big the context is",
-    "  /context   context broken down by section",
-    "  /reset     discard the conversation (refused while a turn runs)",
-    "  /restart   restart the server in place (picks up code changes)",
-    "  /help      this",
-    "",
-    "Anything else is sent to the model. Closing the tab is this page's /detach;",
-    "the conversation stays in the server either way.",
-  ].join("\n");
+  // The one table of commands the page knows. runCommand, the /help text and
+  // the composer's autocomplete popup all read from it, so they cannot drift.
+  const COMMANDS = [
+    { cmd: "/status", desc: "session state, model, and how big the context is" },
+    { cmd: "/context", desc: "context broken down by section" },
+    { cmd: "/reset", desc: "discard the conversation (refused while a turn runs)" },
+    { cmd: "/restart", desc: "restart the server in place (picks up code changes)" },
+    { cmd: "/help", desc: "this", aliases: ["/?"] },
+    { cmd: "/shutdown", desc: "stop the server (this page has no token; explains how)" },
+    { cmd: "/detach", desc: "leave without stopping",
+      aliases: ["/exit", "/quit"] },
+  ];
+
+  // Rendered from the same table the popup reads, so /help cannot drift.
+  const COMMAND_HELP = COMMANDS.map((entry) =>
+    "  " + entry.cmd.padEnd(10) + entry.desc).join("\n") +
+    "\n\nAnything else is sent to the model. Closing the tab is this page's /detach;\n" +
+    "the conversation stays in the server either way.";
+
+  // -- slash-command autocomplete ------------------------------------------ //
+  // The popup sits above the composer like the suggestion row: outside #log,
+  // so it never scrolls with the transcript. It only opens while the value is
+  // a bare slash prefix — a leading "/" with no whitespace — so paths and
+  // mid-sentence slashes are never touched. Labels come from the local command
+  // table only, but are still built with textContent, never innerHTML.
+  const slashPop = el("div", "slash-pop");
+  slashPop.hidden = true;
+  slashPop.setAttribute("role", "listbox");
+  slashPop.setAttribute("aria-label", "slash commands");
+  form.before(slashPop);
+  let slashMatches = [];   // every spelling to offer: canonicals and aliases
+  let slashIndex = -1;     // highlighted row, or -1 for none
+  let slashValue = null;    // the value the popup was last filtered on
+
+  function hideSlash() {
+    slashPop.replaceChildren();
+    slashPop.hidden = true;
+    slashMatches = [];
+    slashIndex = -1;
+    slashValue = null;
+    textEl.removeAttribute("aria-expanded");
+    textEl.removeAttribute("aria-activedescendant");
+  }
+
+  function completeSlash(i) {
+    const entry = slashMatches[i];
+    if (!entry) return;
+    textEl.value = entry.cmd + " ";
+    hideSlash();
+    textEl.focus();
+  }
+
+  function moveSlash(step) {
+    if (!slashMatches.length) return;
+    slashIndex = ((slashIndex + step) % slashMatches.length
+      + slashMatches.length) % slashMatches.length;
+    paintSlash();
+  }
+
+  function paintSlash() {
+    const rows = slashPop.children;
+    for (let i = 0; i < rows.length; i++) {
+      rows[i].classList.toggle("selected", i === slashIndex);
+    }
+    if (slashIndex >= 0 && rows[slashIndex]) {
+      textEl.setAttribute("aria-activedescendant", rows[slashIndex].id);
+    } else {
+      textEl.removeAttribute("aria-activedescendant");
+    }
+  }
+
+  // Reads the textarea and shows or hides the popup to match. Returns true
+  // when the popup is open, which is when Enter completes instead of sending.
+  function updateSlash(force) {
+    const value = textEl.value;
+    // keydown fires before the character lands; filtering the same value twice
+    // would rebuild the rows and drop the highlighted index under Enter.
+    if (!force && value === slashValue) return !slashPop.hidden;
+    slashValue = value;
+    if (!value.startsWith("/") || /\s/.test(value)) {
+      hideSlash();
+      return false;
+    }
+    const typed = value.toLowerCase();
+    slashMatches = [];
+    for (const entry of COMMANDS) {
+      for (const spelling of [entry.cmd].concat(entry.aliases || [])) {
+        if (spelling.startsWith(typed)) slashMatches.push({ cmd: spelling, desc: entry.desc });
+      }
+    }
+    if (!slashMatches.length) {
+      hideSlash();
+      return false;
+    }
+    const frag = document.createDocumentFragment();
+    slashMatches.forEach((entry, i) => {
+      const row = el("div", "slash-row");
+      row.id = "slash-opt-" + i;
+      row.setAttribute("role", "option");
+      row.append(el("span", "slash-cmd", entry.cmd),
+                 el("span", "slash-desc", entry.desc));
+      // mousedown fires before the textarea blurs, and completes before the
+      // click, so picking a row with the mouse works too.
+      row.addEventListener("mousedown", (event) => {
+        event.preventDefault();
+        completeSlash(i);
+      });
+      frag.append(row);
+    });
+    slashPop.replaceChildren(frag);
+    slashPop.hidden = false;
+    textEl.setAttribute("aria-expanded", "true");
+    // Keep the first match highlighted only if it still matches the typed text.
+    slashIndex = -1;
+    return true;
+  }
+
+  function slashIsOpen() {
+    return !slashPop.hidden;
+  }
+
+  // keydown fires before the character lands, so the filter runs here: the
+  // popup tracks the value as typed (and paste or a restored draft included),
+  // hiding itself the moment the text has a space or matches nothing.
+  textEl.addEventListener("input", () => { updateSlash(); });
 
   // Mirrors agentctl's prompt, minus what a tab cannot do: it holds no lease to
   // detach, and /shutdown needs the bearer token this page does not have.
@@ -1671,6 +1924,7 @@
       });
       if (response.ok) {
         textEl.value = "";   // the user message itself arrives as a `start` event
+        hideSlash();         // a sent message leaves no slash prefix behind
         saveDraft();         // the message is sent; the draft is spent
         clearImages();
         hint("");
@@ -1940,7 +2194,41 @@
   });
 
   textEl.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    if (event.isComposing) return;
+    // While the slash popup is open it owns ArrowUp/Down, Tab, Enter and
+    // Escape; the moment the text gains a space the popup closes and Enter
+    // goes back to being "send", exactly as before.
+    const open = updateSlash();
+    if (open) {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        moveSlash(1);
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        moveSlash(-1);
+        return;
+      }
+      if (event.key === "Tab" && slashMatches.length) {
+        event.preventDefault();
+        completeSlash(slashIndex >= 0 ? slashIndex : 0);
+        return;
+      }
+      if (event.key === "Enter" && !event.shiftKey && slashIndex >= 0) {
+        // Only this Enter — the one that would submit — is intercepted, and
+        // only with a row highlighted; once the text has a space the popup is
+        // closed and Enter falls through to the send path untouched.
+        event.preventDefault();
+        completeSlash(slashIndex);
+        return;
+      }
+      if (event.key === "Escape") {
+        hideSlash();
+        return;
+      }
+    }
+    if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       form.requestSubmit();
     }

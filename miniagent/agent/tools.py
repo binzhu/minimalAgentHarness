@@ -638,8 +638,40 @@ def _implementations(box: Toolbox,
             )
         return "\n".join(lines)
 
+    def suggest_actions(actions: Any) -> str:
+        """Offer the user 2-3 likely next steps as buttons above the composer.
+
+        Display only: the actions travel as a `suggest` event on the session
+        channel and are not persisted or added to the transcript beyond the
+        tool call and its result. Invalid entries are dropped defensively; a
+        payload with nothing valid in it is an error, not an empty offer.
+        """
+        if not isinstance(actions, list):
+            return "ERROR: actions must be a list of {label, message} objects"
+        kept = []
+        for item in actions:
+            if not isinstance(item, dict):
+                continue
+            label = item.get("label")
+            message = item.get("message")
+            if not isinstance(label, str) or not isinstance(message, str):
+                continue
+            label, message = label.strip(), message.strip()
+            if not label or not message:
+                continue
+            kept.append({"label": label, "message": message})
+            if len(kept) >= 3:
+                break
+        if not kept:
+            return ("ERROR: no valid actions; each entry needs a non-empty "
+                    "'label' and 'message' string")
+        if box.on_event is not None:
+            box.on_event("suggest", {"actions": kept})
+        return f"offered {len(kept)} action{'' if len(kept) == 1 else 's'} to the user"
+
     implementations: dict[str, Callable[..., str]] = {
         "weather": weather,
+        "suggest_actions": suggest_actions,
         "list_dir": list_dir,
         "read_file": read_file,
         "write_file": write_file,

@@ -1,3 +1,5 @@
+> **Design only — tracked in `projects/franky/projectTracker.md`** (Open work). No code written; kept as the design reference.
+
 # Browser credential prompt: the sub-agent asks the human, the credential never touches the model
 
 Date: 2026-12-13

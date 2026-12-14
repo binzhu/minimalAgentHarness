@@ -181,6 +181,41 @@
           "command"
         ]
       }
+    },
+    {
+      "name": "suggest_actions",
+      "description": "Offer the user the 2-3 most likely next steps as clickable buttons above the message input. Call this when you have finished a plan or proposal and the user plausibly needs to respond; the label is the button text and the message is what gets sent when the button is clicked. Do not call it every turn — only when the user plausibly needs to choose how to proceed.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "actions": {
+            "type": "array",
+            "description": "The suggested next steps, 1-3 of them, in the order they should appear.",
+            "minItems": 1,
+            "maxItems": 3,
+            "items": {
+              "type": "object",
+              "properties": {
+                "label": {
+                  "type": "string",
+                  "description": "The button text, kept short (a word or two)."
+                },
+                "message": {
+                  "type": "string",
+                  "description": "The message sent for the user when the button is clicked."
+                }
+              },
+              "required": [
+                "label",
+                "message"
+              ]
+            }
+          }
+        },
+        "required": [
+          "actions"
+        ]
+      }
     }
   ]
 }

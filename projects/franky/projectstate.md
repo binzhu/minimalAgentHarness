@@ -1,0 +1,64 @@
+# Franky project state
+
+Where the project stands: current state and the shipped record. For what is
+pending, see `projectTracker.md`. Status docs under `statusUpdate/` are the
+historical record — one per change, implementation detail.
+
+Last updated: 2026-12-13
+
+
+## Current state
+
+- **Server:** running from `python3 agentctl.py restart`; plain HTTP on
+  localhost:8765, TLS at nginx, public host https://franky.binzhu1070.com.
+- **Repo layout (post-refactor, commit `02fe577`):**
+  - `miniagent/agent/` — the loop: harness, compaction, providers, tools,
+    archive, per-agent config (`agents.py`, `context.py`).
+  - `miniagent/server/` — HTTP: server, session, users, conversation, cron,
+    events, lease, oauth. `python -m miniagent.server` works.
+  - `tools/` — `browser/` (custom CDP engine + optional browser-use
+    adapter) and `websearch/` (searxng, serpapi, serper, context.dev).
+  - `agents/<name>/` — per-agent prompt folders: `system_prompt.md`,
+    `agent.json` (prompt, max_steps, tools), `worklog/` for sub-agent runs.
+  - `scratch/` — local test rigs, gitignored, not tracked.
+- **Users:** `bin` is admin (`admin: true` in `.miniagent/users.json`,
+  machine-local). `maxContext: 128000` set for `bin` (compaction at ~102k).
+- **Docs:** `/doc/<path>` viewer + editor for `projects/` and `documents/`;
+  `/view/<doc_id>` for uploads. Bare `/projects/...` and `/documents/...`
+  paths in chat auto-link.
+- **Transcript reload:** serves the live window + newest 1 sealed segment;
+  older via scroll-back (3 segments per request). Reload draws each turn as
+  one box, like the live turn.
+
+## Shipped
+
+| Date | Milestone | Status doc |
+|---|---|---|
+| 2026-11-27 | Session server, LAN exposure | `statusUpdate/2026-11-27T22-38-50-session-server-and-exposure.md` |
+| 2026-11-28 | Web UI on LAN, no auth | `statusUpdate/2026-11-28T15-31-50-web-ui-lan-no-auth-plan.md` |
+| 2026-11-29 | Memory staging, single user | `statusUpdate/2026-11-29T00-13-24-memory-staging-single-user-design.md` |
+| 2026-11-30 | Date in prompt, restart | `statusUpdate/2026-11-30T10-03-date-in-prompt-and-restart.md` |
+| 2026-12-01 | Persistent chat, auto compaction | `statusUpdate/2026-12-01T10-12-persistent-chat-and-auto-compaction.md` |
+| 2026-12-01 | Phone app, Google sign-in, scheduled jobs | `statusUpdate/2026-12-01T23-25-phone-app-google-signin-and-scheduled-jobs.md` |
+| 2026-12-02 | Machine-local config and samples | `statusUpdate/2026-12-02T21-48-machine-local-config-and-samples.md` |
+| 2026-12-03/04 | Search tools (searxng, context.dev), browsing tools | `statusUpdate/2026-12-04T22-37-search-and-browsing-tools.md` |
+| 2026-12-05 | Markdown answers, stop button | `statusUpdate/2026-12-05T23-35-markdown-answers-and-stop.md` |
+| 2026-12-08 | Max context per user | `statusUpdate/2026-12-08T22-51-max-context.md` |
+| 2026-12-11 | Compaction archive + scroll-back | `statusUpdate/2026-12-11T05-34-compaction-archive-and-scrollback-design.md` |
+| 2026-12-11 | Transcript/context split | `statusUpdate/2026-12-11T20-05-transcript-context-split-design.md` |
+| 2026-12-11/12 | Compaction fixes: never trims transcript, notice + log module, tokenizer counting | `statusUpdate/2026-12-12T07-23-…`, `statusUpdate/2026-12-12T08-47-…` |
+| 2026-12-12 | Streaming scroll anchor | `statusUpdate/2026-12-12T11-32-streaming-scroll-anchor-plan.md` |
+| 2026-12-12 | Vanished-message / dropped-system-prompt fix | `statusUpdate/2026-12-12T13-57-…` |
+| 2026-12-12 | coding_agent sub-agent (design + shipped) | `statusUpdate/2026-12-12T15-30-coding-subagent-design.md` |
+| 2026-12-12 | Reload matches live view; append-only during turns | (git policy status doc) |
+| 2026-12-13 | Doom-loop detection + hardening | (commits bcfbd78, 3973364) |
+| 2026-12-13 | Per-agent prompt folders + worklogs | (commit) |
+| 2026-12-13 | File viewer (`/view/<id>`), markdown format, CSP fix | `cbbef69`, `7c3105e` |
+| 2026-12-13 | Doc access: admin role, `/doc` viewer + editor | `d2fdf9d` |
+| 2026-12-13 | Markdown auto-linking (URLs + repo paths) | `ca79006`, `9643be0` |
+| 2026-12-13 | Doc viewer `?raw=1` fix; chat jump-to-bottom on send | `c0ff54d`, `608c1a8` |
+| 2026-12-13 | Transcript reload: live + 1 segment, paged scroll-back | `cd04b45`, `6af125c` |
+| 2026-12-13 | Reload draws a turn as one box like the live turn | `4e20990` |
+| 2026-12-13 | Structural refactor: `miniagent/{agent,server}`, `tools/`, agent.json | `02fe577` |
+| 2026-12-13 | Composer: photo menu, clipboard image, share-target | (commit) |
+
