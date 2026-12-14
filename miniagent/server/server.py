@@ -48,9 +48,9 @@ from typing import Callable
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from . import oauth
-from .app import BuiltAgent, build_agent
-from .archive import Archive
-from .attachments import (
+from ..agent.app import BuiltAgent, build_agent
+from ..agent.archive import Archive
+from ..attachments import (
     DOC_MODES,
     MAX_TURN_FILES,
     MAX_TURN_IMAGES,
@@ -58,10 +58,9 @@ from .attachments import (
     UploadStore,
     capabilities,
 )
-from .attachments.limits import MAX_TEXT_BYTES
-from .compaction import DEFAULT_CONTEXT_TOKENS, Compactor
-from .config import (
-    DEFAULT_CRON_PROMPT_PATH,
+from ..attachments.limits import MAX_TEXT_BYTES
+from ..agent.compaction import DEFAULT_CONTEXT_TOKENS, Compactor
+from ..config import (
     KNOWN_PROVIDERS,
     PROJECT_ROOT,
     ConfigError,
@@ -69,14 +68,14 @@ from .config import (
 )
 from .conversation import Conversation, FileTranscriptStore, active_window
 from .cron import Cron
-from .log import log, set_verbose
-from .tokenizer import counter_for
-from .providers import model_context
+from ..log import log, set_verbose
+from ..agent.tokenizer import counter_for
+from ..agent.providers import model_context
 from .session import Session
 from .users import COOKIE_NAME, LoginStore, SESSION_TTL, UserStore
 
 RUNTIME_DIR = PROJECT_ROOT / ".miniagent"
-WEB_DIR = Path(__file__).resolve().parent / "web"
+WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 WEB_INDEX = WEB_DIR / "index.html"
 LOGIN_PAGE = WEB_DIR / "login.html"
 VIEW_PAGE = WEB_DIR / "view.html"
@@ -1593,12 +1592,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     try:
         built = build_agent(**agent_kwargs)
-        # The scheduler's agent, and only the scheduler's: a separate profile
-        # with its own prompt, because a job is one instruction to carry out
-        # and the chat persona gets in the way of that. Same tools, same
-        # provider, no streaming (nobody is watching a background job).
+        # The scheduler's agent, and only the scheduler's: its own profile
+        # (`agents/cron/agent.json`), because a job is one instruction to carry
+        # out and the chat persona gets in the way of that. Same provider, no
+        # streaming (nobody is watching a background job).
         cron_agent = build_agent(
-            **{**agent_kwargs, "system_prompt": DEFAULT_CRON_PROMPT_PATH,
+            **{**agent_kwargs, "agent": "cron", "system_prompt": None,
                "stream": False}
         ).agent
     except ConfigError as exc:

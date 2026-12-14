@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlencode
 
-from websearch import (
+from tools.websearch import (
     SearchConfigError,
     SearchError,
     SearchRequest,
@@ -42,20 +42,21 @@ from websearch import (
     format_results,
 )
 
-from .config import (
-    DEFAULT_BROWSER_PROMPT_PATH,
-    DEFAULT_CODING_PROMPT_PATH,
+from .agents import AgentConfig, load_agent
+from .clock import today_line
+from ..config import (
+    DEFAULT_MAX_STEPS,
     DEFAULT_TOOLS_PATH,
     ConfigError,
-    load_text,
     load_tool_schemas,
 )
+from .context import compose
 from .worklog import display_path, write_worklog
 
 # Tools that are declared in config/tools.json but whose implementation depends
 # on machine-local configuration. Declared and absent means "not set up on this
 # machine", not a broken install, so it is skipped rather than fatal.
-OPTIONAL_TOOLS = frozenset({"web_search", "browser_use", "coding_agent"})
+OPTIONAL_TOOLS = frozenset({"web_search", "browser", "coding_agent"})
 
 
 class ToolError(RuntimeError):
@@ -88,7 +89,7 @@ class Toolbox:
         self.max_output = max_output
         self._tools: dict[str, Tool] = {}
         # Set by the session once it owns the agent: a tool that runs a
-        # sub-agent (browser_use) reports progress on the same channel the
+        # sub-agent (browser) reports progress on the same channel the
         # loop does. Optional, because the CLI and tests build toolboxes too.
         self.on_event: Callable[[str, dict[str, Any]], None] | None = None
 
@@ -212,7 +213,7 @@ def _search_tool() -> Callable[..., str] | None:
 
     The provider is built once, at startup: a bad config should stop the run
     rather than raise on the model's first search. Which vendor answers is
-    invisible here — `websearch` picks it from its own config file.
+    invisible here — `tools.websearch` picks it from its own config file.
     """
     try:
         provider = build_provider()
@@ -241,21 +242,23 @@ def _search_tool() -> Callable[..., str] | None:
 def _browser_tool(
     box: Toolbox,
     provider_factory: Callable[[], Any] | None,
-    browser_max_steps: int = 30,
+    profile: AgentConfig,
 ) -> Callable[..., str] | None:
-    """The `browser_use` implementation, or None when the selected engine can't run.
+    """The `browser` implementation, or None when the selected engine can't run.
 
     The main agent gets a summary; the browsing transcript is thrown away
-    (`browseruse/custom/agent.py` or `browseruse/browser_use/agent.py`). Both
-    engines need a `browseruse/config.json` and a provider. The custom engine
-    also needs a Chrome-family executable; the browser-use engine needs the
-    `browser_use` package, and can resolve a browser on its own. A missing
-    piece skips the schema, the same way `web_search` is skipped without a key.
+    (`tools/browser/custom/agent.py` or `tools/browser/browseruse/agent.py`).
+    The profile (`agents/browser/agent.json`) supplies the prompt, the step
+    budget and, when set, the tool names the engine may use. Both engines need
+    a `tools/browser/config.json` and a provider. The custom engine also needs
+    a Chrome-family executable; the browseruse engine needs the `browser_use`
+    package, and can resolve a browser on its own. A missing piece skips the
+    schema, the same way `web_search` is skipped without a key.
     """
-    # Imported here, not at module scope: `browseruse.custom.agent` imports
+    # Imported here, not at module scope: `tools.browser.custom.agent` imports
     # this module's `Toolbox`, and the harness imports it in turn. Deferring
     # one hop keeps that cycle out of import time.
-    from browseruse import (
+    from tools.browser import (
         ENGINE_BROWSER_USE,
         BrowserConfigError,
         BrowserError,
@@ -268,41 +271,44 @@ def _browser_tool(
         config = load_config()
         if config is None:
             return None
-        # One server-level budget for whichever engine runs, so the setting
-        # lives with the deployment instead of in two engine blocks.
-        config = replace(
-            config,
-            custom=replace(config.custom, max_steps=browser_max_steps),
-            browser_use=replace(config.browser_use, max_steps=browser_max_steps),
-        )
+        # One budget for whichever engine runs: the agent profile owns it, not
+        # the engine blocks in tools/browser/config.json.
+        if profile.max_steps is not None:
+            config = replace(
+                config,
+                custom=replace(config.custom, max_steps=profile.max_steps),
+                browser_use=replace(config.browser_use,
+                                    max_steps=profile.max_steps),
+            )
         if config.engine == ENGINE_BROWSER_USE:
             # `find_spec` does not import the package; the adapter imports it
             # lazily so a missing install is a clear message, not a crash.
             import importlib.util
 
             if importlib.util.find_spec("browser_use") is None:
-                print("browser use: engine is 'browser-use' but the browser_use "
-                      "package is not installed; browser_use is not offered",
+                print("browser: engine is 'browseruse' but the browser_use "
+                      "package is not installed; browser is not offered",
                       file=sys.stderr, flush=True)
                 return None
         executable = find_chrome(config.chrome)
     except BrowserConfigError as exc:
-        raise ConfigError(f"browser use: {exc}") from exc
+        raise ConfigError(f"browser: {exc}") from exc
     if config.engine != ENGINE_BROWSER_USE and executable is None:
-        print("browser use: no Chrome or Chromium found; browser_use is not "
+        print("browser: no Chrome or Chromium found; browser is not "
               "offered", file=sys.stderr, flush=True)
         return None
     if provider_factory is None:
         return None
-    prompt = load_text(DEFAULT_BROWSER_PROMPT_PATH)
-    # The prompt quotes the budget through `{{max_steps}}`, substituted here —
-    # the same pattern the main system prompt uses — so the sub-agent knows the
-    # room it has instead of discovering the limit by hitting it.
-    prompt = prompt.replace("{{max_steps}}", str(browser_max_steps))
+    try:
+        prompt = profile.prompt()
+    except (OSError, ConfigError) as exc:
+        print(f"browser: cannot read {profile.prompt_path} ({exc}); "
+              f"browser is not offered", file=sys.stderr, flush=True)
+        return None
     # The browsing agent may search for a page to open before it opens one.
     search = box.get("web_search")
 
-    def browser_use(task: str, url: str | None = None) -> str:
+    def browser(task: str, url: str | None = None) -> str:
         if not str(task or "").strip():
             raise ToolError("task is empty")
         worklog_path = None
@@ -342,6 +348,8 @@ def _browser_tool(
                 system_prompt=prompt,
                 start_url=str(url).strip() if url else None,
                 extra_tools=[search] if search is not None else (),
+                tool_names=profile.tools,
+                announce_steps=profile.max_steps,
                 on_event=box.on_event,
                 on_transcript=record,
             )
@@ -353,19 +361,20 @@ def _browser_tool(
             raise
         return result + note()
 
-    return browser_use
+    return browser
 
 
 def _coding_tool(
     box: Toolbox,
     provider_factory: Callable[[], Any] | None,
-    coding_max_steps: int = 100,
+    profile: AgentConfig,
 ) -> Callable[..., str] | None:
     """The `coding_agent` implementation, or None when there is no provider to run it.
 
-    A coding sub-agent with the same shape as `browser_use`: its own Agent, its
-    own prompt (`agents/coding_agent/system_prompt.md`), its own step budget, and a toolbox
-    of the edit-and-test tools — no browsing, no searching, no sub-sub-agents.
+    A coding sub-agent with the same shape as `browser`: its own Agent, its
+    own profile (`agents/coding_agent/agent.json`: prompt, budget, tool list),
+    and a toolbox of the edit-and-test tools — no browsing, no searching, no
+    sub-sub-agents.
     The point is context isolation in both directions: the sub-agent's file
     reads and test output never enter the chat's context, and the chat's
     context never enters the sub-agent's — the task and the plan file it is
@@ -374,21 +383,24 @@ def _coding_tool(
     if provider_factory is None:
         return None
     try:
-        prompt = load_text(DEFAULT_CODING_PROMPT_PATH)
+        prompt = profile.prompt()
     except (OSError, ConfigError) as exc:
-        print(f"coding agent: cannot read {DEFAULT_CODING_PROMPT_PATH} ({exc}); "
+        print(f"coding agent: cannot read {profile.prompt_path} ({exc}); "
               f"coding_agent is not offered", file=sys.stderr, flush=True)
         return None
 
     # The sub-agent's hands: the same implementations the chat has, minus the
     # channels that would leak context back out or multiply agents. Built
     # through `_implementations` so there is one definition of each tool, not
-    # a copy that can drift; `browser_use`/`web_search`/`coding_agent` are
+    # a copy that can drift; `browser`/`web_search`/`coding_agent` are
     # filtered out below.
-    hands = _implementations(box, provider_factory=None,
-                             browser_max_steps=0, coding_max_steps=0)
-    for forbidden in ("browser_use", "web_search", "coding_agent"):
+    hands = _implementations(box, provider_factory=None)
+    for forbidden in ("browser", "web_search", "coding_agent"):
         hands.pop(forbidden, None)
+    if profile.tools is not None:
+        # The profile is the final say: a tool the harness has but the agent
+        # was not given is not registered at all.
+        hands = {name: fn for name, fn in hands.items() if name in profile.tools}
 
     def coding_agent(task: str, plan_path: str | None = None) -> str:
         if not str(task or "").strip():
@@ -450,11 +462,14 @@ def _coding_tool(
                 box.on_event("coding", {"phase": "stop",
                                         "detail": payload.get("reason")})
 
+        budget = profile.max_steps
         agent = Agent(
             provider=provider_factory(),
             toolbox=sub_box,
             system_prompt=prompt,  # the policy; the task is the first user message
-            max_steps=coding_max_steps,
+            max_steps=budget if budget is not None else DEFAULT_MAX_STEPS,
+            live_context=lambda: compose(date=today_line(), max_steps=budget,
+                                         scope="this task"),
             on_event=forward,
         )
         try:
@@ -491,7 +506,7 @@ def _coding_tool(
         footer = (f"the coding agent finished after {result.steps} steps"
                   if result.stop_reason == "final_answer"
                   else f"the coding agent ran out of steps after "
-                       f"{result.steps} (budget {coding_max_steps})")
+                       f"{result.steps} (budget {profile.max_steps})")
         if not summary:
             summary = ("the coding agent finished without a written report; "
                        "check the working tree and the test output yourself")
@@ -502,9 +517,11 @@ def _coding_tool(
 
 def _implementations(box: Toolbox,
                      provider_factory: Callable[[], Any] | None = None,
-                     browser_max_steps: int = 30,
-                     coding_max_steps: int = 100,
+                     browser_agent: AgentConfig | None = None,
+                     coding_agent: AgentConfig | None = None,
                      ) -> dict[str, Callable[..., str]]:
+    browser_agent = browser_agent or load_agent("browser")
+    coding_agent = coding_agent or load_agent("coding_agent")
     def list_dir(path: str = ".") -> str:
         target = box._resolve(path)
         if not target.is_dir():
@@ -632,10 +649,10 @@ def _implementations(box: Toolbox,
     search = _search_tool()
     if search is not None:
         implementations["web_search"] = search
-    browser = _browser_tool(box, provider_factory, browser_max_steps)
+    browser = _browser_tool(box, provider_factory, browser_agent)
     if browser is not None:
-        implementations["browser_use"] = browser
-    coding = _coding_tool(box, provider_factory, coding_max_steps)
+        implementations["browser"] = browser
+    coding = _coding_tool(box, provider_factory, coding_agent)
     if coding is not None:
         implementations["coding_agent"] = coding
     return implementations
@@ -647,25 +664,34 @@ def build_toolbox(
     max_output: int = 4000,
     provider_factory: Callable[[], Any] | None = None,
     on_event: Callable[[str, dict[str, Any]], None] | None = None,
-    browser_max_steps: int = 30,
-    coding_max_steps: int = 100,
+    agent_tools: frozenset[str] | None = None,
+    browser_agent: AgentConfig | None = None,
+    coding_agent: AgentConfig | None = None,
 ) -> Toolbox:
     """Build a toolbox by binding `config/tools.json` to the implementations above.
 
     `provider_factory` builds a fresh provider for tools that run a sub-agent;
-    `on_event` is where that sub-agent's progress is reported.
+    `on_event` is where that sub-agent's progress is reported. `agent_tools`
+    is the calling agent's profile list: None means every tool the harness has.
     """
     box = Toolbox(workspace, max_output)
     box.on_event = on_event
-    implementations = _implementations(box, provider_factory, browser_max_steps,
-                                       coding_max_steps)
+    implementations = _implementations(box, provider_factory, browser_agent,
+                                       coding_agent)
+    if agent_tools is not None:
+        implementations = {name: fn for name, fn in implementations.items()
+                           if name in agent_tools}
     path = Path(schemas_path) if schemas_path is not None else DEFAULT_TOOLS_PATH
 
     for spec in load_tool_schemas(path):
         name = spec["name"]
+        if agent_tools is not None and name not in agent_tools:
+            # The profile chose not to give this agent the tool. A tool the
+            # agent cannot call is not a broken install.
+            continue
         fn = implementations.get(name)
         if fn is None and name in OPTIONAL_TOOLS:
-            continue  # e.g. web_search with no websearch/config.json
+            continue  # e.g. web_search with no tools/websearch/config.json
         if fn is None:
             raise ConfigError(
                 f"tool {name!r} is declared in {path} but has no implementation. "

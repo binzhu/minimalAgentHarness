@@ -22,8 +22,8 @@ import time
 from pathlib import Path
 from typing import Protocol
 
-from .compaction import is_summary
-from .harness import Agent
+from ..agent.compaction import is_summary
+from ..agent.harness import Agent
 
 
 def active_window(messages: list[dict]) -> list[dict]:

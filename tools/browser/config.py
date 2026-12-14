@@ -1,22 +1,22 @@
-"""Configuration for the browser tool, in `browseruse/config.json`.
+"""Configuration for the browser tool, in `tools/browser/config.json`.
 
 The `engine` field chooses which implementation runs behind the one
-`browser_use` tool:
+`browser` tool:
 
-* `"custom"`      — the dependency-free CDP driver in `browseruse/custom/`;
-* `"browser-use"` — the third-party `browser-use` package, adapted in
-  `browseruse/browser_use/`.
+* `"custom"`     — the dependency-free CDP driver in `custom/`;
+* `"browseruse"` — the third-party `browser-use` package, adapted in
+  `browseruse/`.
 
 Everything shared by both engines (`chrome`, `headless`, `timeout_seconds`)
 lives at the top level; each engine's own knobs live under `"custom"` and
-`"browser-use"`. The step budget is the exception: `miniagent/config.py`
-replaces both engines' `max_steps` from `server.browser_max_steps` in
-`config/local.json` (default 30), so one deployment value covers either engine.
+`"browseruse"`. The step budget is the exception: `agents/browser/agent.json`
+overrides both engines' `max_steps`, so one profile value covers either engine;
+the blocks below are fallbacks for a tool built without a profile.
 The old flat `max_steps`, `max_page_chars`, `user_agent` and `headers` keys are
 still accepted as the `custom` block, so an existing config.json keeps working
 with no edit.
 
-Same rules as `websearch/config.py`, for the same reasons:
+Same rules as `tools/websearch/config.py`, for the same reasons:
 
 * no file at all → the browser tool is simply not offered;
 * a `chrome` path that is set but missing → `BrowserConfigError`, because that
@@ -24,7 +24,7 @@ Same rules as `websearch/config.py`, for the same reasons:
 * `chrome` empty means "find one": `$CHROME_PATH`, then the usual names on
   `$PATH`, then the usual install locations;
 * nothing found → `find_chrome` returns `None`; the custom engine then skips
-  the tool, while the browser-use engine may still resolve a browser itself.
+  the tool, while the browseruse engine may still resolve a browser itself.
 
 The file is machine-local (it names an executable), so it is gitignored and
 `sample.config.json` is the committed shape.
@@ -42,7 +42,10 @@ from typing import Any
 CONFIG_PATH = Path(__file__).resolve().parent / "config.json"
 
 ENGINE_CUSTOM = "custom"
-ENGINE_BROWSER_USE = "browser-use"
+ENGINE_BROWSER_USE = "browseruse"
+# The engine was once named "browser-use", after the package. Old configs
+# still load; the value is rewritten to `ENGINE_BROWSER_USE` below.
+_ENGINE_ALIASES = {"browser-use": ENGINE_BROWSER_USE}
 ENGINES = (ENGINE_CUSTOM, ENGINE_BROWSER_USE)
 
 # Where a Chrome-family browser usually is, for the platforms this runs on.
@@ -73,7 +76,7 @@ _ABSOLUTE = (
 
 _SHARED_KEYS = ("engine", "chrome", "headless", "timeout_seconds")
 _LEGACY_KEYS = ("max_steps", "max_page_chars", "user_agent", "headers")
-_ENGINE_BLOCKS = ("custom", "browser-use")
+_ENGINE_BLOCKS = ("custom", "browseruse")
 _KEYS = _SHARED_KEYS + _ENGINE_BLOCKS + _LEGACY_KEYS
 
 _CUSTOM_KEYS = ("max_steps", "max_page_chars", "user_agent", "headers")
@@ -163,6 +166,15 @@ def load_config(path: str | Path | None = None) -> BrowserConfig | None:
     if not raw:
         return None
 
+    # Rename the old engine block before the unknown-key check, so a config
+    # written before the rename keeps working.
+    if "browser-use" in raw:
+        if "browseruse" in raw:
+            raise BrowserConfigError(
+                f'{target}: use one of "browseruse" or "browser-use", not both'
+            )
+        raw["browseruse"] = raw.pop("browser-use")
+
     unknown = sorted(set(raw) - set(_KEYS))
     if unknown:
         raise BrowserConfigError(
@@ -171,9 +183,10 @@ def load_config(path: str | Path | None = None) -> BrowserConfig | None:
         )
 
     engine = raw.get("engine", ENGINE_CUSTOM)
+    engine = _ENGINE_ALIASES.get(engine, engine)
     if engine not in ENGINES:
         raise BrowserConfigError(
-            f'{target}: engine must be "custom" or "browser-use", not {engine!r}'
+            f'{target}: engine must be "custom" or "browseruse", not {engine!r}'
         )
 
     chrome = raw.get("chrome", "")
@@ -199,7 +212,7 @@ def load_config(path: str | Path | None = None) -> BrowserConfig | None:
         custom_prefix = ""
         custom_where = "the top level"
     custom = _parse_custom(custom_raw, target, custom_prefix, custom_where)
-    upstream = _parse_browser_use(raw.get("browser-use", {}), target)
+    upstream = _parse_browser_use(raw.get("browseruse", {}), target)
 
     return BrowserConfig(
         engine=engine,
@@ -223,7 +236,7 @@ def find_chrome(configured: str = "") -> str | None:
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return str(candidate)
         raise BrowserConfigError(
-            f"browseruse/config.json: chrome is not an executable file: {configured}"
+            f"tools/browser/config.json: chrome is not an executable file: {configured}"
         )
 
     from_env = os.environ.get("CHROME_PATH", "").strip()
@@ -263,25 +276,25 @@ def _parse_custom(raw: Any, target: Path, prefix: str, where: str) -> CustomConf
 
 def _parse_browser_use(raw: Any, target: Path) -> BrowserUseConfig:
     if not isinstance(raw, dict):
-        raise BrowserConfigError(f'{target}: "browser-use" must be an object')
-    _reject_unknown(raw, _BROWSER_USE_KEYS, target, '"browser-use"')
+        raise BrowserConfigError(f'{target}: "browseruse" must be an object')
+    _reject_unknown(raw, _BROWSER_USE_KEYS, target, '"browseruse"')
 
     for key in ("use_vision", "judge"):
         value = raw.get(key, False)
         if not isinstance(value, bool):
-            raise BrowserConfigError(f"{target}: browser-use.{key} must be true or false")
+            raise BrowserConfigError(f"{target}: browseruse.{key} must be true or false")
 
     strings = {}
     for key in ("model", "api_key", "base_url"):
         value = raw.get(key, "")
         if not isinstance(value, str):
-            raise BrowserConfigError(f"{target}: browser-use.{key} must be a string")
+            raise BrowserConfigError(f"{target}: browseruse.{key} must be a string")
         strings[key] = value.strip()
 
     return BrowserUseConfig(
-        max_steps=_bounded_int(raw, "max_steps", 30, 1, 100, target, "browser-use."),
+        max_steps=_bounded_int(raw, "max_steps", 30, 1, 100, target, "browseruse."),
         timeout_seconds=_bounded_int(
-            raw, "timeout_seconds", 600, 30, 1700, target, "browser-use."
+            raw, "timeout_seconds", 600, 30, 1700, target, "browseruse."
         ),
         use_vision=raw.get("use_vision", False),
         judge=raw.get("judge", False),

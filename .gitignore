@@ -21,11 +21,12 @@ agents/*/worklog/*
 config/local.json
 # The live schedule is personal. cron/sample.task.json is the committed shape.
 cron/task.json
-# Web-search config holds the API key. websearch/sample.config.json is the shape.
-websearch/config.json
-# Browser config names this machine's Chrome. browseruse/sample.config.json is
-# the shape; without config.json the browser_use tool is simply not offered.
-browseruse/config.json
+# Web-search config holds the API key. tools/websearch/sample.config.json is
+# the shape.
+tools/websearch/config.json
+# Browser config names this machine's Chrome. tools/browser/sample.config.json
+# is the shape; without config.json the browser tool is simply not offered.
+tools/browser/config.json
 # The Google OAuth client the console downloads. It holds a secret, so it is a
 # credential like a password, not configuration to commit.
 client_secret*.json

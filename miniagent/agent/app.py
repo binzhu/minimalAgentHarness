@@ -16,8 +16,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from .config import (
-    DEFAULT_PROMPT_PATH,
+from .agents import load_agent
+from .clock import today_line
+from ..config import (
     DEFAULT_TOOLS_PATH,
     KNOWN_PROVIDERS,
     ConfigError,
@@ -25,7 +26,8 @@ from .config import (
     load_local_config,
     load_text,
 )
-from .harness import Agent
+from .context import compose
+from .harness import DEFAULT_MAX_STEPS, Agent
 from .providers import OpenAICompatibleProvider
 from .tools import build_toolbox
 
@@ -68,30 +70,35 @@ def build_agent(
     workspace: str | Path = ".",
     system_prompt: str | Path | None = None,
     tools: str | Path | None = None,
+    agent: str = "franky",
     stream: bool = True,
     on_event: Callable[[str, dict[str, Any]], None] | None = None,
 ) -> BuiltAgent:
     """Load config, pick a provider and assemble the agent.
 
+    `agent` names a profile under `agents/` (prompt, budget, tools). The
+    `system_prompt` and `max_steps` arguments still override that profile, for
+    the CLI's flags; the profile is what fills in the rest.
     Configuration is read from files, and failing to find it is an error —
     never a silent fall back to a built-in default.
     """
-    prompt_path = Path(system_prompt) if system_prompt else DEFAULT_PROMPT_PATH
+    profile = load_agent(agent)
+    prompt_path = Path(system_prompt) if system_prompt else profile.prompt_path
     tools_path = Path(tools) if tools else DEFAULT_TOOLS_PATH
     prompt_text = load_text(prompt_path)
 
     local = load_local_config()
-    # The step budget comes from config/local.json unless a flag overrides it.
-    # The prompt reads the number through `{{max_steps}}`, so the model is told
-    # the room it has instead of guessing.
-    if max_steps is None:
-        max_steps = local.server.max_steps
-    prompt_text = prompt_text.replace("{{max_steps}}", str(max_steps))
+    budget = max_steps if max_steps is not None else profile.max_steps
+    # The budget is announced as live context, not pasted into the prompt:
+    # it sits at the end of each request and never enters the transcript.
+    def live_context() -> str | None:
+        return compose(date=today_line(), max_steps=budget, scope="this turn")
+
     provider = provider or local.main_provider or "ollama"
     base_url, model, api_key = _connect(provider, model, base_url, api_key, local)
 
     def subagent_provider() -> OpenAICompatibleProvider:
-        """A fresh connection for a tool that runs its own agent (browser_use).
+        """A fresh connection for a tool that runs its own agent (browser).
 
         Not streamed: nobody is watching the sub-agent's deltas, and the tool
         returns only its summary. A separate instance per call keeps the
@@ -104,21 +111,23 @@ def build_agent(
     toolbox = build_toolbox(
         Path(workspace), tools_path,
         provider_factory=subagent_provider, on_event=on_event,
-        browser_max_steps=local.server.browser_max_steps,
-        coding_max_steps=local.server.coding_max_steps,
+        agent_tools=profile.tools,
+        browser_agent=load_agent("browser"),
+        coding_agent=load_agent("coding_agent"),
     )
 
-    agent = Agent(
+    runtime = Agent(
         provider=OpenAICompatibleProvider(
             model=model, api_key=api_key, base_url=base_url, stream=stream
         ),
         toolbox=toolbox,
         system_prompt=prompt_text,
-        max_steps=max_steps,
+        max_steps=budget if budget is not None else DEFAULT_MAX_STEPS,
+        live_context=live_context,
         on_event=on_event,
     )
     return BuiltAgent(
-        agent=agent,
+        agent=runtime,
         provider=provider,
         model=model,
         base_url=base_url,

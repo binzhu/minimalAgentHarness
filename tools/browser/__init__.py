@@ -1,14 +1,14 @@
-"""Browser use: one tool, one throwaway sub-agent, one engine at a time.
+"""Browser: one tool, one throwaway sub-agent, one engine at a time.
 
-The main agent sees `browser_use(task, url?)` and a summary it can quote. Two
+The main agent sees `browser(task, url?)` and a summary it can quote. Two
 engines implement that same contract:
 
-* `custom/`      — the dependency-free Chrome DevTools Protocol driver
+* `custom/`     — the dependency-free Chrome DevTools Protocol driver
   (`cdp.py`, `ws.py`, `snapshot.py`) and its sub-agent (`agent.py`);
-* `browser_use/` — the third-party `browser-use` package, adapted to return
+* `browseruse/` — the third-party `browser-use` package, adapted to return
   the same kind of summary.
 
-`config.json` selects one with `"engine": "custom" | "browser-use"`. Shared
+`config.json` selects one with `"engine": "custom" | "browseruse"`. Shared
 pieces stay at the root: `config.py` (selection, Chrome discovery, both
 engines' settings), `errors.py` (the one failure type), and `summary.py` (the
 cap and footer that keep page dumps out of the main transcript).
@@ -23,9 +23,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
-from miniagent.providers import Provider
+from miniagent.agent.providers import Provider
 
-from .browser_use.agent import run_browser_task as _run_browser_use
+from .browseruse.agent import run_browser_task as _run_browser_use
 from .config import (
     CONFIG_PATH,
     ENGINE_BROWSER_USE,
@@ -71,6 +71,8 @@ def run_browser_task(
     system_prompt: str,
     start_url: str | None = None,
     extra_tools: Sequence[Any] = (),
+    tool_names: Sequence[str] | None = None,
+    announce_steps: int | None = None,
     on_event: Callable[[str, dict[str, Any]], None] | None = None,
     on_transcript: Callable[[list[dict], str, int, str | None], None] | None = None,
 ) -> str:
@@ -90,6 +92,8 @@ def run_browser_task(
         system_prompt=system_prompt,
         start_url=start_url,
         extra_tools=extra_tools,
+        tool_names=tool_names,
+        announce_steps=announce_steps,
         on_event=on_event,
         on_transcript=on_transcript,
     )

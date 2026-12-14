@@ -23,7 +23,7 @@ from functools import lru_cache
 from math import ceil
 from pathlib import Path
 
-from .config import PROJECT_ROOT
+from ..config import PROJECT_ROOT
 
 # Model name -> BPE vocabulary file. The key is looked for anywhere in the name,
 # case-insensitively, so `qwen4-35b-a3b-balanced` and

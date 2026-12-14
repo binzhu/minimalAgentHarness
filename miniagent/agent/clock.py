@@ -1,4 +1,4 @@
-"""The one line of the system prompt that changes by itself: today's date.
+"""The one live-context line that changes by itself: today's date.
 
 Why this exists at all: the model has no clock. Ask it what day it is and it
 either guesses, or spends a tool call finding out — and in a server session
@@ -9,8 +9,8 @@ wrapper over the same clock this module reads, one subprocess and a few
 milliseconds later, with PATH and sandbox failure modes attached. There is no
 second, more accurate clock to consult.
 
-The wording is a *prefix*, not a sentence to parse: the model is told the date,
-not asked to derive it.
+The wording is a statement, not a question: the model is told the date, not
+asked to derive it. `miniagent/context.py` appends it to each request.
 """
 
 from __future__ import annotations

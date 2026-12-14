@@ -8,7 +8,7 @@
   // not offered; an unknown key, a missing selected block, or bad JSON stops
   // startup with an error.
   //
-  // Adding a provider: create websearch/<vendor>.py subclassing
+  // Adding a provider: create tools/websearch/<vendor>.py subclassing
   // SearchProvider, add it to registry.py, then add its block here.
 
   "provider": "searxng",

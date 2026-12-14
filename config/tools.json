@@ -49,7 +49,7 @@
       }
     },
     {
-      "name": "browser_use",
+      "name": "browser",
       "description": "Open real web pages and interact with them (click, type, follow results) in a separate browsing agent, and return only a short summary with sources. Use it when a page's live content or an interaction is needed — a form, a dashboard, a site's own search — rather than what a title and snippet can tell you. Describe the outcome you want, not the clicks: 'what does the pricing page say about the Pro plan'. Pass `url` when you know the site that has the answer: search-engine result pages often block automated browsers, while a direct page usually does not.",
       "parameters": {
         "type": "object",

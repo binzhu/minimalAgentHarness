@@ -45,19 +45,29 @@ def run_browser_task(
     system_prompt: str,
     start_url: str | None = None,
     extra_tools: Sequence[Any] = (),
+    tool_names: Sequence[str] | None = None,
+    announce_steps: int | None = None,
     on_event: Callable[[str, dict[str, Any]], None] | None = None,
     on_transcript: Callable[[list[dict], str, int, str | None], None] | None = None,
 ) -> str:
     """Browse one task with browser-use and return its summary.
 
     `provider` supplies the model connection (model name, key, base URL);
-    explicit values under `browser-use` in config.json win. `system_prompt`
+    explicit values under `browseruse` in config.json win. `system_prompt`
     and `extra_tools` are part of the shared engine signature but unused:
     browser-use has its own prompt and toolset.
     """
     task = str(task or "").strip()
     if not task:
         raise BrowserError("task is empty")
+    if tool_names is not None:
+        # The package builds its own toolset; a profile list cannot filter it.
+        # Refuse rather than pretend the list was honored.
+        raise BrowserError(
+            "the browseruse engine cannot filter its own tools; set "
+            '"tools" to null in agents/browser/agent.json, or use the custom '
+            "engine"
+        )
     if start_url and not start_url.lower().startswith(("http://", "https://")):
         raise BrowserError("url must start with http:// or https://")
 
@@ -69,7 +79,7 @@ def run_browser_task(
         raise BrowserError(
             "could not import the browser-use package ("
             f"{exc}); run `pip install browser-use` (Python 3.11+), or set "
-            '"engine" to "custom" in browseruse/config.json'
+            '"engine" to "custom" in tools/browser/config.json'
         ) from exc
 
     settings = config.browser_use
@@ -78,8 +88,8 @@ def run_browser_task(
     base_url = settings.base_url or getattr(provider, "base_url", "")
     if not model:
         raise BrowserError(
-            "browser-use needs a model: set browser-use.model in "
-            "browseruse/config.json, or use a provider that names one"
+            "browser-use needs a model: set browseruse.model in "
+            "tools/browser/config.json, or use a provider that names one"
         )
 
     llm = ChatOpenAI(

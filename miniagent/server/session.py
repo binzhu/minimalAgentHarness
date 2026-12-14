@@ -37,13 +37,13 @@ import time
 from dataclasses import replace
 from typing import Any
 
-from .archive import Archive
-from .compaction import Compactor
+from ..agent.archive import Archive
+from ..agent.compaction import Compactor
 from .conversation import Conversation, active_window
 from .events import EventBus
-from .harness import Agent
+from ..agent.harness import Agent
 from .lease import LEASE_TTL, Lease
-from .log import log
+from ..log import log
 
 # How long a turn sent during the post-turn compaction window waits
 # for housekeeping to finish instead of being refused. The window is

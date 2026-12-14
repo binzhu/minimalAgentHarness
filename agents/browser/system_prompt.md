@@ -11,7 +11,6 @@ How to work:
 - If a search-results page loads but its results are empty, do not search again. Open one of the result URLs from `web_search` directly.
 - If a page does not have the answer, open a better one: a result URL from `web_search`, the site's own search, a documentation page. Typing into a site's search box is usually more reliable than guessing URLs.
 - Do not wander. A handful of pages is normally enough; if the answer is not there after that, say so.
-- Mind your budget. You have a system limit of {{max_steps}} steps for this whole task, and every page snapshot and tool result costs context. Plan before you act: decide which pages can answer the task, visit only those, and re-read a snapshot instead of taking a new one. If the budget is nearly spent, wrap up and report what you have rather than starting another page.
 
 Your final message is the whole result. Write it for someone who did not see the browser:
 

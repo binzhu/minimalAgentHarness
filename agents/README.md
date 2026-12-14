@@ -1,18 +1,50 @@
 # Agents
 
-One folder per agent. Each folder holds that agent's policy and the record of
-what it did:
+One folder per agent. Each folder holds that agent's profile, its policy and the
+record of what it did:
 
     agents/<agent>/
+      agent.json         what the agent is: prompt, step budget, tool list
       system_prompt.md   what the agent is told (its policy)
       worklog/           one JSONL file per run (gitignored)
 
 | Folder | Agent | Prompt committed? |
 | --- | --- | --- |
 | `franky/` | the main chat agent | no: `system_prompt.md` is machine-local; `sample.system_prompt.md` is the template |
-| `browser/` | the browsing sub-agent (`browser_use`) | yes |
+| `browser/` | the browsing sub-agent (`browser`) | yes |
 | `coding_agent/` | the coding sub-agent (`coding_agent`) | yes |
 | `cron/` | the scheduled-jobs agent | yes |
+
+## Profiles
+
+`miniagent/agent/agents.py` loads `agent.json`. Every field is optional and strict:
+
+```json
+{
+  "prompt": "system_prompt.md",
+  "max_steps": 100,
+  "tools": ["read_file", "run_terminal_command"]
+}
+```
+
+- `prompt` is a file in the same folder. It may not point outside it.
+- `max_steps` is 1 to 1000, or null for no announced budget. The harness still
+  stops at its own default.
+- `tools` is `"*"` (or null, or absent) for everything the harness has, a list
+  of tool names, or null for "the engine owns its tools" (the browser agents).
+
+The same file is the source of the live-context line the harness appends to the
+end of every request:
+
+    [live context — generated for this request, not part of the conversation]
+    Current date: 2026-12-13 (Sunday, local time).
+    Be mindful of your resources: you have at most 100 tool-call steps for this task.
+
+The date always appears. The step line appears only when `max_steps` is set, and
+the word after "for" is `this turn` for the main and cron agents and `this task`
+for the sub-agents. Nothing in that message is stored in the transcript:
+`miniagent/agent/context.py` builds it and `miniagent/agent/harness.py` appends it in
+`_wire_messages()`.
 
 ## Worklogs
 

@@ -1,6 +1,6 @@
 """The provider table. The only list that needs editing to add a backend.
 
-The key is what goes in the `"provider"` field of `websearch/config.json`,
+The key is what goes in the `"provider"` field of `tools/websearch/config.json`,
 which is why it is short and stable (`"serp"`), while the class is free to be
 named after the vendor.
 """

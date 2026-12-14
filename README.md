@@ -8,22 +8,29 @@ to stop. The harness is dependency-free Python — streaming over plain
 
 ```
 miniagent/
-├── providers.py     # the only code that talks to a model (OpenAI-compatible)
-├── tools.py         # the agent's hands: Python implementations + dispatch
-├── harness.py       # the loop, the message history, the guards
-├── clock.py         # today's date, the one prompt line that moves on its own
-├── config.py        # loads prompts and tool schemas from files
-├── app.py           # flags → a runnable agent, shared by the CLI and the server
-├── conversation.py  # a transcript and where it is kept (memory, or one JSON file)
-├── compaction.py    # moving the model's window once history passes 80% of it
-├── archive.py       # a copy of what left the window, on disk as numbered segments
-├── events.py        # sequence numbers, replay ring, subscribers
-├── lease.py         # who is allowed to drive a conversation
-├── session.py       # the long-lived form of the pieces above
-├── users.py         # the user list, and cookie logins that name one
-├── cron.py          # scheduled proactive messages, re-read from cron/task.json
-├── oauth.py         # Google sign-in, authorization-code flow, no dependencies
-├── server.py        # HTTP: commands, SSE, the web UI, sign-in
+├── agent/           # the runtime: profiles, prompt, loop, tools, providers
+│   ├── agents.py    # agent profiles: agents/<name>/agent.json
+│   ├── app.py       # flags → a runnable agent, shared by the CLI and the server
+│   ├── harness.py   # the loop, the message history, the guards
+│   ├── tools.py     # the agent's hands: Python implementations + dispatch
+│   ├── providers.py # the only code that talks to a model (OpenAI-compatible)
+│   ├── clock.py     # today's date, the one live-context line that moves
+│   ├── context.py   # the trailing live-context message (date, step budget)
+│   ├── compaction.py # moving the model's window once history passes 80% of it
+│   ├── archive.py   # a copy of what left the window, on disk as numbered segments
+│   ├── tokenizer.py # token estimates and per-model counters
+│   └── worklog.py   # a sub-agent's whole record, kept out of the chat
+├── server/          # the transport and chat service
+│   ├── server.py    # HTTP: commands, SSE, the web UI, sign-in
+│   ├── session.py   # the long-lived form of the pieces above
+│   ├── conversation.py # a transcript and where it is kept
+│   ├── events.py    # sequence numbers, replay ring, subscribers
+│   ├── lease.py     # who is allowed to drive a conversation
+│   ├── users.py     # the user list, and cookie logins that name one
+│   ├── cron.py      # scheduled proactive messages
+│   └── oauth.py     # Google sign-in, authorization-code flow
+├── config.py        # loads prompts, tool schemas and machine settings
+├── log.py           # one line per event, to the terminal or a file
 ├── attachments/     # what a turn may carry besides text
 │   ├── protocol.py  #   what a format is
 │   ├── limits.py    #   byte, page and per-turn caps
@@ -36,46 +43,50 @@ config/
 ├── sample.local.json        # generic machine settings; copy to local.json
 ├── local.json               # this deployment's addresses and endpoint (gitignored)
 └── tools.json               # the schemas the model reads to choose a tool
-agents/                      # one folder per agent: its policy and its worklog
+agents/                      # one folder per agent: profile, policy and worklog
 ├── franky/                  # the main chat agent
+│   ├── agent.json               # prompt, max_steps, tools
 │   ├── sample.system_prompt.md  # neutral template; copy to system_prompt.md
 │   ├── system_prompt.md         # live persona (gitignored)
 │   └── worklog/                 # handoff notes; the chat record lives elsewhere
 ├── browser/                 # the browsing sub-agent
+│   ├── agent.json
 │   ├── system_prompt.md
 │   └── worklog/             # one JSONL file per run (gitignored)
 ├── coding_agent/            # the coding sub-agent
+│   ├── agent.json
 │   ├── system_prompt.md
 │   └── worklog/             # one JSONL file per run (gitignored)
 └── cron/                    # the scheduled-jobs agent
+    ├── agent.json
     ├── system_prompt.md
     └── worklog/
 cron/
 ├── sample.task.json         # committed example schedule
 └── task.json                # the live schedule (gitignored)
 tools/
-└── tls-dev/                 # throwaway local-CA rig (retired)
-websearch/
-├── base.py                  # the interface: SearchRequest, SearchResult, SearchProvider
-├── contextdev.py            # Context.dev backend (one file per provider)
-├── searxng.py               # self-hosted SearXNG backend (one file per provider)
-├── serpapi.py               # SerpApi backend (one file per provider)
-├── registry.py              # provider name → class
-├── sample.config.json       # committed template; copy to config.json
-└── config.json              # all credentials + the selected provider (gitignored)
-browseruse/
-├── config.py                # engine choice, browseruse/config.json, finding Chrome
-├── errors.py                # the one browser failure type
-├── summary.py               # summary cap + footer shared by both engines
-├── custom/                  # dependency-free CDP engine (the default)
-│   ├── ws.py                # a minimal WebSocket client (CDP speaks WebSocket)
-│   ├── cdp.py               # launch Chrome, open a tab, drive it over CDP
-│   ├── snapshot.py          # page text + numbered interactive elements
-│   └── agent.py             # the browsing sub-agent: own transcript and budget
-├── browser_use/             # adapter for the optional browser-use package
-│   └── agent.py
-├── sample.config.json       # committed template; copy to config.json
-└── config.json              # this machine's browser settings (gitignored)
+├── tls-dev/                 # throwaway local-CA rig (retired)
+├── websearch/               # the web_search tool: one interface, one file per provider
+│   ├── base.py              # the interface: SearchRequest, SearchResult, SearchProvider
+│   ├── contextdev.py        # Context.dev backend (one file per provider)
+│   ├── searxng.py           # self-hosted SearXNG backend (one file per provider)
+│   ├── serpapi.py           # SerpApi backend (one file per provider)
+│   ├── registry.py          # provider name → class
+│   ├── sample.config.json   # committed template; copy to config.json
+│   └── config.json          # all credentials + the selected provider (gitignored)
+└── browser/                 # the browser tool: one interface, two engines
+    ├── config.py            # engine choice, tools/browser/config.json, finding Chrome
+    ├── errors.py            # the one browser failure type
+    ├── summary.py           # summary cap + footer shared by both engines
+    ├── custom/              # dependency-free CDP engine (the default)
+    │   ├── ws.py            # a minimal WebSocket client (CDP speaks WebSocket)
+    │   ├── cdp.py           # launch Chrome, open a tab, drive it over CDP
+    │   ├── snapshot.py      # page text + numbered interactive elements
+    │   └── agent.py         # the browsing sub-agent: own transcript and budget
+    ├── browseruse/          # adapter for the optional browser-use package
+    │   └── agent.py
+    ├── sample.config.json   # committed template; copy to config.json
+    └── config.json          # this machine's browser settings (gitignored)
 main.py              # CLI: a conversation with the agent
 agentctl.py          # start, stop and attach to the server
 ```
@@ -328,7 +339,7 @@ context   6 messages, 14,203 chars ~ 3,551 tokens
 The answer is local: no request is made, no tokens are spent, and it works with
 the server down. Sizes are exact character counts. The token column comes from the model's own
 tokenizer when `tiktoken` is installed and the model has a vocabulary file in
-`miniagent/tokenizer.py`'s map — today that is Qwen4, from
+`miniagent/agent/tokenizer.py`'s map — today that is Qwen4, from
 `config/qwen4.tiktoken`; otherwise it is `chars / 4`. The last line says
 which one was used, so a number is never presented as exact when it is not.
 Tool results dominate most long sessions, so that is the row to watch.
@@ -417,7 +428,7 @@ added by hand — edit the file and restart, or call `UserStore.upsert` from cod
 
 ### Signing in with Google
 
-Sign-in is Google's authorization-code flow, in `miniagent/oauth.py` with
+Sign-in is Google's authorization-code flow, in `miniagent/server/oauth.py` with
 nothing installed. Put the JSON file the Google console downloads in the
 project root:
 
@@ -596,7 +607,7 @@ what the model server really serves — that gap is the room a turn needs.
 ### Providers: Ollama, OpenAI, Strata
 
 `mainProvider` in `config/local.json` names the block in use, the way
-`websearch/config.json`'s `"provider"` names a search backend. Every provider
+`tools/websearch/config.json`'s `"provider"` names a search backend. Every provider
 block stays in the file, so switching backends is a one-value edit:
 
 ```json
@@ -663,17 +674,18 @@ Configuration lives in `config/`; the live schedule lives in `cron/`:
 | File | What it is | Why it is a file |
 | --- | --- | --- |
 | `sample.local.json` | a generic template for `local.json` | shows the shape without committing real addresses |
-| `local.json` | this machine's bind address, allowed host names, provider blocks plus the `mainProvider` flag, Google redirect, the chat step budget (`server.max_steps`, default 50), the browser sub-agent's step budget (`server.browser_max_steps`), and the coding sub-agent's step budget (`server.coding_max_steps`, default 100) | local to one deployment, so it is gitignored |
+| `local.json` | this machine's bind address, allowed host names, provider blocks plus the `mainProvider` flag, and the Google redirect | local to one deployment, so it is gitignored |
 | `agents/franky/sample.system_prompt.md` | a neutral template for `agents/franky/system_prompt.md` | lets a fresh clone start without committing one deployment's persona |
 | `agents/franky/system_prompt.md` | the policy text sent as the system message | you tune it constantly; kept out of the repo so the persona stays local |
+| `agents/<agent>/agent.json` | the agent's prompt file, step budget (`max_steps`) and tool list (`tools`) | one profile per agent; the loader is `miniagent/agent/agents.py` |
 | `agents/<agent>/system_prompt.md` | a sub-agent's policy (browser, coding_agent, cron) | describes a capability, not one deployment's persona, so it is committed |
 | `agents/<agent>/worklog/` | the full context of each sub-agent run, one JSONL file per run | holds page text, code and test output that must not enter the chat; local to one deployment |
 | `tools.json` | name, description, parameters for each tool | this is the JSON the model reads when choosing |
 | `cron/sample.task.json` | a generic example schedule | the live schedule is personal and stays in `cron/task.json` (gitignored) |
-| `websearch/sample.config.json` | a template with every provider enabled and one selected | shows the shape without committing an API key |
-| `websearch/config.json` | every provider's settings plus the `"provider"` flag | API keys are credentials, so they stay out of the repo |
-| `browseruse/sample.config.json` | a template for the browser settings | shows the shape without naming one machine's executable |
-| `browseruse/config.json` | selected engine, Chrome path, headless mode, per-engine budgets | local to one machine, so it is gitignored |
+| `tools/websearch/sample.config.json` | a template with every provider enabled and one selected | shows the shape without committing an API key |
+| `tools/websearch/config.json` | every provider's settings plus the `"provider"` flag | API keys are credentials, so they stay out of the repo |
+| `tools/browser/sample.config.json` | a template for the browser settings | shows the shape without naming one machine's executable |
+| `tools/browser/config.json` | selected engine, Chrome path, headless mode, per-engine budgets | local to one machine, so it is gitignored |
 
 The prompt and tool files are loaded at startup and passed explicitly into
 `Agent` / `build_toolbox`. A missing, empty, or malformed file is a **startup
@@ -686,11 +698,12 @@ Start machine-local copies from the templates:
 cp config/sample.local.json config/local.json
 cp agents/franky/sample.system_prompt.md agents/franky/system_prompt.md
 cp cron/sample.task.json cron/task.json
-cp websearch/sample.config.json websearch/config.json   # only if you want web search
-cp browseruse/sample.config.json browseruse/config.json # only if you want browser use
+cp tools/websearch/sample.config.json tools/websearch/config.json   # only if you want web search
+cp tools/browser/sample.config.json tools/browser/config.json # only if you want the browser tool
 ```
 
-The system prompt is required: without `agents/franky/system_prompt.md` (or a
+The profile is required: `agents/<agent>/agent.json` must exist, and its
+`prompt` file must not be empty. Without `agents/franky/system_prompt.md` (or a
 `--system-prompt` path) startup fails with `ConfigError`.
 
 For values it defines, precedence is CLI flag, then `MINIAGENT_*` environment
@@ -713,20 +726,21 @@ capability (what the model *can* do), `system_prompt.md` is policy (what it
 moment of choosing, which is why they often steer behavior more than the system
 message does.
 
-The harness appends one line of its own to the prompt it sends:
+Each request carries one extra message at the very end, after the conversation:
 
 ```
+[live context — generated for this request, not part of the conversation]
 Current date: 2026-11-30 (Monday, local time).
+Be mindful of your resources: you have at most 50 tool-call steps for this turn.
 ```
 
-The model has no clock, so without this every date question costs a tool call.
-It is re-stamped before **every turn**, not once per process: the server session
-is meant to outlive the terminal and therefore crosses midnight, and a
-conversation that spans two days should not keep insisting on the first one.
-Recomputing is a clock read, so the date needs no scheduler and no repair —
-which is also why `agents/franky/system_prompt.md` is never edited at runtime. The date
-comes from `miniagent/clock.py`; pass `Agent(..., date_line=lambda: "...")` to
-override it.
+`miniagent/agent/context.py` builds it. The date comes from `miniagent/agent/clock.py`; the
+step line appears only when the agent's profile sets `max_steps` (the main agent
+says "this turn", sub-agents say "this task"). The harness appends it in
+`_wire_messages()`, so the system prompt is never rewritten and the stored
+transcript never holds text that goes stale. That keeps the model server's
+cached prefix valid up to the last real message. Pass
+`Agent(..., live_context=lambda: "...")` to supply your own.
 
 ---
 
@@ -748,7 +762,7 @@ Two edits in two files: the schema the model reads, and the code that runs.
 ```
 
 ```python
-# tools.py — inside _implementations()
+# miniagent/agent/tools.py — inside _implementations()
 def word_count(path: str) -> str:
     return str(len(box._resolve(path).read_text().split()))
 
@@ -773,10 +787,10 @@ model is exactly that stranger.
 ### Swapping the web-search backend
 
 The model sees one tool, `web_search`, and never learns which vendor answers
-it. `websearch/base.py` defines the interface — `SearchRequest`,
+it. `tools/websearch/base.py` defines the interface — `SearchRequest`,
 `SearchResult`, `SearchProvider` — and each provider is one file implementing
-it (`miniagent/tools.py` only builds the configured one at startup). Choose
-by editing the gitignored `websearch/config.json`. Every provider block stays
+it (`miniagent/agent/tools.py` only builds the configured one at startup). Choose
+by editing the gitignored `tools/websearch/config.json`. Every provider block stays
 enabled, credentials included; the `"provider"` value names the one in use, so
 switching backends is a one-word edit rather than commenting blocks in and out.
 Whole-line `//` comments are stripped on load:
@@ -804,28 +818,28 @@ A blank `api_key` on the selected provider, or no file at all, means the tool
 is simply not offered — the model never sees a tool that cannot run — except
 for Context.dev and SearXNG, which work without a key. An unknown provider, a
 missing selected block, an unknown setting, or malformed JSON is a startup
-error instead. Adding a provider is one file in `websearch/` plus one line in
+error instead. Adding a provider is one file in `tools/websearch/` plus one line in
 `registry.py`; the schema in `config/tools.json` does not change.
 
-### Browser use: a tool that runs a second agent
+### Browser: a tool that runs a second agent
 
-`browser_use` opens real pages, clicks and types, and hands the model a short
-summary. Two engines sit behind that one schema, selected by `engine` in
-`browseruse/config.json`:
+The model sees one tool, `browser`. It opens real pages, clicks and types, and
+hands the model a short summary. Two engines sit behind that one schema,
+selected by `engine` in `tools/browser/config.json`:
 
 * `"custom"` (the default) is the built-in, dependency-free driver — Chrome
   DevTools Protocol over a ~200-line WebSocket client in
-  `browseruse/custom/ws.py`, Chrome launched headless with a throwaway profile
+  `tools/browser/custom/ws.py`, Chrome launched headless with a throwaway profile
   per call.
-* `"browser-use"` hands the task to the third-party
+* `"browseruse"` hands the task to the third-party
   [`browser-use`](https://github.com/browser-use/browser-use) package. It is
   optional (`pip install browser-use`, Python 3.11+) and its adapter lives in
-  `browseruse/browser_use/agent.py`.
+  `tools/browser/browseruse/agent.py`.
 
 The important decision is what comes back, and it is the same for both. A page
 snapshot is thousands of characters of menus and cookie banners; putting five
 of them in the main transcript would poison every later turn. So the tool is a
-**sub-agent**: the custom engine's `browseruse/custom/agent.py` builds a second
+**sub-agent**: the custom engine's `tools/browser/custom/agent.py` builds a second
 `Agent` with its own toolbox (`browser_navigate`, `browser_click`,
 `browser_type`, …, and `web_search` when configured), its own system prompt
 (`agents/browser/system_prompt.md`), its own transcript and its own step budget. When
@@ -839,7 +853,7 @@ That is also why the main schema says *what outcome you want*, not which
 buttons to press: the main agent cannot see the page, and does not need to.
 
 ```bash
-cp browseruse/sample.config.json browseruse/config.json
+cp tools/browser/sample.config.json tools/browser/config.json
 # custom engine: nothing to install
 # browser-use engine: pip install browser-use
 # edit chrome to a path, or leave it empty and have Chrome/Chromium on $PATH
@@ -857,7 +871,7 @@ cp browseruse/sample.config.json browseruse/config.json
     "user_agent": "",
     "headers": {}
   },
-  "browser-use": {
+  "browseruse": {
     "max_steps": 30,
     "timeout_seconds": 600,
     "use_vision": false,
@@ -869,22 +883,21 @@ cp browseruse/sample.config.json browseruse/config.json
 }
 ```
 
-The browser-use engine defaults to a local browser (`Browser('chromium')`) and
+The browseruse engine defaults to a local browser (`Browser('chromium')`) and
 the main agent's model, so a local OpenAI-compatible endpoint needs no Browser
 Use account or cloud key. Empty `model`/`api_key`/`base_url` mean "reuse the
 main provider"; set them to browse with a different model. `use_vision` and
-`judge` are off by default — the custom engine is text-only, and browser-use
+`judge` are off by default — the custom engine is text-only, and browseruse
 only runs its judge when vision is on, so this keeps the two comparable and
 avoids a screenshot plus an extra model request. Telemetry is forced off, and
 the agent's workspace is a temporary directory deleted at the end of the call.
 
-The step budget normally comes from `server.browser_max_steps` in
-`config/local.json` (default `30`, range 1–1000). That one value overrides the
-`max_steps` of whichever engine is selected, so the two engine blocks in
-`browseruse/config.json` are only defaults for a browser tool built without a
-server config — keep them equal to the main setting to avoid drift. The
-browsing sub-agent is told its budget through `{{max_steps}}` in
-`agents/browser/system_prompt.md`, substituted at build time.
+The step budget comes from `agents/browser/agent.json` (`max_steps`, default
+`100`, range 1–1000). That one value overrides the `max_steps` of whichever
+engine is selected, so the two engine blocks in `tools/browser/config.json` are
+only defaults for a browser tool built without an agent profile. The sub-agent
+is told its budget through the live-context line at the end of each request,
+not through its prompt file.
 
 ### The coding sub-agent
 
@@ -899,10 +912,10 @@ is kept in `agents/coding_agent/worklog/`, not in the chat.
 It gets the edit-and-test tools (`list_dir`, `read_file`, `write_file`,
 `run_python`, `run_terminal_command`) and nothing else — no browsing, no
 searching, no further sub-agents. It never commits, pushes, or deploys; the
-human reviews the diff. Its policy lives in `agents/coding_agent/system_prompt.md` and its
-budget in `server.coding_max_steps` (`config/local.json`, default `100`,
-range 1–1000). Without a provider to run it, the tool is simply not offered,
-the same way `web_search` is skipped without a key.
+human reviews the diff. Its profile is `agents/coding_agent/agent.json`:
+prompt, `max_steps` (default `100`, range 1–1000) and the tool names it may
+use. Without a provider to run it, the tool is simply not offered, the same way
+`web_search` is skipped without a key.
 
 Unlike the custom engine's fixed toolbox, browser-use 1.0 executes
 model-written Python in a persistent REPL on the host. That is more capable and
@@ -931,11 +944,10 @@ because you can watch which element the snapshot picked.
 No config file, or no runnable engine, means the tool is simply not offered —
 the model never sees a capability that cannot run, exactly like `web_search`
 without a key. The custom engine also needs a Chrome-family executable; the
-browser-use engine only needs its package, and can resolve a browser itself. A
+browseruse engine only needs its package, and can resolve a browser itself. A
 `chrome` path that is set but wrong is a startup error, because that is a typo
-rather than a machine with no browser. `max_steps` is the sub-agent's budget,
-overridden by `server.browser_max_steps` in `config/local.json`; `max_page_chars`
-is how much page text one snapshot carries.
+rather than a machine with no browser. `max_page_chars` is how much page text
+one snapshot carries; the step budget belongs to `agents/browser/agent.json`.
 
 The custom browsing agent can also call `web_search` when the main toolbox has
 it, so it can find a page before opening it. Every action returns a fresh
@@ -949,7 +961,7 @@ browsing task never reaches the next. Only `http` and `https` URLs can be opened
 
 The custom sub-agent reports progress on a separate `browser` event (`phase` =
 `tool` or `stop`), so a long browse is visible on the event stream without
-being drawn as if the main agent had spoken. The browser-use engine emits only
+being drawn as if the main agent had spoken. The browseruse engine emits only
 `start`/`stop`: 1.0 removed its per-step callbacks. The web UI does not
 subscribe to these events yet; the CLI prints nothing for them, and the tool
 result arrives as usual at the end.

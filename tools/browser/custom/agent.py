@@ -3,7 +3,7 @@
 A page dump is exactly the kind of context that ruins a conversation: a few
 snapshots are tens of thousands of characters of navigation menus and cookie
 banners, and the main transcript would carry them forever. So the main agent
-never sees the browser. It calls `browser_use(task)` and gets back one
+never sees the browser. It calls `browser(task)` and gets back one
 summary; the page text, the clicks and the wrong turns live in a transcript
 that dies with the call.
 
@@ -17,9 +17,11 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
-from miniagent.harness import Agent
-from miniagent.providers import Provider
-from miniagent.tools import Tool, Toolbox
+from miniagent.agent.clock import today_line
+from miniagent.agent.context import compose
+from miniagent.agent.harness import Agent
+from miniagent.agent.providers import Provider
+from miniagent.agent.tools import Tool, Toolbox
 
 from ..config import BrowserConfig
 from ..errors import BrowserError
@@ -168,6 +170,8 @@ def run_browser_task(
     system_prompt: str,
     start_url: str | None = None,
     extra_tools: Sequence[Tool] = (),
+    tool_names: Sequence[str] | None = None,
+    announce_steps: int | None = None,
     on_event: Callable[[str, dict[str, Any]], None] | None = None,
     on_transcript: Callable[[list[dict], str, int, str | None], None] | None = None,
 ) -> str:
@@ -177,6 +181,7 @@ def run_browser_task(
     the returned string is the only thing that reaches the caller's context.
     `on_transcript` is the escape hatch for a worklog: it receives the full
     message list before it is dropped, and must not send it to the chat.
+    `tool_names` is the agent profile's list; None keeps the full set.
     """
     task = str(task or "").strip()
     if not task:
@@ -193,11 +198,14 @@ def run_browser_task(
         with page:
             state = {"pages": 0}
             toolbox = Toolbox(workspace, max_output=config.custom.max_page_chars + 2500)
+            allowed = set(tool_names) if tool_names is not None else None
             for tool in _browser_tools(page, state):
-                toolbox.register(tool)
+                if allowed is None or tool.name in allowed:
+                    toolbox.register(tool)
             for tool in extra_tools:
                 # e.g. the main conversation's web_search, when it has one.
-                toolbox.register(tool)
+                if allowed is None or tool.name in allowed:
+                    toolbox.register(tool)
 
             def forward(event: str, payload: dict[str, Any]) -> None:
                 """Turn the sub-agent's trace into a few progress events.
@@ -233,6 +241,9 @@ def run_browser_task(
                 toolbox=toolbox,
                 system_prompt=system_prompt,
                 max_steps=config.custom.max_steps,
+                live_context=lambda: compose(date=today_line(),
+                                             max_steps=announce_steps,
+                                             scope="this task"),
                 on_event=forward,
             )
             result = agent.run(prompt)

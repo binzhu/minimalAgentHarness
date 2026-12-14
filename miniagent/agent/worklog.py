@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .config import AGENTS_DIR
+from ..config import AGENTS_DIR
 
 __all__ = ["AGENTS_DIR", "worklog_dir", "write_worklog"]
 

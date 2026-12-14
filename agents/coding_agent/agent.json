@@ -1,0 +1,12 @@
+{
+  "prompt": "system_prompt.md",
+  "max_steps": 100,
+  "tools": [
+    "weather",
+    "list_dir",
+    "read_file",
+    "write_file",
+    "run_python",
+    "run_terminal_command"
+  ]
+}

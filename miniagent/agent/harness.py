@@ -23,8 +23,8 @@ from dataclasses import dataclass, field
 from math import ceil
 from typing import Any, Callable
 
-from .clock import today_line
-from .log import log
+from ..config import DEFAULT_MAX_STEPS
+from ..log import log
 from .providers import AssistantMessage, Provider, ProviderError
 from .tokenizer import IMAGE_TOKENS, counter_for
 from .tools import Toolbox
@@ -220,11 +220,12 @@ class Agent:
     # No default on purpose: the prompt is configuration (agents/<agent>/system_prompt.md),
     # and a built-in copy would silently drift from the file you actually edit.
     system_prompt: str
-    # Today's date, stamped into the system message on every turn. A callable
-    # rather than a string so a test (or a caller with a different notion of
-    # "now") can supply its own; the default reads this machine's clock.
-    date_line: Callable[[], str] = today_line
-    max_steps: int = 50
+    # Per request, appended after the conversation and never stored: the
+    # date and, for an agent whose profile sets one, its step budget.
+    # `miniagent.context.compose` builds the text; the caller decides which
+    # snippets apply. None means "send nothing extra".
+    live_context: Callable[[], str | None] | None = None
+    max_steps: int = DEFAULT_MAX_STEPS
     on_event: Callable[[str, dict[str, Any]], None] | None = None
     # Resolves a stored image id to the data URL the model backend wants.
     # Optional because the plain CLI has no uploads; a message that carries an
@@ -256,35 +257,6 @@ class Agent:
     # Calls per tool NAME this turn, for the soft budget (SOFT_BUDGET_AT).
     # Re-seeded per run(), like `_retried`.
     _name_calls: dict[str, int] = field(default_factory=dict, repr=False)
-
-    def __post_init__(self) -> None:
-        # The prompt file is what a human edits; the date is appended to a copy
-        # of it, so re-stamping a turn can never pile up copies of the date.
-        self._base_prompt = self.system_prompt
-        self._date_text = ""
-
-    def _refresh_system_prompt(self) -> None:
-        """Put today's date into the system message.
-
-        Called before every turn, not once per process. The server's session
-        deliberately outlives the terminal, so it also outlives midnight: a
-        conversation that crosses into a new day must not keep asserting the
-        old one. Recomputing costs a clock read, which is why the date needs no
-        scheduled job and no state to repair — it is derived, never stored.
-
-        The message is rewritten only when the date actually changes, so an
-        ordinary turn leaves the prompt prefix byte-identical and the model
-        server's cached prefix stays valid.
-        """
-        line = self.date_line()
-        if line == self._date_text and self.messages:
-            return
-        self._date_text = line
-        self.system_prompt = f"{self._base_prompt.rstrip()}\n\n{line}"
-        # The transcript keeps its own copy (it is the actual system message),
-        # so update it in place rather than re-seeding and losing history.
-        if self.messages and self.messages[0].get("role") == "system":
-            self.messages[0]["content"] = self.system_prompt
 
     # -- observability ------------------------------------------------------ #
 
@@ -335,11 +307,11 @@ class Agent:
         built on top of them is the estimate. Empty sections stay in the report:
         after a long session, "tool results: 0" is part of the answer.
         """
-        # Report the prompt the *next* request would carry, date included.
-        self._refresh_system_prompt()
+        # Report the prompt the *next* request would carry, live context
+        # included — it travels with the request even though it is not stored.
         counter = counter_for(getattr(self.provider, "model", None))
-        sizes = {"system": 0, "summary": 0, "user": 0, "assistant": 0,
-                 "tool_calls": 0, "tool": 0}
+        sizes = {"system": 0, "live_context": 0, "summary": 0, "user": 0,
+                 "assistant": 0, "tool_calls": 0, "tool": 0}
         counts = dict.fromkeys(sizes, 0)
         # The text of each section, kept beside its character count: an exact
         # token count needs the text, not the sum of its lengths.
@@ -369,6 +341,14 @@ class Agent:
                 counts["tool_calls"] += 1
                 pieces["tool_calls"].append(text)
 
+        # The trailing message `_wire_messages` adds. It is not in `messages`,
+        # so it is counted here, once, and never grows with the transcript.
+        live = self.live_context() if self.live_context is not None else None
+        if live:
+            sizes["live_context"] = len(live)
+            counts["live_context"] = 1
+            pieces["live_context"].append(live)
+
         # A fresh agent has no system message yet — run() seeds it on the first
         # turn — so report the prompt that is about to be sent.
         if not counts["system"]:
@@ -390,6 +370,7 @@ class Agent:
 
         return ContextReport([
             section("system prompt", "system"),
+            section("live context", "live_context"),
             section("summary", "summary"),
             section("tool schemas", "schemas"),
             section("user messages", "user"),
@@ -457,15 +438,21 @@ class Agent:
                     continue
                 parts.append(part)
             wire.append({**clean, "content": parts})
+        # Live context is the very last message, and only on the wire: the
+        # transcript never holds text that goes stale by itself.
+        if self.live_context is not None:
+            live = self.live_context()
+            if live:
+                wire.append({"role": "user", "content": live})
         return wire
 
     def ensure_system_message(self) -> None:
         """Seed `messages[0]` if the transcript has no system message yet.
 
         Public because a caller that appends a message without running a turn
-        (the scheduler delivering a reply) needs the same header.
+        (the scheduler delivering a reply) needs the same header. The prompt is
+        never rewritten: date and budget travel separately, per request.
         """
-        self._refresh_system_prompt()
         if not self.messages:
             self.messages = [{"role": "system", "content": self.system_prompt}]
 

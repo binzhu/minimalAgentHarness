@@ -1,4 +1,4 @@
-"""Reads `websearch/config.json`, where the backend is chosen by one flag.
+"""Reads `tools/websearch/config.json`, where the backend is chosen by one flag.
 
 Every provider block stays enabled, credentials included; the `"provider"` key
 names the one in use. Switching backends is changing that single value, with no

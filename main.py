@@ -30,7 +30,7 @@ from miniagent import (
     ConfigError,
     load_local_config,
 )
-from miniagent.app import build_agent
+from miniagent.agent.app import build_agent
 from miniagent.config import KNOWN_PROVIDERS
 
 BOLD, DIM, RESET = "\033[1m", "\033[2m", "\033[0m"
@@ -152,8 +152,7 @@ def main() -> int:
                         help="Override the selected provider block's base URL")
     parser.add_argument("--api-key", default=os.environ.get("MINIAGENT_API_KEY") or os.environ.get("OPENAI_API_KEY"))
     parser.add_argument("--max-steps", type=int, default=None,
-                        help="Model calls per turn (default from "
-                             "config/local.json, else 50)")
+                        help="Override the agent profile's step budget for this run")
     parser.add_argument("--workspace", default=".", help="Directory the tools are confined to")
     parser.add_argument("--no-stream", action="store_true",
                         help="Buffer each turn and print it at once instead of streaming")

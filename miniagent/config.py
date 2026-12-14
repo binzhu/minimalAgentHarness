@@ -24,17 +24,10 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 #   agents/<agent>/worklog/           what it did, one JSONL file per run
 AGENTS_DIR = PROJECT_ROOT / "agents"
 DEFAULT_PROMPT_PATH = AGENTS_DIR / "franky" / "system_prompt.md"
-# The scheduler's own prompt. Deliberately not the chat one: a job is one
-# instruction to carry out, and the household-assistant persona only gets in
-# the way of that.
-DEFAULT_CRON_PROMPT_PATH = AGENTS_DIR / "cron" / "system_prompt.md"
 DEFAULT_TOOLS_PATH = PROJECT_ROOT / "config" / "tools.json"
-# The browsing sub-agent's policy. Like the cron prompt this is committed:
-# it describes a capability, not one deployment's persona.
-DEFAULT_BROWSER_PROMPT_PATH = AGENTS_DIR / "browser" / "system_prompt.md"
-# The coding sub-agent's policy. Committed like the browsing one: it describes
-# a capability, not one deployment's persona.
-DEFAULT_CODING_PROMPT_PATH = AGENTS_DIR / "coding_agent" / "system_prompt.md"
+# The loop's own cap when an agent profile sets no budget. Profiles own the
+# real numbers now (`agents/<name>/agent.json`).
+DEFAULT_MAX_STEPS = 50
 # Local deployment values (LAN address, host names, provider endpoint) live
 # outside the repository. `sample.local.json` documents the shape; `local.json`
 # is the copy this machine actually uses and is gitignored.
@@ -43,7 +36,7 @@ LOCAL_CONFIG_PATH = PROJECT_ROOT / "config" / "local.json"
 # The model providers this harness knows how to talk to. Each is an
 # OpenAI-compatible endpoint that differs only in its defaults, so a provider is
 # a block in local.json plus a branch in `app._connect` — not a new class.
-# `mainProvider` names the block in use, the way websearch/config.json's
+# `mainProvider` names the block in use, the way tools/websearch/config.json's
 # `"provider"` names a search backend.
 KNOWN_PROVIDERS = ("ollama", "openai", "strata")
 
@@ -60,17 +53,6 @@ class ServerSettings:
     port: int | None = None
     allow_hosts: tuple[str, ...] = ()
     context_tokens: int | None = None
-    # The chat agent's step budget: model calls per turn. The system prompt
-    # quotes this number, so the model knows how much room it has.
-    max_steps: int = 50
-    # The browsing sub-agent's step budget, for whichever engine is selected.
-    # 30 unless config/local.json says otherwise; it replaces the per-engine
-    # `max_steps` in browseruse/config.json.
-    browser_max_steps: int = 30
-    # The coding sub-agent's step budget. 100 unless config/local.json says
-    # otherwise: applying a change and running its tests costs more steps than
-    # browsing does, and the sub-agent has no transcript to fall back on.
-    coding_max_steps: int = 100
 
 
 @dataclass(frozen=True)
@@ -128,9 +110,7 @@ def load_local_config(path: str | Path | None = None) -> LocalConfig:
         raise ConfigError(f"{target} must contain a JSON object")
 
     server = _settings_section(raw, "server", target,
-                               ("host", "port", "allow_hosts", "context_tokens",
-                                "max_steps", "browser_max_steps",
-                                "coding_max_steps"))
+                               ("host", "port", "allow_hosts", "context_tokens"))
     google = _settings_section(raw, "google", target,
                                ("client_secret", "redirect"))
     _reject_unknown(
@@ -173,13 +153,6 @@ def load_local_config(path: str | Path | None = None) -> LocalConfig:
             raise ConfigError(
                 f"{target}: no {main_provider!r} block to configure it")
 
-    max_steps = _optional_int(server, "max_steps", "server", target,
-                              minimum=1, maximum=1000)
-    browser_steps = _optional_int(server, "browser_max_steps", "server",
-                                 target, minimum=1, maximum=1000)
-    coding_steps = _optional_int(server, "coding_max_steps", "server",
-                                 target, minimum=1, maximum=1000)
-
     return LocalConfig(
         server=ServerSettings(
             host=_optional_str(server, "host", "server", target),
@@ -188,9 +161,6 @@ def load_local_config(path: str | Path | None = None) -> LocalConfig:
             allow_hosts=_str_list(server, "allow_hosts", "server", target),
             context_tokens=_optional_int(server, "context_tokens", "server",
                                          target, minimum=0),
-            max_steps=max_steps if max_steps is not None else 50,
-            browser_max_steps=browser_steps if browser_steps is not None else 30,
-            coding_max_steps=coding_steps if coding_steps is not None else 100,
         ),
         main_provider=main_provider,
         api_key=api_key,

@@ -42,7 +42,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
-from .worklog import write_worklog
+from ..agent.worklog import write_worklog
 
 # Weekday names as people write them, to `datetime.weekday()`.
 _WEEKDAYS = {

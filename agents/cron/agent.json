@@ -1,0 +1,5 @@
+{
+  "prompt": "system_prompt.md",
+  "max_steps": 50,
+  "tools": "*"
+}

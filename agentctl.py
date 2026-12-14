@@ -35,7 +35,7 @@ import urllib.request
 from pathlib import Path
 
 from main import BOLD, DIM, RESET, render
-from miniagent.compaction import DEFAULT_CONTEXT_TOKENS
+from miniagent.agent.compaction import DEFAULT_CONTEXT_TOKENS
 from miniagent.config import (
     KNOWN_PROVIDERS,
     PROJECT_ROOT,
@@ -43,7 +43,7 @@ from miniagent.config import (
     LocalConfig,
     load_local_config,
 )
-from miniagent.server import RUNTIME_DIR
+from miniagent.server.server import RUNTIME_DIR
 
 PING_EVERY = 15.0  # must be well under Session.lease_ttl (60s)
 START_TIMEOUT = 20.0
