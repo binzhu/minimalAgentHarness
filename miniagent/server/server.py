@@ -48,7 +48,7 @@ from typing import Callable
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from . import oauth
-from ..agent.app import BuiltAgent, build_agent
+from ..agent.app import BuiltAgent, build_agent, subagent_provider_factory
 from .chats import ChatIndex, MAX_TITLE, owner_of
 from ..agent.archive import Archive
 from ..attachments import (
@@ -69,7 +69,23 @@ from ..config import (
     load_local_config,
 )
 from .conversation import Conversation, FileTranscriptStore, active_window
-from .cron import Cron
+from .cron import Cron, parse_interval
+from ..gmail.api import GmailClient
+from ..gmail.auth import (
+    GmailTokenStore,
+    authorize_url as gmail_authorize_url,
+    exchange as gmail_exchange,
+    new_flow as gmail_new_flow,
+    with_redirect as gmail_with_redirect,
+)
+from ..gmail.service import (
+    DEFAULT_INTERVAL as GMAIL_DEFAULT_INTERVAL,
+    EmailService,
+    Notifier,
+    build_default_records,
+)
+from ..gmail.state import GmailState
+from ..gmail.triage import EmailTriager
 from ..log import log, set_verbose
 from ..agent.tokenizer import counter_for
 from ..agent.providers import model_context
@@ -78,6 +94,10 @@ from .users import COOKIE_NAME, LoginStore, SESSION_TTL, UserStore
 from .push import PushSender, PushStore
 
 RUNTIME_DIR = PROJECT_ROOT / ".miniagent"
+# The Gmail mailbox connect flow has its own state cookie and path, apart from
+# the sign-in cookie, so the two OAuth round trips can never be confused.
+GMAIL_STATE_COOKIE = "miniagent_gmail_oauth"
+GMAIL_STATE_PATH = "/gmail/google"
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 WEB_INDEX = WEB_DIR / "index.html"
 LOGIN_PAGE = WEB_DIR / "login.html"
@@ -678,6 +698,92 @@ class Handler(BaseHTTPRequestHandler):
         # is that account, and its id (`sub`) is where its transcript lives.
         self._set_cookie(self.server.logins.create(user["id"]))  # type: ignore[attr-defined]
 
+    # -- Gmail mailbox connect ---------------------------------------------- #
+
+    def _gmail(self, url) -> None:
+        """`/gmail/google`: let the mailbox owner grant read-only Gmail access.
+
+        Separate from sign-in: the token this stores is the mailbox's own
+        refresh token (`gmail.readonly`, offline), kept in `.miniagent/gmail.json`.
+        The redirect URI is `/gmail/google` beside the login URI, so the Google
+        console must list both.
+        """
+        client = getattr(self.server, "gmail_client", None)
+        tokens = getattr(self.server, "gmail_tokens", None)
+        if client is None or tokens is None:
+            return self._json(404, {
+                "error": "gmail_not_configured",
+                "message": "no Google client is configured for the Gmail mailbox",
+            })
+        who = self._identity() or {}
+        configured = getattr(self.server, "gmail_user", "default") or "default"
+        if who.get("id") != configured and not who.get("admin"):
+            return self._json(403, {
+                "error": "forbidden",
+                "message": f"only the {configured} account can connect the mailbox",
+            })
+        seen = _PORT_SUFFIX.sub("", (self.headers.get("Host") or "").strip().lower())
+        wanted = _PORT_SUFFIX.sub("", client.host)
+        if wanted and seen != wanted:
+            return self._json(400, {
+                "error": "wrong_host_for_gmail",
+                "message": f"Gmail connect is registered for {client.host}; "
+                           f"open {client.origin}/gmail/google there",
+            })
+        query = parse_qs(url.query)
+        if "code" in query or "error" in query:
+            return self._gmail_callback(client, tokens, query)
+        return self._gmail_start(client)
+
+    def _gmail_start(self, client: oauth.Client) -> None:
+        state, verifier = gmail_new_flow()
+        cookie = (f"{GMAIL_STATE_COOKIE}={state}.{verifier}; "
+                  f"Path={GMAIL_STATE_PATH}; Max-Age={oauth.STATE_TTL}; "
+                  f"HttpOnly; SameSite=Lax{self._cookie_secure()}")
+        self._redirect_with_cookie(
+            gmail_authorize_url(client, client.redirect_uri, state, verifier),
+            cookie,
+        )
+
+    def _gmail_callback(self, client: oauth.Client, tokens,
+                        query: dict[str, list[str]]) -> None:
+        issued = self._cookie(GMAIL_STATE_COOKIE) or ""
+        state = (query.get("state") or [""])[0]
+        issued_state, _, verifier = issued.partition(".")
+        if not (state and verifier and issued_state
+                and secrets.compare_digest(issued_state, state)):
+            return self._json(400, {
+                "error": "gmail_connect_stale",
+                "message": "the connect link is stale or was not started here",
+            })
+        error = (query.get("error") or [""])[0]
+        if error:
+            return self._json(400, {
+                "error": "gmail_connect_refused",
+                "message": (query.get("error_description") or [error])[0],
+            })
+        code = (query.get("code") or [""])[0]
+        if not code:
+            return self._json(400, {"error": "gmail_connect_failed",
+                                    "message": "Google returned no code"})
+        try:
+            granted = gmail_exchange(client, client.redirect_uri, code, verifier)
+            email = ""
+            try:
+                profile = oauth.userinfo(str(granted.get("access_token") or ""))
+                email = str(profile.get("email") or "")
+            except oauth.OAuthError:
+                email = ""
+            tokens.save(granted, email)
+        except (oauth.OAuthError, ConfigError, ValueError) as exc:
+            return self._json(400, {"error": "gmail_connect_failed",
+                                    "message": str(exc)})
+        service = getattr(self.server, "email_service", None)
+        if service is not None:
+            service.start()
+        self._json(200, {"ok": True, "email": tokens.email(),
+                         "message": "Gmail connected; the email poller is running"})
+
     def _google_failed(self, message: str) -> None:
         """A dead end that explains itself and offers the way back.
 
@@ -861,6 +967,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._login_required()
         if url.path in {"/", "/index.html"}:
             return self._index()
+        if url.path == "/gmail/google":
+            # Signed-in only: the mailbox owner connects their Gmail here.
+            return self._gmail(url)
         if url.path == "/me":
             who = self._identity() or {}
             return self._json(200, {"user": {key: who.get(key) for key in
@@ -1555,6 +1664,9 @@ def make_server(
     google: oauth.Client | None = None,
     secure_cookies: bool | None = None,
     chats_index: ChatIndex | None = None,
+    gmail_client: oauth.Client | None = None,
+    gmail_tokens: GmailTokenStore | None = None,
+    gmail_user: str = "default",
 ) -> _Server:
     httpd = _Server((host, port), Handler)
     httpd.chats = chats
@@ -1573,6 +1685,10 @@ def make_server(
     httpd.token = token or secrets.token_urlsafe(32)
     httpd.verbose = verbose
     httpd.google = google
+    httpd.gmail_client = gmail_client
+    httpd.gmail_tokens = gmail_tokens
+    httpd.gmail_user = gmail_user
+    httpd.email_service = None
     # Behind a proxy the scheme is not visible from inside the process, so the
     # redirect URI is the witness: HTTPS there means HTTPS in the browser.
     httpd.secure_cookies = (bool(google and google.secure)
@@ -1917,11 +2033,27 @@ def main(argv: list[str] | None = None) -> int:
     chats = ChatRegistry(make_chat)
     operator = make_chat("default", built)  # also validates the config files
     chats.add("default", operator)
+
+    # Gmail mailbox: its own OAuth client copy (redirect `/gmail/google`) and
+    # its own token file. The poller is built below and started only when a
+    # mailbox token is stored; `/gmail/google` starts it after a fresh connect.
+    gmail_user = local.gmail.user or "default"
+    gmail_redirect = (local.gmail.redirect
+                      or (google.origin + GMAIL_STATE_PATH if google else None))
+    gmail_client = None
+    gmail_tokens = None
+    if google is not None and gmail_redirect:
+        gmail_client = gmail_with_redirect(google, gmail_redirect)
+        gmail_tokens = GmailTokenStore(runtime.dir / "gmail.json",
+                                       client=gmail_client)
     try:
         httpd = make_server(chats, args.host, args.port, verbose=args.verbose,
                             users=users,
                             logins=LoginStore(runtime.dir / "sessions.json"),
-                            google=google, chats_index=chats_index)
+                            google=google, chats_index=chats_index,
+                            gmail_client=gmail_client,
+                            gmail_tokens=gmail_tokens,
+                            gmail_user=gmail_user)
     except OSError as exc:
         print(f"error: cannot bind {args.host}:{args.port}: {exc}", file=sys.stderr)
         lock.close()
@@ -1937,6 +2069,8 @@ def main(argv: list[str] | None = None) -> int:
         # URI, so this server has to answer to that name. Adding it here means
         # a public deployment needs no separate `--allow-host` to match.
         extra_hosts.append(google.host)
+    if gmail_client is not None:
+        extra_hosts.append(gmail_client.host)
     httpd.allowed_hosts = _allowed_hosts(host, port, extra_hosts)
     runtime.write_info(
         host=host,
@@ -1979,14 +2113,69 @@ def main(argv: list[str] | None = None) -> int:
     # as a user to reach one.
     # A scheduled job names a user; its reply lands in that user's main
     # chat, the persistent conversation their page keeps.
+    def main_chat_id(user_id: str) -> str:
+        return (chats_index.main_id(user_id)
+                or chats_index.list(user_id)[0]["id"])
+
     cron = Cron(Path(args.workspace) / "cron" / "task.json",
                 runtime.dir / "cron-state.json", chats, httpd.users,
                 operator=cron_agent,
-                chat_id_of=lambda user_id: (
-                    chats_index.main_id(user_id)
-                    or chats_index.list(user_id)[0]["id"]),
+                chat_id_of=main_chat_id,
                 push=httpd.push_sender)
     cron.start()
+
+    # The email poller: one thread beside cron, off until a Gmail token exists.
+    email_service = None
+    if gmail_client is not None and gmail_tokens is not None:
+        schedule_path = Path(args.workspace) / "cron" / "task.json"
+        gmail_state = GmailState(runtime.dir / "gmail-state.json")
+
+        def email_send(text: str, user: str = gmail_user) -> bool:
+            try:
+                chat = chats.get(main_chat_id(user))
+                result = chat.session.say(text, stop_reason="scheduled")
+                return bool(result.get("ok"))
+            except Exception as exc:  # noqa: BLE001 - a notification must not kill the poller
+                log(f"gmail: could not post notification for {user}: "
+                    f"{type(exc).__name__}: {exc}")
+                return False
+
+        def email_push(text: str, user: str = gmail_user) -> None:
+            try:
+                chat_id = main_chat_id(user)
+                if httpd.push_sender is not None:
+                    httpd.push_sender.notify(user, "Franky", text,
+                                             url=f"/?chat={chat_id}",
+                                             tag=f"franky-chat:{chat_id}")
+            except Exception as exc:  # noqa: BLE001 - push is best effort
+                log(f"gmail: notification push failed: "
+                    f"{type(exc).__name__}: {exc}")
+
+        email_service = EmailService(
+            client=GmailClient(gmail_tokens.access_token),
+            state=gmail_state,
+            records=build_default_records(gmail_user),
+            triager=EmailTriager(
+                provider_factory=subagent_provider_factory(
+                    provider=args.provider, model=args.model,
+                    base_url=args.base_url, api_key=args.api_key),
+                workspace=Path(args.workspace),
+                log=log,
+            ),
+            notifier=Notifier(gmail_state, email_send, email_push),
+            schedule_path=schedule_path,
+            user_id=gmail_user,
+            interval=parse_interval(local.gmail.poll) or GMAIL_DEFAULT_INTERVAL,
+            log=log,
+        )
+        httpd.email_service = email_service
+        if gmail_tokens.connected():
+            email_service.start()
+            print(f"gmail: mailbox connected; polling every "
+                  f"{int(email_service.interval)}s", flush=True)
+        else:
+            print(f"gmail: not connected; open {gmail_redirect} while signed in "
+                  f"as {gmail_user} to connect", flush=True)
 
     stopping = {"count": 0}
 
@@ -2005,6 +2194,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         httpd.serve_forever(poll_interval=0.2)
     finally:
+        if email_service is not None:
+            email_service.stop()
         cron.stop()
         chats.close()
         httpd.server_close()

@@ -23,5 +23,10 @@
   "google": {
     "client_secret": null,
     "redirect": null
+  },
+  "gmail": {
+    "user": "default",
+    "poll": "5m",
+    "redirect": null
   }
 }

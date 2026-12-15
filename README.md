@@ -32,6 +32,18 @@ miniagent/
 │   └── oauth.py     # Google sign-in, authorization-code flow
 ├── config.py        # loads prompts, tool schemas and machine settings
 ├── log.py           # one line per event, to the terminal or a file
+├── schedule.py      # atomic read/add/update/remove for cron/task.json
+├── gmail/           # watch one Gmail mailbox and triage new mail
+│   ├── auth.py      #   mailbox OAuth token, separate from sign-in (.miniagent/gmail.json)
+│   ├── api.py       #   Gmail REST: profile, history, messages
+│   ├── message.py   #   one Gmail message -> Email record
+│   ├── clean.py     #   HTML, quoted replies and signatures out of the body
+│   ├── prefilter.py #   one-time codes and ads, skipped before any model call
+│   ├── state.py     #   historyId cursor, processed ids, pending notices
+│   ├── records.py   #   memory/<user>/email/: records, orders, quarantine
+│   ├── reminders.py #   reminder dates and edits to the cron schedule
+│   ├── triage.py    #   the email triager sub-agent and its JSON outcome
+│   └── service.py   #   the poll loop and the outcome handlers
 ├── attachments/     # what a turn may carry besides text
 │   ├── protocol.py  #   what a format is
 │   ├── limits.py    #   byte, page and per-turn caps
@@ -58,13 +70,18 @@ agents/                      # one folder per agent: profile, policy and worklog
 │   ├── agent.json
 │   ├── system_prompt.md
 │   └── worklog/             # one JSONL file per run (gitignored)
-└── cron/                    # the scheduled-jobs agent
+├── cron/                    # the scheduled-jobs agent
+│   ├── agent.json
+│   ├── system_prompt.md
+│   └── worklog/
+└── email_triager/           # the email triage sub-agent
     ├── agent.json
     ├── system_prompt.md
     └── worklog/
 cron/
 ├── sample.task.json         # committed example schedule
-└── task.json                # the live schedule (gitignored)
+├── task.json                # the live schedule (gitignored)
+└── queue.json               # undeliverable jobs for failure_mode: queue (gitignored)
 tools/
 ├── tls-dev/                 # throwaway local-CA rig (retired)
 ├── websearch/               # the web_search tool: one interface, one file per provider
@@ -283,6 +300,65 @@ Notes for the family:
   are local state — deleting them just means re-subscribing the devices.
 - Sending needs the `pywebpush` package (`pip install -r requirements.txt`);
   without it, the server logs the send failure and everything else works.
+
+### Email (Gmail)
+
+With a Gmail mailbox connected, the server watches it in the background. New
+mail in INBOX is fetched through Gmail's history API, one-time codes and ads
+are dropped by regex, and everything else goes to a small email triager
+sub-agent (`agents/email_triager/`). The triager decides what the mail is; the
+Python side applies the result:
+
+- **urgent / deadline with action** → a short notification in the main chat
+  (and a phone push), plus a reminder task,
+- **reminder dates** → 09:00 local time, 2 days before a normal due date, 7 days
+  before a birthday, or the triager may choose up to 15 days before for
+  something far away; a date already past is reported as overdue, never
+  scheduled in the past,
+- **event** → reminder is a chat message only (`push: false` in the task),
+- **informational** → appended to `memory/<user>/email/records.jsonl`,
+- **order confirmation** → appended to `memory/<user>/email/orders.jsonl`,
+- **low confidence, bad JSON or a triager failure** → appended to
+  `memory/<user>/email/quarantine.jsonl` for manual review,
+- a new mail in the same thread can update or cancel that thread's reminder
+  (only tasks this feature created can be touched).
+
+The first poll starts from the mailbox's current `historyId`; old mail is not
+backfilled. The cursor and handled message ids live in
+`.miniagent/gmail-state.json`, so a restart or a failed poll never processes a
+message twice. The triager has one tool, `notify_user`, for urgent messages,
+and its full transcript goes to `agents/email_triager/worklog/`.
+
+Setup:
+
+1. In the Google Cloud console for the sign-in client, enable the **Gmail API**
+   and add the scope `https://www.googleapis.com/auth/gmail.readonly`. Add
+   `https://<your-host>/gmail/google` to the client's **Authorized redirect
+   URIs** beside `/login/google`, and make sure your Google account is a test
+   user (in Testing mode refresh tokens expire after 7 days; a published app
+   needs verification for this restricted scope).
+2. In `config/local.json`, set the `gmail` block: `user` (which account gets
+   the records and notifications, default `default`), `poll` (e.g. `5m`) and
+   `redirect` (`https://<your-host>/gmail/google`).
+3. Restart the server, then while signed in as that user open
+   `https://<your-host>/gmail/google` and approve read-only access. The token is
+   saved in `.miniagent/gmail.json` (mode 0600) and the poller starts at once.
+
+The email code needs no `pip` package; the OAuth client is the same
+`client_secret_*.json` file sign-in uses.
+
+### Cron task fields
+
+A task can also carry these optional fields:
+
+- `when.date`: a `YYYY-MM-DD` one-off date beside `when.at`.
+- `once: true`: delete the task after delivery (needs `when.date`; a one-off
+  already due still fires on the next tick, so downtime and late-added tasks
+  are not lost).
+- `push: false`: deliver the chat message without a phone notification.
+- `failure_mode: "queue"`: keep an undeliverable job in `cron/queue.json` and
+  retry on later ticks, up to 3 attempts and 24 hours. The default `ignore` is
+  the old best effort.
 
 ### HTTPS behind a reverse proxy (SWAG)
 
@@ -703,11 +779,11 @@ Configuration lives in `config/`; the live schedule lives in `cron/`:
 | File | What it is | Why it is a file |
 | --- | --- | --- |
 | `sample.local.json` | a generic template for `local.json` | shows the shape without committing real addresses |
-| `local.json` | this machine's bind address, allowed host names, provider blocks plus the `mainProvider` flag, and the Google redirect | local to one deployment, so it is gitignored |
+| `local.json` | this machine's bind address, allowed host names, provider blocks plus the `mainProvider` flag, the Google redirect, and the `gmail` block (user, poll, redirect) | local to one deployment, so it is gitignored |
 | `agents/franky/sample.system_prompt.md` | a neutral template for `agents/franky/system_prompt.md` | lets a fresh clone start without committing one deployment's persona |
 | `agents/franky/system_prompt.md` | the policy text sent as the system message | you tune it constantly; kept out of the repo so the persona stays local |
 | `agents/<agent>/agent.json` | the agent's prompt file, step budget (`max_steps`) and tool list (`tools`) | one profile per agent; the loader is `miniagent/agent/agents.py` |
-| `agents/<agent>/system_prompt.md` | a sub-agent's policy (browser, coding_agent, cron) | describes a capability, not one deployment's persona, so it is committed |
+| `agents/<agent>/system_prompt.md` | a sub-agent's policy (browser, coding_agent, cron, email_triager) | describes a capability, not one deployment's persona, so it is committed |
 | `agents/<agent>/worklog/` | the full context of each sub-agent run, one JSONL file per run | holds page text, code and test output that must not enter the chat; local to one deployment |
 | `tools.json` | name, description, parameters for each tool | this is the JSON the model reads when choosing |
 | `cron/sample.task.json` | a generic example schedule | the live schedule is personal and stays in `cron/task.json` (gitignored) |

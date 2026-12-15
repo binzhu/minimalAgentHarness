@@ -399,8 +399,10 @@ class Agent:
             # `name` on a tool message is display-only (the page labels the
             # bubble); no provider defines a name field there.
             role = message.get("role")
+            # `scheduled` is display-only too: the page draws the message in
+            # its own box; no provider defines that field.
             clean = {key: value for key, value in message.items()
-                     if key not in ("time", "reasoning")
+                     if key not in ("time", "reasoning", "scheduled")
                      and not (key == "name" and role == "tool")}
             # An assistant message with no text and no tool calls is not a
             # message any chat endpoint takes back: Ollama answers

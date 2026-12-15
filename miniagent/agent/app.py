@@ -136,6 +136,33 @@ def build_agent(
     )
 
 
+def subagent_provider_factory(
+    *,
+    provider: str | None = None,
+    model: str | None = None,
+    base_url: str | None = None,
+    api_key: str | None = None,
+) -> Callable[[], OpenAICompatibleProvider]:
+    """A factory that builds a fresh, non-streaming provider per call.
+
+    Background sub-agents (email triage) have no page watching their deltas,
+    and each run gets its own provider so transport state is never shared.
+    The provider settings are resolved the same way `build_agent` resolves
+    them.
+    """
+    local = load_local_config()
+    chosen = provider or local.main_provider or "ollama"
+    resolved_base, resolved_model, resolved_key = _connect(
+        chosen, model, base_url, api_key, local)
+
+    def make() -> OpenAICompatibleProvider:
+        return OpenAICompatibleProvider(
+            model=resolved_model, api_key=resolved_key,
+            base_url=resolved_base, stream=False)
+
+    return make
+
+
 def _connect(provider: str, model: str | None, base_url: str | None,
              api_key: str | None,
              local: LocalConfig) -> tuple[str, str, str | None]:

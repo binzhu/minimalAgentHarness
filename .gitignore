@@ -21,6 +21,8 @@ agents/*/worklog/*
 config/local.json
 # The live schedule is personal. cron/sample.task.json is the committed shape.
 cron/task.json
+# Undeliverable scheduled jobs waiting for retry (runtime state).
+cron/queue.json
 # Web-search config holds the API key. tools/websearch/sample.config.json is
 # the shape.
 tools/websearch/config.json

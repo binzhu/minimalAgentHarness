@@ -765,7 +765,10 @@ class Session:
                  # Display-only: the page draws tool results as "NAME · result"
                  # after a reload, same as the live event. `_wire_messages`
                  # strips it before the provider sees the message.
-                 "name": message.get("name")}
+                 "name": message.get("name"),
+                 # Display-only: the page draws a scheduled message in its own
+                 # box instead of merging it with the answer above it.
+                 "scheduled": message.get("scheduled")}
                 for message in active_window(source)[cut:]
             ]
             return {"messages": messages, "since": since, "busy": self._busy,

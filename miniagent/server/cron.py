@@ -18,11 +18,23 @@ Its answer is delivered into the recipient's conversation as a message from the
 agent (`Session.say`), so the job never speaks in the user's own voice and
 never leaves a half-finished turn behind.
 
-Best effort by design, which is why it is all skips rather than queues:
+Three task fields change what happens around that rule:
+
+* `when.date` (YYYY-MM-DD) makes a task a one-off for that day, and `once: true`
+  deletes the task after it has been delivered. A one-off that is already due
+  when its tick arrives still fires — on the first tick after a restart, or the
+  first tick after it was added late. A `once` task needs `when.date`.
+* `push: false` delivers the message into the chat without ringing the phone
+  (an event reminder is a chat message only). The default is `true`.
+* `failure_mode: "queue"` keeps a job that could not be delivered in
+  `cron/queue.json` and retries it on the next ticks, up to 3 attempts and 24
+  hours; the default, `ignore`, is the old best effort.
+
+The rest is best effort by design:
 
 * a chat that is mid-turn is skipped for this tick, never queued into,
-* downtime is not replayed: on startup the previous tick is pulled forward to
-  at most one interval ago, so a restart neither double-fires nor bursts,
+* downtime is not replayed, except a `once` task that is already due (see
+  above),
 * a broken `task.json` is logged and the tick does nothing — the window still
   advances, so fixing the file does not release a backlog,
 * a task whose model call fails sends nothing and is logged; the next tick is
@@ -36,13 +48,15 @@ no restart. It is gitignored because the schedule is personal;
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time as clock_time, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
 from ..agent.worklog import write_worklog
+from ..schedule import ScheduleError, remove as remove_task
 
 # Weekday names as people write them, to `datetime.weekday()`.
 _WEEKDAYS = {
@@ -58,6 +72,11 @@ _WEEKDAYS = {
 _UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
 
 DEFAULT_INTERVAL = 300.0
+
+# A queued job gives up after this many failed attempts, or this many seconds
+# after it was first due, whichever comes first.
+QUEUE_MAX_ATTEMPTS = 3
+QUEUE_MAX_AGE = 24 * 3600.0
 
 
 def parse_interval(text: object) -> float | None:
@@ -78,8 +97,15 @@ def parse_interval(text: object) -> float | None:
     return seconds if seconds > 0 else None
 
 
-def _parse_when(when: object) -> tuple[int, int, set[int]] | None:
-    """`{"at": "09:00", "day": "sat"}` -> (hour, minute, weekdays)."""
+Rule = tuple[int, int, set[int], date | None]
+
+
+def _parse_when(when: object) -> Rule | None:
+    """`{"at": "09:00", "day": "sat"}` -> (hour, minute, weekdays, date).
+
+    `date` (YYYY-MM-DD) makes it a one-off on that day; `day`/`days` are then
+    not allowed beside it, because a rule cannot be both one day and a weekday.
+    """
     if not isinstance(when, dict):
         return None
     raw = str(when.get("at") or "").strip()
@@ -91,26 +117,38 @@ def _parse_when(when: object) -> tuple[int, int, set[int]] | None:
     if not (0 <= hour < 24 and 0 <= minute < 60):
         return None
 
+    on_date: date | None = None
+    if when.get("date") is not None:
+        try:
+            on_date = date.fromisoformat(str(when.get("date")).strip())
+        except ValueError:
+            return None
+
     days: set[int] = set()
     for key in ("day", "days"):
         value = when.get(key)
         if value is None:
             continue
+        if on_date is not None:
+            return None  # date and day together are ambiguous
         for name in value if isinstance(value, list) else [value]:
             index = _WEEKDAYS.get(str(name).strip().lower())
             if index is None:
                 return None  # a typo in a day name must not silently mean "every day"
             days.add(index)
-    return hour, minute, days or set(range(7))
+    return hour, minute, days or set(range(7)), on_date
 
 
-def crossed(when: tuple[int, int, set[int]], last: float, now: float) -> datetime | None:
+def crossed(when: Rule, last: float, now: float) -> datetime | None:
     """The instant this rule names inside `(last, now]`, or `None`.
 
-    It is the whole rule engine: a clock time on a set of weekdays, matched
-    against the window between two ticks.
+    It is the whole rule engine: a clock time on a set of weekdays (or on one
+    date), matched against the window between two ticks.
     """
-    hour, minute, days = when
+    hour, minute, days, on_date = when
+    if on_date is not None:
+        moment = datetime(on_date.year, on_date.month, on_date.day, hour, minute)
+        return moment if last < moment.timestamp() <= now else None
     first = datetime.fromtimestamp(last).date()
     final = datetime.fromtimestamp(now).date()
     day: date = first
@@ -124,10 +162,30 @@ def crossed(when: tuple[int, int, set[int]], last: float, now: float) -> datetim
     return None
 
 
-def describe(when: tuple[int, int, set[int]]) -> str:
-    """`09:00` / `17:00 on sat` — for the prompt and for the log."""
-    hour, minute, days = when
+def remove_task_safe(path: Path, task_id: str,
+                      log: Callable[[str], None]) -> bool:
+    """Remove a one-off task; a schedule write error is logged, never raised."""
+    try:
+        return remove_task(path, task_id)
+    except ScheduleError as exc:
+        log(f"cron: could not remove once task {task_id}: {exc}")
+        return False
+
+
+def _moment_of(when: Rule) -> datetime | None:
+    """The exact instant a dated rule names, or `None` for a weekday rule."""
+    hour, minute, _days, on_date = when
+    if on_date is None:
+        return None
+    return datetime(on_date.year, on_date.month, on_date.day, hour, minute)
+
+
+def describe(when: Rule) -> str:
+    """`09:00` / `17:00 on sat` / `09:00 on 2026-12-15` — for the prompt."""
+    hour, minute, days, on_date = when
     stamp = f"{hour:02d}:{minute:02d}"
+    if on_date is not None:
+        return f"{stamp} on {on_date.isoformat()}"
     if len(days) == 7:
         return f"{stamp} any day"
     names = [name for name, index in (("mon", 0), ("tue", 1), ("wed", 2),
@@ -163,6 +221,11 @@ class Cron:
         # answers with through this callable.
         self.chat_id_of = chat_id_of or (lambda user_id: user_id)
         self.log = log or (lambda message: print(message, flush=True))
+
+        # Undeliverable jobs for `failure_mode: "queue"` tasks, beside the
+        # schedule they came from. Only this ticker writes it.
+        self.queue_path = self.tasks_path.with_name("queue.json")
+        self._queue_jobs: list[dict[str, Any]] = []
 
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -269,19 +332,120 @@ class Cron:
     # -- ticking ------------------------------------------------------------ #
 
     def _tick(self, now: float) -> None:
-        """One tick: every task whose rule the window just crossed.
+        """One tick: queued retries first, then every task the window crossed.
 
         Jobs run here, on this thread, one after another. That is deliberate:
         the window is measured from the tick's own start time, so a slow model
         delays the next tick but never loses a rule — and two jobs can never
         race over the same conversation.
         """
-        config = self._load()
         last, self._last = self._last, now
-        if config is not None:
-            for task in config[1]:
-                self._fire_due(task, last, now)
+        self._queue_jobs = self._queue_load()
+        try:
+            self._retry_queued(now)
+            # Read the task list after the retries: a delivered or dropped
+            # one-off may just have been removed from the file, and the stale
+            # copy must not fire it a second time.
+            config = self._load()
+            if config is not None:
+                for task in config[1]:
+                    self._fire_due(task, last, now)
+        finally:
+            self._queue_save()
         self._save(now)
+
+    # -- queue -------------------------------------------------------------- #
+
+    def _queue_load(self) -> list[dict[str, Any]]:
+        try:
+            payload = json.loads(self.queue_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        jobs = payload.get("jobs") if isinstance(payload, dict) else None
+        return [dict(job) for job in jobs if isinstance(job, dict)] if isinstance(jobs, list) else []
+
+    def _queue_save(self) -> None:
+        try:
+            self.queue_path.parent.mkdir(parents=True, exist_ok=True)
+            temp = self.queue_path.with_name(self.queue_path.name + ".tmp")
+            temp.write_text(json.dumps({"version": 1, "jobs": self._queue_jobs},
+                                       indent=2, ensure_ascii=False),
+                            encoding="utf-8")
+            os.replace(temp, self.queue_path)
+        except OSError as exc:
+            self.log(f"cron: could not write {self.queue_path}: {exc}")
+
+    def _queued(self, task_id: str, user_id: str | None = None) -> bool:
+        for job in self._queue_jobs:
+            if job.get("task_id") != task_id:
+                continue
+            if user_id is None or job.get("user_id") == user_id:
+                return True
+        return False
+
+    def _enqueue(self, task: dict, task_id: str, user_id: str, prompt: str,
+                 push: bool, attempts: int, now: float) -> None:
+        if self._queued(task_id, user_id):
+            return
+        self._queue_jobs.append({
+            "task_id": task_id,
+            "user_id": user_id,
+            "prompt": prompt,
+            "push": push,
+            "once": task.get("once") is True,
+            "attempts": attempts,
+            "first_at": now,
+            "queued_at": now,
+        })
+        self.log(f"cron: {task_id} queued for {user_id}")
+
+    def _retry_queued(self, now: float) -> None:
+        if not self._queue_jobs:
+            return
+        still: list[dict[str, Any]] = []
+        for job in self._queue_jobs:
+            task_id = str(job.get("task_id") or "task")
+            user_id = str(job.get("user_id") or "")
+            first_at = float(job.get("first_at") or now)
+            attempts = int(job.get("attempts") or 0)
+            if now - first_at > QUEUE_MAX_AGE:
+                self.log(f"cron: {task_id} dropped after 24h in queue ({user_id})")
+                if job.get("once"):
+                    self._complete_once(task_id, skip=job)
+                continue
+            if attempts >= QUEUE_MAX_ATTEMPTS:
+                self.log(f"cron: {task_id} dropped after {attempts} attempts ({user_id})")
+                if job.get("once"):
+                    self._complete_once(task_id, skip=job)
+                continue
+            outcome = self._run(user_id, task_id, str(job.get("prompt") or ""),
+                                send_push=bool(job.get("push", True)))
+            if outcome == "delivered":
+                if job.get("once"):
+                    self._complete_once(task_id, skip=job)
+                continue
+            if outcome == "busy":
+                still.append(job)  # the job never ran; wait for a free chat
+                continue
+            attempts += 1
+            if attempts >= QUEUE_MAX_ATTEMPTS:
+                self.log(f"cron: {task_id} dropped after {attempts} attempts ({user_id})")
+                if job.get("once"):
+                    self._complete_once(task_id, skip=job)
+                continue
+            job["attempts"] = attempts
+            still.append(job)
+        self._queue_jobs = still
+
+    def _complete_once(self, task_id: str, skip: dict[str, Any] | None = None) -> None:
+        """Delete a delivered one-off task, once nothing else is queued for it."""
+        if any(job is not skip and job.get("task_id") == task_id
+               for job in self._queue_jobs):
+            return
+        if remove_task_safe(self.tasks_path, task_id, self.log):
+            self.log(f"cron: once task {task_id} removed after delivery")
+
+    # -- firing ------------------------------------------------------------- #
 
     def _fire_due(self, task: dict, last: float, now: float) -> None:
         task_id = str(task.get("id") or "task")
@@ -289,7 +453,13 @@ class Cron:
         if when is None:
             self._complain(f"when:{task_id}",
                            f"cron: task \"{task_id}\" needs when.at as HH:MM "
-                           f"(and an optional day); skipped")
+                           f"(and an optional day, or when.date as YYYY-MM-DD); skipped")
+            return
+        once = task.get("once") is True
+        if once and when[3] is None:
+            self._complain(f"once:{task_id}",
+                           f"cron: task \"{task_id}\" is once but needs when.date "
+                           f"as YYYY-MM-DD; skipped")
             return
         action = str(task.get("action") or "").strip()
         if not action:
@@ -297,6 +467,12 @@ class Cron:
                            f"cron: task \"{task_id}\" needs an action; skipped")
             return
         moment = crossed(when, last, now)
+        if once and moment is None:
+            # Catch-up: a one-off that is already due still fires on the first
+            # tick that sees it — after a restart, or after it was added late.
+            due = _moment_of(when)
+            if due is not None and due.timestamp() <= now:
+                moment = due
         if moment is None:
             return
 
@@ -306,8 +482,29 @@ class Cron:
                            f"cron: task \"{task_id}\" names no known user; skipped")
             return
         prompt = self._prompt(task_id, when, moment, action)
+        push = task.get("push") is not False
+        failure_mode = ("queue" if str(task.get("failure_mode") or "").strip().lower()
+                        == "queue" else "ignore")
         for user_id in recipients:
-            self._run(user_id, task_id, prompt)
+            if once and self._queued(task_id, user_id):
+                continue  # already waiting in the queue; retries own it
+            outcome = self._run(user_id, task_id, prompt, send_push=push)
+            if outcome == "delivered":
+                if once:
+                    self._complete_once(task_id)
+            elif outcome == "busy":
+                if failure_mode == "queue":
+                    self._enqueue(task, task_id, user_id, prompt, push,
+                                  0, now)
+                # otherwise leave a once task for the next tick
+            else:  # failed
+                if failure_mode == "queue":
+                    self._enqueue(task, task_id, user_id, prompt, push,
+                                  1, now)
+                elif once:
+                    self.log(f"cron: once task {task_id} dropped after failure "
+                             f"for {user_id}")
+                    remove_task_safe(self.tasks_path, task_id, self.log)
 
     def _recipients(self, who: object) -> list[str]:
         name = str(who or "all").strip().lower()
@@ -315,7 +512,9 @@ class Cron:
             return [str(user["id"]) for user in self.users.all()]
         return [name]
 
-    def _run(self, user_id: str, task_id: str, prompt: str) -> None:
+    def _run(self, user_id: str, task_id: str, prompt: str,
+             send_push: bool = True) -> str:
+        """Run one job and deliver its reply. Returns delivered/busy/failed."""
         chat_id = self.chat_id_of(user_id)
         chat = self.chats.get(chat_id)
         # Skipping a busy conversation is the point of "best effort": a turn
@@ -323,10 +522,10 @@ class Cron:
         # scheduled question in the middle of their sentence.
         if chat.session.busy:
             self.log(f"cron: {task_id} skipped {chat_id} (turn in progress)")
-            return
+            return "busy"
         if self.operator is None:
             self.log(f"cron: {task_id} skipped {chat_id} (no operator agent)")
-            return
+            return "failed"
 
         # One job, one context. A task must not inherit the previous task's
         # tool results, or "summarise the status folder" starts from whatever
@@ -341,7 +540,7 @@ class Cron:
                           f"{type(exc).__name__}: {exc}")
             self.log(f"cron: {task_id} failed for {chat_id}: "
                      f"{type(exc).__name__}: {exc}")
-            return
+            return "failed"
 
         # The job's own context, kept out of the chat: only the reply is
         # delivered. A failed write is logged and never blocks the message.
@@ -352,14 +551,14 @@ class Cron:
         if not text:
             self.log(f"cron: {task_id} produced no message for {chat_id} "
                      f"({result.stop_reason})")
-            return
+            return "failed"
         delivered = chat.session.say(text, stop_reason="scheduled")
         if not delivered.get("ok"):
-            self.log(f"cron: {task_id} could not reach {chat_id} "
-                     f"({delivered.get('reason')})")
-            return
+            reason = delivered.get("reason")
+            self.log(f"cron: {task_id} could not reach {chat_id} ({reason})")
+            return "busy" if reason == "busy" else "failed"
         self.log(f"cron: {task_id} -> {chat_id}")
-        if self.push is not None:
+        if send_push and self.push is not None:
             # A notification, not a second delivery: the message already
             # landed in the chat above. The banner shows just the icon and
             # title; the full text rides in the payload as `data`, available
@@ -367,6 +566,7 @@ class Cron:
             self.push.notify(user_id, "Franky", text,
                              url=f"/?chat={chat_id}",
                              tag=f"franky-chat:{chat_id}")
+        return "delivered"
 
     def _worklog(self, task_id: str, chat_id: str, prompt: str,
                  messages: list[dict], stop_reason: str, steps: int,
@@ -380,7 +580,7 @@ class Cron:
             self.log(f"cron: could not write worklog for {task_id} "
                      f"({chat_id}): {exc}")
 
-    def _prompt(self, task_id: str, when: tuple[int, int, set[int]],
+    def _prompt(self, task_id: str, when: Rule,
                 moment: datetime, action: str) -> str:
         return (f"Job \"{task_id}\": the rule \"{describe(when)}\" matched at "
                 f"{moment:%H:%M} and this job fired on its own.\n\n{action}")

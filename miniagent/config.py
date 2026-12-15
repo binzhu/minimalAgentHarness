@@ -77,6 +77,22 @@ class GoogleSettings:
 
 
 @dataclass(frozen=True)
+class GmailSettings:
+    """Which user gets the mailbox, how often to poll, and the OAuth redirect.
+
+    `user` is the account whose memory folder receives records and whose main
+    chat receives notifications; absent means `default` (the operator).
+    `poll` is a duration like `5m`; absent means every 5 minutes. `redirect`
+    is the registered `/gmail/google` URI; absent rebuilds it from the Google
+    client's redirect origin.
+    """
+
+    user: str | None = None
+    poll: str | None = None
+    redirect: str | None = None
+
+
+@dataclass(frozen=True)
 class LocalConfig:
     """Values specific to one machine, loaded from the gitignored local.json.
 
@@ -90,6 +106,7 @@ class LocalConfig:
     api_key: str | None = None
     providers: dict[str, ProviderSettings] = field(default_factory=dict)
     google: GoogleSettings = field(default_factory=GoogleSettings)
+    gmail: GmailSettings = field(default_factory=GmailSettings)
 
     def provider_settings(self, name: str | None = None) -> ProviderSettings:
         """The block for `name` (default: the selected one), or empty settings."""
@@ -118,8 +135,11 @@ def load_local_config(path: str | Path | None = None) -> LocalConfig:
                                 "reasoning_effort"))
     google = _settings_section(raw, "google", target,
                                ("client_secret", "redirect"))
+    gmail = _settings_section(raw, "gmail", target,
+                              ("user", "poll", "redirect"))
     _reject_unknown(
-        raw, ("server", "mainProvider", "apiKey", "google", *KNOWN_PROVIDERS),
+        raw, ("server", "mainProvider", "apiKey", "google", "gmail",
+              *KNOWN_PROVIDERS),
         target,
     )
 
@@ -175,6 +195,11 @@ def load_local_config(path: str | Path | None = None) -> LocalConfig:
             client_secret=_optional_str(google, "client_secret", "google",
                                         target),
             redirect=_optional_str(google, "redirect", "google", target),
+        ),
+        gmail=GmailSettings(
+            user=_optional_str(gmail, "user", "gmail", target),
+            poll=_optional_str(gmail, "poll", "gmail", target),
+            redirect=_optional_str(gmail, "redirect", "gmail", target),
         ),
     )
 
