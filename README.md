@@ -23,6 +23,7 @@ miniagent/
 ├── server/          # the transport and chat service
 │   ├── server.py    # HTTP: commands, SSE, the web UI, sign-in
 │   ├── session.py   # the long-lived form of the pieces above
+│   ├── chats.py     # which chats each user has, and what they are called
 │   ├── conversation.py # a transcript and where it is kept
 │   ├── events.py    # sequence numbers, replay ring, subscribers
 │   ├── lease.py     # who is allowed to drive a conversation
@@ -38,7 +39,7 @@ miniagent/
 │   ├── registry.py  #   the format table, and /capabilities
 │   ├── store.py     #   ids, paths, caches — knows no format
 │   └── formats/     #   one module per kind; dropping one in registers it
-├── web/             # index.html, login.html, app.js, docview.js, manifest, sw.js, icons/
+├── web/             # index.html, login.html, app.js, chatlist.js, docview.js, manifest, sw.js, icons/
 config/
 ├── sample.local.json        # generic machine settings; copy to local.json
 ├── local.json               # this deployment's addresses and endpoint (gitignored)

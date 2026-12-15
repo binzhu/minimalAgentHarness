@@ -147,12 +147,17 @@ class Cron:
 
     def __init__(self, tasks_path: Path | str, state_path: Path | str,
                  chats: Any, users: Any, operator: Any = None,
-                 log: Callable[[str], None] | None = None) -> None:
+                 log: Callable[[str], None] | None = None,
+                 chat_id_of: Callable[[str], str] | None = None) -> None:
         self.tasks_path = Path(tasks_path)
         self.state_path = Path(state_path)
         self.chats = chats
         self.users = users
         self.operator = operator
+        # A task names a user, but a user now has several chats. The job speaks
+        # in the chat that user used last — the one their page opens — which
+        # the server answers with through this callable.
+        self.chat_id_of = chat_id_of or (lambda user_id: user_id)
         self.log = log or (lambda message: print(message, flush=True))
 
         self._stop = threading.Event()
@@ -297,8 +302,8 @@ class Cron:
                            f"cron: task \"{task_id}\" names no known user; skipped")
             return
         prompt = self._prompt(task_id, when, moment, action)
-        for chat_id in recipients:
-            self._run(chat_id, task_id, prompt)
+        for user_id in recipients:
+            self._run(user_id, task_id, prompt)
 
     def _recipients(self, who: object) -> list[str]:
         name = str(who or "all").strip().lower()
@@ -306,7 +311,8 @@ class Cron:
             return [str(user["id"]) for user in self.users.all()]
         return [name]
 
-    def _run(self, chat_id: str, task_id: str, prompt: str) -> None:
+    def _run(self, user_id: str, task_id: str, prompt: str) -> None:
+        chat_id = self.chat_id_of(user_id)
         chat = self.chats.get(chat_id)
         # Skipping a busy conversation is the point of "best effort": a turn
         # already running may be the user's, and injecting into it would put a

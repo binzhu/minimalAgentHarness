@@ -6,16 +6,36 @@
   const form = document.getElementById("compose");
   const textEl = document.getElementById("text");
 
+  // Which of the user's chats this page shows. It comes from the URL, so a
+  // reload, a bookmark and the back button all land in the same chat, and two
+  // tabs can show two chats at once. When the URL names none, the server's
+  // list says which chat to open (see `startChats`).
+  let currentChat = new URLSearchParams(location.search).get("chat") || "";
+
+  // Every chat-scoped request names its chat. One helper, so no call site can
+  // forget and silently fall back to another chat.
+  function chatUrl(path) {
+    if (!currentChat) return path;
+    return path + (path.includes("?") ? "&" : "?") +
+      "chat=" + encodeURIComponent(currentChat);
+  }
+
   // The composer survives a reload: whatever is typed is kept in storage and
   // restored on load, so a refresh (or a server restart that drops the page)
   // does not eat a half-written message. Cleared the moment a turn is
-  // accepted — the message is in the transcript by then.
+  // accepted — the message is in the transcript by then. One draft per chat:
+  // switching chats must not drop another chat's half-written message into
+  // this one's composer.
   const DRAFT_KEY = "miniagent.draft";
+
+  function draftKey() {
+    return currentChat ? DRAFT_KEY + ":" + currentChat : DRAFT_KEY;
+  }
 
   function saveDraft() {
     try {
-      if (textEl.value) localStorage.setItem(DRAFT_KEY, textEl.value);
-      else localStorage.removeItem(DRAFT_KEY);
+      if (textEl.value) localStorage.setItem(draftKey(), textEl.value);
+      else localStorage.removeItem(draftKey());
     } catch (err) {
       // Storage can be unavailable (private mode, quota); a lost draft is
       // not worth breaking the composer over.
@@ -24,8 +44,7 @@
 
   function restoreDraft() {
     try {
-      const draft = localStorage.getItem(DRAFT_KEY);
-      if (draft && !textEl.value) textEl.value = draft;
+      textEl.value = localStorage.getItem(draftKey()) || "";
     } catch (err) {
       // Same as saveDraft: never let storage break the page.
     }
@@ -56,6 +75,19 @@
   const whoEl = document.getElementById("who");
   const logoutBtn = document.getElementById("logout");
 
+  // The chat drawer: its own module, because the list and the transcript are
+  // different jobs. It never touches the log; it asks this page to switch.
+  const chatList = window.ChatList.mount({
+    button: document.getElementById("chats"),
+    panel: document.getElementById("chatPanel"),
+    backdrop: document.getElementById("chatBackdrop"),
+    list: document.getElementById("chatList"),
+    newButton: document.getElementById("chatNew"),
+    closeButton: document.getElementById("chatClose"),
+    note: document.getElementById("chatNote"),
+    onSelect: (id) => openChat(id),
+  });
+
   // Every window is a viewer of one server-side conversation. Nothing here is
   // authoritative: the page draws what the event stream says and asks the
   // server again whenever it loses the thread of it.
@@ -70,6 +102,10 @@
   let closing = false;  // the server told us it is going away
   let resyncing = false;
   let resyncTimer = null;
+  // Bumped on every chat switch. A transcript read that was in flight for the
+  // previous chat compares this and drops its answer, so a slow old read can
+  // never draw over the chat that is open now.
+  let chatGeneration = 0;
   // Notes that arrived while a resync was replacing the log. They are drawn
   // once it finishes, so a compaction notice is not wiped by a redraw that
   // happened to be in flight. Compaction itself no longer triggers a re-read;
@@ -368,7 +404,7 @@
   // A transcript image is a reference — the bytes live on the server — so the
   // page asks for them by URL like any other file.
   function imageUrl(id) {
-    return "/image/" + encodeURIComponent(String(id));
+    return chatUrl("/image/" + encodeURIComponent(String(id)));
   }
 
   // -- image lightbox ------------------------------------------------------ //
@@ -496,7 +532,7 @@
 
   // A transcript attachment opens by id; its bytes are read-only.
   function openAttachment(file, returnTo) {
-    const url = "/file/" + encodeURIComponent(String(file.id));
+    const url = chatUrl("/file/" + encodeURIComponent(String(file.id)));
     openDoc({ rawUrl: url, downloadUrl: url,
               name: file.name || "document", editable: false }, returnTo);
   }
@@ -640,7 +676,7 @@
     const row = el("div", "shots");
     for (const file of files) {
       const link = el("a", "doc");
-      link.href = "/file/" + encodeURIComponent(String(file.id));
+      link.href = chatUrl("/file/" + encodeURIComponent(String(file.id)));
       // The overlay draws the file; the href stays for a modified click.
       link.addEventListener("click", (event) => {
         if (event.button !== 0 || event.metaKey || event.ctrlKey ||
@@ -1116,7 +1152,10 @@
   async function takeSharedFile() {
     const params = new URLSearchParams(location.search);
     if (params.get("shared") !== "1") return;
-    history.replaceState(null, "", location.pathname);
+    // Drop the share flag only: `chat` names the open chat and has to stay.
+    params.delete("shared");
+    const query = params.toString();
+    history.replaceState(null, "", location.pathname + (query ? "?" + query : ""));
     if (!("caches" in window)) return;
     try {
       const cache = await caches.open("miniagent-shared");
@@ -1139,7 +1178,7 @@
   // lowest sequence number the page already holds.
   const HISTORY_PAGE = 3;   // segments per request
   const HISTORY_MAX = 10;   // pages kept in the DOM; the archive is on disk
-  const history = { pages: [], done: false, loading: false };
+  const scrollBack = { pages: [], done: false, loading: false };
   // The scroll-back cursor before any page is loaded: the sequence number of
   // the oldest segment `/transcript` already drew, so the first scroll-back
   // fetch asks for the segments *older* than those and never re-renders them.
@@ -1149,7 +1188,7 @@
     "scroll up to load earlier messages");
 
   function historyNodes() {
-    return history.pages.flatMap((page) => page.nodes);
+    return scrollBack.pages.flatMap((page) => page.nodes);
   }
 
   // A page is labelled from the segment header, not from a message's time:
@@ -1173,31 +1212,31 @@
   }
 
   function resetHistory() {
-    history.pages = [];
-    history.done = false;
-    history.loading = false;
+    scrollBack.pages = [];
+    scrollBack.done = false;
+    scrollBack.loading = false;
     historyCursor = null;
     historyTop.hidden = false;
   }
 
   async function loadHistory() {
-    if (history.loading || history.done || closing) return;
-    history.loading = true;
+    if (scrollBack.loading || scrollBack.done || closing) return;
+    scrollBack.loading = true;
     try {
       // Once a page is loaded the cursor is its lowest seq; before that it is
       // the oldest segment `/transcript` already drew (or nothing, when there
       // are no segments yet). Either way the fetch returns only older pages.
-      const before = history.pages.length
-        ? "&before=" + history.pages[0].seq
+      const before = scrollBack.pages.length
+        ? "&before=" + scrollBack.pages[0].seq
         : (historyCursor !== null ? "&before=" + historyCursor : "");
       const response = await fetch(
-        "/history?limit=" + HISTORY_PAGE + before, { cache: "no-store" });
+        chatUrl("/history?limit=" + HISTORY_PAGE + before), { cache: "no-store" });
       if (response.status === 401) return signedOut();
       if (!response.ok) throw new Error(response.status + " " + response.statusText);
       const data = await response.json();
       const segments = data.segments || [];
       if (!segments.length) {
-        history.done = true;
+        scrollBack.done = true;
         historyTop.hidden = true;
         return;
       }
@@ -1206,7 +1245,7 @@
       const saved = log.scrollHeight - log.scrollTop;
       const loaded = segments.slice().reverse().map((segment) =>
         ({ seq: segment.seq, nodes: renderSegment(segment) }));
-      history.pages.unshift(...loaded);
+      scrollBack.pages.unshift(...loaded);
       const fragment = document.createDocumentFragment();
       for (const node of loaded.flatMap((page) => page.nodes)) fragment.append(node);
       // A newly loaded page is older than every loaded page, so it belongs
@@ -1216,19 +1255,19 @@
       log.scrollTop = log.scrollHeight - saved;
       // Cap what the DOM carries. Drop the page nearest the live window: the
       // reader is scrolling away from it, and recent context is still there.
-      while (history.pages.length > HISTORY_MAX) {
-        const page = history.pages.pop();
+      while (scrollBack.pages.length > HISTORY_MAX) {
+        const page = scrollBack.pages.pop();
         for (const node of page.nodes) node.remove();
       }
       if (!data.more) {
-        history.done = true;
+        scrollBack.done = true;
         historyTop.hidden = true;
       }
     } catch (err) {
       // Keep what is loaded; the sentinel is still in the page, so leaving and
       // re-entering it retries.
     } finally {
-      history.loading = false;
+      scrollBack.loading = false;
     }
   }
 
@@ -1416,7 +1455,7 @@
       // The record was cleared on purpose: there is nothing to scroll back to
       // in this chat, so the sentinel stays hidden until a reload asks again.
       resetHistory();
-      history.done = true;
+      scrollBack.done = true;
       historyTop.hidden = true;
       pendingNotes = [];
       clearSuggestions();
@@ -1482,6 +1521,49 @@
     pendingNotes = waiting;
   }
 
+  // -- switching chats ---------------------------------------------------- //
+
+  // The URL names the open chat, so reload, bookmark and back all work, and a
+  // link can point at one chat. Replaced rather than pushed when the page is
+  // only confirming the chat the server chose, so Back does not bounce.
+  function setUrlChat(id, push) {
+    const url = new URL(location.href);
+    if (id) url.searchParams.set("chat", id);
+    else url.searchParams.delete("chat");
+    const next = url.pathname + url.search + url.hash;
+    if (push) history.pushState({ chat: id }, "", next);
+    else history.replaceState({ chat: id }, "", next);
+  }
+
+  // Everything on screen belongs to the chat that is open, so a switch throws
+  // it away and asks the new chat for its transcript. Nothing is carried over:
+  // a turn, its suggestions and the scroll-back pages are all per chat.
+  function openChat(id, push = true) {
+    if (!id || id === currentChat) return;
+    currentChat = id;
+    chatGeneration += 1;
+    setUrlChat(id, push);
+    closeStream();
+    closing = false;
+    turn = null;
+    pendingNotes = [];
+    clearSuggestions();
+    resetHistory();
+    log.replaceChildren(historyTop);
+    setBusy(false);
+    showStop(false);
+    syncLatestBtn();
+    setState("loading", "busy");
+    restoreDraft();
+    loadEffort();
+    resync();
+  }
+
+  window.addEventListener("popstate", () => {
+    const id = new URLSearchParams(location.search).get("chat") || "";
+    if (id && id !== currentChat) openChat(id, false);
+  });
+
   // -- stream ------------------------------------------------------------- //
 
   function closeStream() {
@@ -1494,7 +1576,7 @@
   function openStream(since) {
     closeStream();
     lastSeq = since;
-    const source = new EventSource("/events?since=" + encodeURIComponent(since));
+    const source = new EventSource(chatUrl("/events?since=" + encodeURIComponent(since)));
     stream = source;
     for (const name of EVENTS) {
       source.addEventListener(name, (message) => {
@@ -1547,12 +1629,21 @@
     // idle) and the reset handler.
     if (busy) return;
     resyncing = true;
+    const generation = chatGeneration;
     setState("loading", "busy");
     try {
-      const response = await fetch("/transcript", { cache: "no-store" });
+      const response = await fetch(chatUrl("/transcript"), { cache: "no-store" });
       if (response.status === 401) return signedOut();
       if (!response.ok) throw new Error(response.status + " " + response.statusText);
       const data = await response.json();
+      // The chat was switched while this read was in flight: this answer is
+      // about the chat that is no longer open. Drop it and read again, so the
+      // page ends up on the chat that is on screen, not the previous one.
+      if (generation !== chatGeneration) {
+        resyncing = false;
+        resync();
+        return;
+      }
       // The oldest segment this response drew becomes the scroll-back cursor,
       // so the first scroll-up fetches only the segments older than these.
       historyCursor = typeof data.oldest_segment === "number"
@@ -1561,7 +1652,7 @@
       // no older page to scroll back to: hide the sentinel instead of offering
       // one that would draw messages already on screen.
       if (data.complete) {
-        history.done = true;
+        scrollBack.done = true;
         historyTop.hidden = true;
       }
       // Hold the reader's place through the redraw. A resync mid-stream (a
@@ -1601,7 +1692,8 @@
       setState("offline", "bad");
       scheduleResync();
     } finally {
-      resyncing = false;
+      // A stale read handed the work to the newer one, which owns the flag.
+      if (generation === chatGeneration) resyncing = false;
     }
   }
 
@@ -1673,7 +1765,7 @@
   }
 
   async function fetchStatus() {
-    const response = await fetch("/status", { cache: "no-store" });
+    const response = await fetch(chatUrl("/status"), { cache: "no-store" });
     if (!response.ok) throw new Error(response.status + " " + response.statusText);
     return response.json();
   }
@@ -1711,7 +1803,7 @@
 
   async function resetConversation() {
     try {
-      const response = await fetch("/reset", {
+      const response = await fetch(chatUrl("/reset"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: "{}",
@@ -2048,7 +2140,7 @@
     const images = [];
     const files = [];
     for (const item of pending) {
-      const response = await fetch("/upload", {
+      const response = await fetch(chatUrl("/upload"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ data: item.data, name: item.name }),
@@ -2084,7 +2176,7 @@
       hint("sending…");
     }
     try {
-      const response = await fetch("/turn", {
+      const response = await fetch(chatUrl("/turn"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -2147,7 +2239,7 @@
     stopBtn.disabled = true;
     hint("stopping…");
     try {
-      const response = await fetch("/stop", { method: "POST" });
+      const response = await fetch(chatUrl("/stop"), { method: "POST" });
       if (response.status === 401) return signedOut();
       if (!response.ok) {
         stopBtn.disabled = false;
@@ -2302,7 +2394,7 @@
 
   async function loadEffort() {
     try {
-      const response = await fetch("/reasoning", { cache: "no-store" });
+      const response = await fetch(chatUrl("/reasoning"), { cache: "no-store" });
       if (!response.ok) return;   // signed out; the page is going to /login
       const data = await response.json();
       // null would mean the server has no setting; sessions now start at low.
@@ -2324,7 +2416,7 @@
     // Applies to the next turn, so it is not blocked by one that is running.
     const wanted = EFFORTS[Number(effortBtn.value)] || DEFAULT_EFFORT;
     try {
-      const response = await fetch("/reasoning", {
+      const response = await fetch(chatUrl("/reasoning"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ effort: wanted }),
@@ -2407,12 +2499,31 @@
     }
   });
 
+  // The chat list decides which chat this page opens. The URL wins when it
+  // names one of the user's chats; otherwise the list's first chat (the most
+  // recently used one) does, and the URL is rewritten to name it.
+  async function startChats() {
+    await chatList.load();
+    if (currentChat && chatList.has(currentChat)) {
+      chatList.setActive(currentChat);
+    } else if (chatList.active) {
+      currentChat = chatList.active;
+      chatList.setActive(currentChat);
+      setUrlChat(currentChat, false);
+    }
+    // With no list (an old cached shell, or a server that could not answer),
+    // the URL is left alone and the server picks the chat itself.
+    restoreDraft();
+    loadEffort();
+    resync();
+  }
+
   // Usable immediately with the fallback, then reconciled with the server.
   applyCapabilities(DEFAULT_CAPABILITIES);
   renderEffort();
   loadEffort();
   loadMe();
-  loadCapabilities().finally(resync);
+  loadCapabilities().finally(startChats);
 
   // The worker only caches the shell, so the icon opens with the composer even
   // when the server is down. Registration is silent when the browser refuses:

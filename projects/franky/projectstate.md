@@ -23,6 +23,14 @@ Last updated: 2026-12-14
   - `scratch/` — local test rigs, gitignored, not tracked.
 - **Users:** `bin` is admin (`admin: true` in `.miniagent/users.json`,
   machine-local). `maxContext: 128000` set for `bin` (compaction at ~102k).
+- **Chats:** each user keeps a list of chats (`.miniagent/chats.json`); the
+  header's three-line button opens a drawer with new chat, rename
+  (double-click, saved per keystroke) and delete (the files stay on disk).
+  The open chat is `?chat=<id>`, and a pre-list transcript is adopted as the
+  user's first chat. One agent is built per chat on first use. A chat starts
+  with a random phrase and, after its first answer, a separate small model
+  call names it (`agent/titling.py`); a name the person typed is never
+  replaced.
 - **Docs:** `/doc/<path>` viewer + editor for `projects/` and `documents/`;
   `/view/<doc_id>` for uploads. Bare `/projects/...` and `/documents/...`
   paths in chat auto-link. In chat, a document (chip, Open, or a bare path)
@@ -73,4 +81,5 @@ Last updated: 2026-12-14
 | 2026-12-13 | Slash autocomplete, action cards, lightbox, back arrow | `d3d8ecc` |
 | 2026-12-14 | Doc viewer opens over the chat (overlay, shared `docview.js`, `/doc?meta=1`) | `statusUpdate/2026-12-14T16-18-doc-viewer-overlay-in-chat.md` |
 | 2026-12-14 | 40 MB upload caps, no page limit, HEIC, tag-based suggestion cards | `statusUpdate/2026-12-14T09-30-uploads-40mb-heic-and-tag-suggestions.md` |
+| 2026-12-14 | Multi-chat per user: `chats.py` index, `?chat=` on every route, drawer (`chatlist.js`) | `statusUpdate/2026-12-14T16-45-multi-chat-per-user.md` |
 

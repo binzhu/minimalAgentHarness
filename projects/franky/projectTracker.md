@@ -5,7 +5,7 @@ state and the shipped record, see `projectstate.md`. Status docs under
 `statusUpdate/` are the historical record — one per change, implementation
 detail. When something ships or priorities change, update this file.
 
-Last updated: 2026-12-13
+Last updated: 2026-12-14
 
 ## Open work
 
@@ -23,7 +23,6 @@ the open items exist in code yet.
 | 10 | Proactive memory writing (`knowledge_write` tool) | 4c — after 8 | 150–300 | item 8 | planning doc |
 | 4 | Gmail read + poll (OAuth, history-ID polling) | 5 | 350–500 | pip: google-api client; manual OAuth consent | planning doc |
 | 5 | Reminders + PWA notifications (in-page tier first) | 6 — builds on 4/cron | 250–400 | pywebpush+VAPID for push tier | planning doc |
-| 7 | Multi-chat sessions UI (switcher, per-chat views) | 7 — biggest, last | 500–900 | none | planning doc |
 | — | Browser credential prompt (sub-agent asks human; credential never touches model) | design done, unscheduled | 150–250 | none | `statusUpdate/2026-12-13T08-55-browser-credential-prompt-design.md` |
 | — | README tree diagram: two stale root entries (`websearch/`, `browseruse/`) | trivial | 2 lines | none | — |
 | — | Scratch rig imports: 10 rigs import pre-refactor module paths (local-only, gitignored) | optional | ~10 files | none | — |

@@ -35,7 +35,7 @@ from __future__ import annotations
 import threading
 import time
 from dataclasses import replace
-from typing import Any
+from typing import Any, Callable
 
 from ..agent.archive import Archive
 from ..agent.compaction import Compactor
@@ -102,7 +102,9 @@ class Session:
                  events: EventBus | None = None,
                  compactor: Compactor | None = None,
                  archive: Archive | None = None,
-                 reasoning_effort: str | None = None) -> None:
+                 reasoning_effort: str | None = None,
+                 on_turn: Callable[[], None] | None = None,
+                 on_first_turn: Callable[[str, str], None] | None = None) -> None:
         self.agent = agent
         self.conversation = conversation or Conversation(agent)
         # The harness logs doom-loop trips with the chat id; it does not know
@@ -143,6 +145,14 @@ class Session:
         # `high`). Setting it explicitly keeps the slider and the wire form
         # in agreement from the first turn.
         self.reasoning_effort: str | None = reasoning_effort or "low"
+        # Called when a turn is accepted, not when it ends. The server uses it
+        # to move the chat to the top of the user's list; a session on its own
+        # (a test, a script) simply has nothing to report to.
+        self._on_turn = on_turn
+        # Called with (question, answer) after the chat's first finished
+        # answer, on its own thread. The server names the chat from it; the
+        # session knows nothing about names, chat ids or storage.
+        self._on_first_turn = on_first_turn
         # Where the running turn's messages start. A client that opens the page
         # mid-turn gets the transcript *without* that turn and replays it whole
         # from `_turn_seq`, so the user message is not shown twice.
@@ -330,6 +340,11 @@ class Session:
             self._busy = True
             self._turn_seq = self.events.seq
             self._turn_msg_start = len(self.agent.messages)
+        if self._on_turn is not None:
+            try:
+                self._on_turn()
+            except Exception:  # noqa: BLE001 - bookkeeping must not fail a turn
+                pass
         threading.Thread(target=self._turn, args=(text, images, files),
                          name="turn", daemon=True).start()
         return {"ok": True, "seq": self._turn_seq}
@@ -449,6 +464,47 @@ class Session:
             with self._lock:
                 self._compacting = False
                 self._idle.notify_all()
+
+        # The chat has an answer to be named after, so ask (off this thread: a
+        # naming call must not delay the next turn). Only the first turn does
+        # this — a later turn says nothing new about what the chat is for.
+        self._name_first_turn(text, kept=kept and stop_reason == "final_answer")
+
+    def _name_first_turn(self, question: str, kept: bool) -> None:
+        """Give the server the first exchange, once, if a namer is wired.
+
+        `kept` says the turn ended on a real answer; a failed or stopped first
+        turn has nothing worth naming the chat after, and the placeholder name
+        simply stays.
+        """
+        if self._on_first_turn is None or not kept:
+            return
+        with self._lock:
+            record = active_window(self.agent.messages)
+            answers = [message for message in record
+                       if message.get("role") == "assistant"
+                       and not message.get("failed")
+                       and isinstance(message.get("content"), str)
+                       and message.get("content", "").strip()]
+            asked = [message for message in record
+                     if message.get("role") == "user"]
+            # More than one question means this is not the first turn any more
+            # — a reload, or two tabs, can start a second turn before the
+            # first one names the chat.
+            if len(asked) != 1 or not answers:
+                return
+            answer = answers[-1]["content"]
+        threading.Thread(
+            target=self._run_namer, args=(question, answer),
+            name="chat-title", daemon=True,
+        ).start()
+
+    def _run_namer(self, question: str, answer: str) -> None:
+        try:
+            self._on_first_turn(question, answer)  # type: ignore[misc]
+        except Exception as exc:  # noqa: BLE001 - naming is best effort
+            log(f"title: {self._where()} could not name the chat: "
+                f"{type(exc).__name__}: {exc}")
 
     def say(self, text: str, stop_reason: str = "scheduled") -> dict:
         """Append a message as the agent, without running a turn.

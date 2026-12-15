@@ -49,6 +49,7 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from . import oauth
 from ..agent.app import BuiltAgent, build_agent
+from .chats import ChatIndex, MAX_TITLE, owner_of
 from ..agent.archive import Archive
 from ..attachments import (
     DOC_MODES,
@@ -60,6 +61,7 @@ from ..attachments import (
 )
 from ..attachments.limits import MAX_TEXT_BYTES
 from ..agent.compaction import DEFAULT_CONTEXT_TOKENS, Compactor
+from ..agent.titling import suggest_title
 from ..config import (
     KNOWN_PROVIDERS,
     PROJECT_ROOT,
@@ -142,6 +144,8 @@ WEB_ASSETS = {
     "/view.js": ("view.js", "text/javascript; charset=utf-8"),
     # The viewer core both /view and the chat overlay draw through.
     "/docview.js": ("docview.js", "text/javascript; charset=utf-8"),
+    # The chat list drawer: which chats this user has, and their names.
+    "/chatlist.js": ("chatlist.js", "text/javascript; charset=utf-8"),
     # The installed-app trio. The manifest and icons are what make the page
     # installable; `sw.js` is served from the root so its scope is the whole
     # site (a worker under `/icons/` would only control that folder).
@@ -206,6 +210,23 @@ class ChatRegistry:
     def add(self, chat_id: str, chat: Chat) -> None:
         with self._lock:
             self._chats[chat_id] = chat
+
+    def peek(self, chat_id: str) -> Chat | None:
+        """The chat if this process already built it, without building it."""
+        with self._lock:
+            return self._chats.get(chat_id)
+
+    def drop(self, chat_id: str) -> None:
+        """Forget a chat the user deleted, and hang up on anyone watching it.
+
+        Its files stay on disk (the list only hides it), so this releases the
+        agent and stops its stream; nothing is read back from it.
+        """
+        with self._lock:
+            chat = self._chats.pop(chat_id, None)
+        if chat is not None:
+            chat.session.begin_shutdown()
+            chat.session.events.close_subscribers()
 
     def get(self, chat_id: str) -> Chat:
         with self._lock:
@@ -282,6 +303,7 @@ class _Server(ThreadingHTTPServer):
     allow_reuse_address = True
 
     chats: ChatRegistry
+    chats_index: ChatIndex
     users: UserStore
     logins: LoginStore
     token: str
@@ -338,11 +360,41 @@ class Handler(BaseHTTPRequestHandler):
 
     @property
     def chat(self) -> Chat:
-        """The signed-in user's conversation; only reached after a check."""
+        """The chat this request acts on; only reached after a check."""
         who = self._identity()
         if who is None:  # pragma: no cover - every route checks first
             raise RuntimeError("no identity for this request")
-        return self.server.chats.get(who["id"])  # type: ignore[attr-defined]
+        return self.server.chats.get(self._chat_id(who["id"]))  # type: ignore[attr-defined]
+
+    def _chat_id(self, user_id: str) -> str:
+        """Which of this user's chats the request means.
+
+        The chat is named by the `chat` query parameter, so one user can keep
+        several chats open in several tabs and a reload lands back in the same
+        one. An unknown or missing id falls back to the most recently used
+        chat, which is what the page gets on a fresh visit. A chat id from
+        another user is never looked up: only this user's list is consulted.
+        """
+        wanted = self._wanted_chat()
+        entries = self.server.chats_index.list(user_id)  # type: ignore[attr-defined]
+        if wanted and any(entry["id"] == wanted for entry in entries):
+            return wanted
+        return entries[0]["id"]
+
+    def _wanted_chat(self) -> str | None:
+        """The `chat` query value, or None when the request names no chat.
+
+        `parse_qs` drops a blank value, so `?chat=` and `?chat` both arrive as
+        an empty list — and every request without a chat (the page's first
+        `/status`, a bare `/transcript`) has no key at all. Reading `[0]`
+        unchecked crashed those requests.
+        """
+        try:
+            values = parse_qs(urlsplit(self.path).query).get("chat") or []
+        except ValueError:
+            return None
+        wanted = (values[0] if values else "").strip().lower()
+        return wanted or None
 
     @property
     def session(self) -> Session:
@@ -816,6 +868,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, capabilities())
         if url.path == "/transcript":
             return self._json(200, self.session.transcript())
+        if url.path == "/chats":
+            return self._chat_list()
         if url.path == "/history":
             return self._history(url.query)
         if url.path == "/status":
@@ -1122,6 +1176,16 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _chat_list(self) -> None:
+        """This user's chats, most recently used first.
+
+        Reading the list is also how a user gets their first chat: the index
+        adopts an old transcript, or starts a new chat, when the list is empty.
+        """
+        who = self._identity() or {}
+        entries = self.server.chats_index.list(who["id"])  # type: ignore[attr-defined]
+        self._json(200, {"chats": entries, "active": entries[0]["id"]})
+
     def _history(self, query: str) -> None:
         """Whole archived segments, newest first, for the page's scroll-back.
 
@@ -1229,6 +1293,52 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(413, {"error": "too_large", "message": str(exc)})
         if body is None:
             return self._json(400, {"error": "bad_json"})
+
+        if route == "/chats":
+            # A new chat starts empty and is named by a random phrase; the
+            # page switches to it. The agent behind it is built on first use,
+            # so making one is a line in the index, not a session.
+            who = self._identity() or {}
+            entry = self.server.chats_index.create(who["id"])  # type: ignore[attr-defined]
+            return self._json(201, {"ok": True, "chat": entry})
+
+        if route == "/chats/title":
+            # Sent on every keystroke while a title is being edited, so the
+            # answer stays small and the write is a whole-file rewrite of a
+            # short list.
+            title = body.get("title")
+            if not isinstance(title, str):
+                return self._json(400, {"error": "bad_title",
+                                        "message": "title must be a string"})
+            entry = self.server.chats_index.rename(  # type: ignore[attr-defined]
+                (self._identity() or {})["id"],
+                str(body.get("chat") or ""),
+                title[:MAX_TITLE],
+            )
+            if entry is None:
+                return self._json(404, {"error": "unknown_chat"})
+            return self._json(200, {"ok": True, "chat": entry})
+
+        if route == "/chats/delete":
+            # The chat leaves the list; its transcript, uploads and archive
+            # stay on disk. A turn in progress is protected the same way a
+            # take-over is: it finishes, then the chat can go.
+            who = self._identity() or {}
+            chat_id = str(body.get("chat") or "")
+            if self.server.chats_index.get(who["id"], chat_id) is None:  # type: ignore[attr-defined]
+                return self._json(404, {"error": "unknown_chat"})
+            # The main chat is persistent: it stays in the list, and only the
+            # side chats can be deleted.
+            if self.server.chats_index.is_main(who["id"], chat_id):  # type: ignore[attr-defined]
+                return self._json(403, {"error": "main_chat",
+                                        "message": "the main chat cannot be deleted"})
+            existing = self.server.chats.peek(chat_id)  # type: ignore[attr-defined]
+            if existing is not None and existing.session.busy:
+                return self._json(409, {"ok": False, "reason": "busy",
+                                        "message": "turn in progress, please wait"})
+            self.server.chats_index.remove(who["id"], chat_id)  # type: ignore[attr-defined]
+            self.server.chats.drop(chat_id)  # type: ignore[attr-defined]
+            return self._json(200, {"ok": True, "chat": chat_id})
 
         if route == "/upload":
             # Not tied to a lease: an upload is inert until a turn names it, so
@@ -1390,6 +1500,16 @@ class Handler(BaseHTTPRequestHandler):
         self._json(404, {"error": "not_found", "path": route})
 
 
+def _legacy_transcript(directory: Path):
+    """A probe the chat index uses: does this user have an old transcript?
+
+    Before chats became a list, one account owned one conversation whose file
+    was named after the account. That file becomes the account's first chat.
+    """
+    store = FileTranscriptStore(directory)
+    return lambda user_id: store.path(user_id).exists()
+
+
 def make_server(
     chats: ChatRegistry,
     host: str = "127.0.0.1",
@@ -1400,9 +1520,17 @@ def make_server(
     logins: LoginStore | None = None,
     google: oauth.Client | None = None,
     secure_cookies: bool | None = None,
+    chats_index: ChatIndex | None = None,
 ) -> _Server:
     httpd = _Server((host, port), Handler)
     httpd.chats = chats
+    # Which chats each user has, and what they are called. Created here too so
+    # a caller that only wants a server (a test, `make_server` directly) still
+    # gets one, with the same transcript probe the real server uses.
+    httpd.chats_index = chats_index or ChatIndex(
+        RUNTIME_DIR / "chats.json",
+        legacy=_legacy_transcript(RUNTIME_DIR / "transcripts"),
+    )
     httpd.users = users or UserStore(RUNTIME_DIR / "users.json")
     httpd.logins = logins or LoginStore(RUNTIME_DIR / "sessions.json")
     httpd.token = token or secrets.token_urlsafe(32)
@@ -1625,6 +1753,15 @@ def main(argv: list[str] | None = None) -> int:
     # the first time that user's chat is built. `make_server` gets this same
     # store, so an OAuth callback's upsert is seen by the next chat.
     users = UserStore(runtime.dir / "users.json", seed=[] if google else None)
+    # Which chats each user has. A user with a transcript from before this
+    # file existed gets it as their first chat, so nobody's history is left
+    # unlisted on disk; `list` is what makes that happen, once per user.
+    chats_index = ChatIndex(runtime.dir / "chats.json",
+                            legacy=_legacy_transcript(runtime.dir / "transcripts"))
+    # The operator's chat is built below, before any page asks for it, so its
+    # id goes into the list now: otherwise the first request finds no chat and
+    # makes a second, empty one beside the running session.
+    chats_index.ensure("default", "default")
 
     def context_budget(chat_id: str, provider) -> tuple[int, str]:
         """The window this user's session plans against, and where it came from.
@@ -1655,23 +1792,27 @@ def main(argv: list[str] | None = None) -> int:
         return args.context_tokens, "server default"
 
     def make_chat(chat_id: str, seeded: BuiltAgent | None = None) -> Chat:
-        """Build one user's agent, conversation and uploads.
+        """Build one chat's agent, conversation and uploads.
 
-        A fresh `build_agent` per user is what keeps the conversations apart:
+        A fresh `build_agent` per chat is what keeps the conversations apart:
         `Agent.messages` is the conversation, so sharing an agent would share
         the transcript. The operator reuses the agent built above.
         """
         source = seeded if seeded is not None else build_agent(**agent_kwargs)
         agent = source.agent
-        # One uploads directory per conversation, so an id from one user is
-        # not even a filename in another's.
+        # The chat id names its owner: `alice` for a chat that predates the
+        # list, `alice/3f9a1c2b` for one made since. Everything that is per
+        # person (context budget, reasoning level) reads the owner.
+        user_id = owner_of(chat_id)
+        # One uploads directory per chat, so an id from one user is not even a
+        # filename in another's.
         uploads = UploadStore(runtime.dir / "uploads" / chat_id)
         # The transcript holds references; the harness asks the store for bytes
         # only while building a request, where base64 is unavoidable.
         agent.image_data = uploads.data_url
         agent.document_parts = uploads.document_parts
         conversation = Conversation(agent, chat_id, transcripts)
-        limit, why = context_budget(chat_id, agent.provider)
+        limit, why = context_budget(user_id, agent.provider)
         # The archive belongs to the user, not to the chat id, and lives in the
         # tracked `memory/` folder so it can be read and grepped beside the
         # hand-written notes. A segment is split only when it would be more
@@ -1700,10 +1841,24 @@ def main(argv: list[str] | None = None) -> int:
         # which overrides the code default (Session's `low`). Same shape as
         # the context budget above: users.json is read at chat build, so an
         # operator edit applies when that user's chat is next (re)built.
-        effort = (users.get(chat_id) or {}).get("reasoning_effort") \
+        effort = (users.get(user_id) or {}).get("reasoning_effort") \
             or local.server.reasoning_effort
+        def name_first_chat(question: str, answer: str) -> None:
+            """Name a chat after its first answer, on the session's own thread.
+
+            The namer gets the model and the exchange and nothing else: no
+            tools, no history. A title that cannot be made leaves the random
+            placeholder in place, which is the name the chat already has.
+            """
+            title = suggest_title(agent.provider, question, answer)
+            if title:
+                chats_index.auto_title(user_id, chat_id, title)
+
         session = Session(agent, conversation=conversation, compactor=compactor,
-                          archive=archive, reasoning_effort=effort)
+                          archive=archive, reasoning_effort=effort,
+                          # Use moves the chat to the top of the list.
+                          on_turn=lambda: chats_index.touch(user_id, chat_id),
+                          on_first_turn=name_first_chat)
         # Keep the bytes the record still names and drop what a previous run
         # left behind. The record is the live window, the newest sealed segment
         # in the transcript file, and every older segment in the archive: an
@@ -1729,7 +1884,7 @@ def main(argv: list[str] | None = None) -> int:
         httpd = make_server(chats, args.host, args.port, verbose=args.verbose,
                             users=users,
                             logins=LoginStore(runtime.dir / "sessions.json"),
-                            google=google)
+                            google=google, chats_index=chats_index)
     except OSError as exc:
         print(f"error: cannot bind {args.host}:{args.port}: {exc}", file=sys.stderr)
         lock.close()
@@ -1785,9 +1940,12 @@ def main(argv: list[str] | None = None) -> int:
     # minutes" into "did we just cross 09:00", so the ticker is here rather
     # than in cron(8): it already has the sessions, and nobody has to log in
     # as a user to reach one.
+    # A scheduled job names a user; its reply lands in the chat that user used
+    # last, the same one their page opens.
     cron = Cron(Path(args.workspace) / "cron" / "task.json",
                 runtime.dir / "cron-state.json", chats, httpd.users,
-                operator=cron_agent)
+                operator=cron_agent,
+                chat_id_of=lambda user_id: chats_index.list(user_id)[0]["id"])
     cron.start()
 
     stopping = {"count": 0}
