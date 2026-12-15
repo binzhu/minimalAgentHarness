@@ -14,7 +14,7 @@ import unittest
 from datetime import date, timedelta
 from pathlib import Path
 
-from miniagent.gmail.api import GmailError, HistoryExpired
+from miniagent.gmail.api import GmailError, HistoryExpired, MessageNotFound
 from miniagent.gmail.auth import GmailTokenStore
 from miniagent.server.oauth import Client
 from miniagent.gmail.clean import clean_text, html_to_text, strip_quoted
@@ -231,6 +231,7 @@ class FakeClient:
         self.history_response: dict = {"history": []}
         self.expired = False
         self.fetch_error = False
+        self.missing: set[str] = set()
         self.history_calls = 0
         self.list_calls = 0
 
@@ -250,6 +251,8 @@ class FakeClient:
     def get_message(self, message_id: str) -> dict:
         if self.fetch_error:
             raise GmailError("temporary network error")
+        if message_id in self.missing:
+            raise MessageNotFound("Gmail answered 404: Requested entity was not found.")
         return self.messages[message_id]
 
 
@@ -438,6 +441,33 @@ class ServiceTest(unittest.TestCase):
         self.assertTrue(self.state.is_processed("m1"))
         self.assertEqual(self.state.history_id, "107")
         self.assertEqual(len(triager.calls), 1)
+
+    def test_missing_message_is_skipped_and_cursor_advances(self) -> None:
+        """A 404 message is gone for good: drop it, do not stall the poll.
+
+        Regression: a deleted message answered 404 forever, and because the
+        fetch handler aborted the batch, the cursor never moved — every new
+        message behind the dead one was stuck until a restart re-baselined.
+        """
+        triager = FakeTriager(outcome())
+        service = self._service(triager)
+        self.state.set_history_id("100")
+        self.client.missing.add("m1")
+        self.client.history_response = {"history": [{"id": "108", "messagesAdded": [
+            {"message": {"id": "m1", "labelIds": ["INBOX"]}}]}]}
+        handled = service.run_once(today=self.TODAY)
+        self.assertEqual(handled, 0)
+        self.assertTrue(self.state.is_processed("m1"))
+        self.assertEqual(self.state.history_id, "108")
+        self.assertEqual(triager.calls, [])
+        self.assertTrue(any("is gone" in line for line in self.logs), self.logs)
+
+        # The next poll must not retry the dead message.
+        self.client.missing.clear()
+        service.run_once(today=self.TODAY)
+        self.assertEqual(self.client.history_calls, 2)
+        self.assertEqual(triager.calls, [])
+        self.assertFalse(any("cannot fetch m1" in line for line in self.logs), self.logs)
 
     def test_notifier_queues_when_chat_busy_and_flushes_later(self) -> None:
         self.state.set_history_id("100")

@@ -82,31 +82,31 @@ def stamp(year: int, month: int, day: int, hour: int, minute: int = 0) -> float:
 class CronTest(unittest.TestCase):
     def setUp(self) -> None:
         self.dir = Path(tempfile.mkdtemp())
-        self.cron_dir = self.dir / "cron"
-        self.cron_dir.mkdir()
+        self.users_root = self.dir / "users"
+        self.users_root.mkdir()
         self.state_path = self.dir / "cron-state.json"
         self.logs: list[str] = []
         self.chats = Chats()
         self.operator = Operator()
         self.push = Push()
         self.cron = Cron(
-            self.cron_dir, self.state_path, self.chats, Users(),
+            self.users_root, self.state_path, self.chats, Users(),
             operator=self.operator, chat_id_of=lambda user_id: user_id,
             push=self.push, log=self.logs.append,
         )
         self._write({"interval": "30m", "tasks": []})
 
     def _write(self, payload: dict, user: str = "alice") -> None:
-        folder = self.cron_dir / user
+        folder = self.users_root / user / "cron"
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "task.json").write_text(json.dumps(payload), encoding="utf-8")
 
     def _tasks(self, user: str = "alice") -> list[dict]:
-        path = self.cron_dir / user / "task.json"
+        path = self.users_root / user / "cron" / "task.json"
         return json.loads(path.read_text(encoding="utf-8"))["tasks"]
 
     def _queue(self, user: str = "alice") -> list[dict]:
-        path = self.cron_dir / user / "queue.json"
+        path = self.users_root / user / "cron" / "queue.json"
         if not path.exists():
             return []
         return json.loads(path.read_text(encoding="utf-8"))["jobs"]
@@ -151,7 +151,7 @@ class CronTest(unittest.TestCase):
         self.state_path.write_text(
             json.dumps({"version": 1, "last_tick": persisted}), encoding="utf-8")
         restarted = Cron(
-            self.cron_dir, self.state_path, self.chats, Users(),
+            self.users_root, self.state_path, self.chats, Users(),
             operator=self.operator, chat_id_of=lambda user_id: user_id,
             push=self.push, log=self.logs.append,
         )
@@ -176,7 +176,7 @@ class CronTest(unittest.TestCase):
             json.dumps({"version": 1, "last_tick": now - 7 * 86400}),
             encoding="utf-8")
         restarted = Cron(
-            self.cron_dir, self.state_path, self.chats, Users(),
+            self.users_root, self.state_path, self.chats, Users(),
             operator=self.operator, chat_id_of=lambda user_id: user_id,
             push=self.push, log=self.logs.append,
         )
@@ -293,8 +293,8 @@ class CronTest(unittest.TestCase):
         self.assertEqual(len(self._queue("bob")), 1)
         self.assertEqual(len(self._tasks("alice")), 1)
         self.assertEqual(len(self._tasks("bob")), 1)
-        self.assertFalse((self.cron_dir / "queue.json").exists())
-        self.assertFalse((self.cron_dir / "task.json").exists())
+        self.assertFalse((self.users_root / "queue.json").exists())
+        self.assertFalse((self.users_root / "task.json").exists())
 
         self.operator.fail = False
         self._tick(stamp(2026, 12, 15, 9, 31))

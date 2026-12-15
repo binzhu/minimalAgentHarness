@@ -17,7 +17,7 @@ There are two doors. The browser signs in with a cookie identifying one user,
 and that user gets a `Session` of their own and therefore a conversation of
 their own; the login page is a dummy picker until Google OAuth replaces it.
 `agentctl` uses the bearer token minted at startup and written to
-`.miniagent/server.json`, acting as the operator's `default` conversation. The
+`.miniagent/server.json`, acting as the operator's conversation. The
 token covers the whole surface, `run_python` included: the tools execute
 arbitrary code in this workspace, so it is not decoration. Cookies are the
 weaker credential by nature, so the server also answers only to `Host` names it
@@ -1081,10 +1081,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True,
                                     "reasoning_effort": self.session.reasoning_effort})
         if url.path == "/push/vapid-public-key":
-            # The page subscribes with this, so the key is never baked into a
-            # cached shell; regenerating it invalidates old subscriptions, which
-            # the 404/410 prune cleans up.
-            key = self.server.push_sender.public_key()  # type: ignore[attr-defined]
+            # The page subscribes with this user's key, so it is never baked
+            # into a cached shell; regenerating it invalidates old
+            # subscriptions, which the 404/410 prune cleans up.
+            who = self._identity() or {}
+            key = self.server.push_sender.public_key(who["id"])  # type: ignore[attr-defined]
             if not key:
                 return self._json(503, {"error": "push_unavailable",
                                         "message": "no VAPID public key"})
@@ -1767,9 +1768,8 @@ def make_server(
     )
     httpd.users = users or UserStore(USERS_PATH)
     httpd.logins = logins or LoginStore(RUNTIME_DIR / "sessions.json")
-    httpd.pushes = pushes or PushStore(RUNTIME_DIR / "push.json")
-    httpd.push_sender = push_sender or PushSender(httpd.pushes,
-                                                  RUNTIME_DIR / "vapid.json")
+    httpd.pushes = pushes or PushStore(data.root)
+    httpd.push_sender = push_sender or PushSender(httpd.pushes)
     httpd.token = token or secrets.token_urlsafe(32)
     httpd.verbose = verbose
     httpd.google = google
@@ -2109,8 +2109,6 @@ def main(argv: list[str] | None = None) -> int:
     # one token per signed-in user under `users/<user>/gmail/`. Old files in
     # `.miniagent/gmail/` and single-mailbox files move into that layout once.
     legacy_gmail_user = settings.gmail.user or OPERATOR_ID
-    if legacy_gmail_user == "default":
-        legacy_gmail_user = OPERATOR_ID
     gmail_redirect = (settings.gmail.redirect
                       or (google.origin + GMAIL_STATE_PATH if google else None))
     gmail_client = None
@@ -2194,7 +2192,7 @@ def main(argv: list[str] | None = None) -> int:
         return (chats_index.main_id(user_id)
                 or chats_index.list(user_id)[0]["id"])
 
-    cron = Cron(Path(args.workspace) / "cron",
+    cron = Cron(userdata.root,
                 runtime.dir / "cron-state.json", chats, httpd.users,
                 operator=cron_agent,
                 chat_id_of=main_chat_id,
@@ -2215,8 +2213,7 @@ def main(argv: list[str] | None = None) -> int:
         def build_email_service(user_id: str) -> EmailService:
             tokens = gmail_accounts.store(user_id)
             state = GmailState(gmail_accounts.state_path(user_id))
-            schedule_path = (Path(args.workspace) / "cron" / user_id
-                             / "task.json")
+            schedule_path = userdata.cron(user_id) / "task.json"
             triager = EmailTriager(
                 provider_factory=provider_factory,
                 workspace=Path(args.workspace),

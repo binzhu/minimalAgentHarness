@@ -21,8 +21,8 @@ Last updated: 2026-12-14
   - `agents/<name>/` — per-agent prompt folders: `system_prompt.md`,
     `agent.json` (prompt, max_steps, tools), `worklog/` for sub-agent runs.
   - `scratch/` — local test rigs, gitignored, not tracked.
-- **Users:** `bin` is admin (`admin: true` in `.miniagent/users.json`,
-  machine-local). `maxContext: 128000` set for `bin` (compaction at ~102k).
+- **Users:** `binzhu` is admin (`admin: true` in `.miniagent/users.json`,
+  machine-local). `maxContext: 128000` set for `binzhu` (compaction at ~102k).
 - **Chats:** each user keeps a list of chats (`.miniagent/chats.json`); the
   header's three-line button opens a drawer with new chat, rename
   (double-click, saved per keystroke) and delete (the files stay on disk).

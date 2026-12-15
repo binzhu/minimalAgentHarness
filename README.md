@@ -34,7 +34,7 @@ miniagent/
 │   └── oauth.py     # Google sign-in, authorization-code flow
 ├── config.py        # loads prompts, tool schemas and machine settings
 ├── log.py           # one line per event, to the terminal or a file
-├── schedule.py      # atomic read/add/update/remove for cron/<user>/task.json
+├── schedule.py      # atomic read/add/update/remove for users/<user>/cron/task.json
 ├── gmail/           # watch one Gmail mailbox and triage new mail
 │   ├── auth.py      #   one mailbox OAuth token file, separate from sign-in
 │   ├── accounts.py  #   per-user tokens in users/<user>/gmail/token.json
@@ -84,11 +84,7 @@ agents/                      # one folder per agent: profile, policy and worklog
     ├── system_prompt.md
     └── worklog/<user>/      # one JSONL file per run (gitignored)
 cron/
-├── sample.task.json         # committed example schedule shape
-└── <user>/                  # one folder per user (gitignored)
-    ├── task.json            # that user's live schedule
-    └── queue.json           # that user's undeliverable jobs
-└── queue.json               # undeliverable jobs for failure_mode: queue (gitignored)
+└── sample.task.json         # committed example schedule shape (live files are in users/<user>/cron/)
 tools/
 ├── tls-dev/                 # throwaway local-CA rig (retired)
 ├── websearch/               # the web_search tool: one interface, one file per provider
@@ -299,9 +295,9 @@ Notes for the family:
 - **Android/desktop:** Chrome and Edge work in any tab, but push needs a
   secure context, so plain `http://<lan-ip>:8765` will not do — put HTTPS in
   front of the server (see the proxy section above).
-- The server generates its VAPID keys on first run into
-  `.miniagent/vapid.json`; subscriptions live in `.miniagent/push.json`. Both
-  are local state — deleting them just means re-subscribing the devices.
+- Each user has a VAPID key in `users/<user>/push/vapid.json` and subscriptions
+  in `users/<user>/push/subscriptions.json`. Both are local state — deleting
+  them just means re-subscribing the devices.
 - Sending needs the `pywebpush` package (`pip install -r requirements.txt`);
   without it, the server logs the send failure and everything else works.
 
@@ -365,7 +361,7 @@ A task can also carry these optional fields:
   already due still fires on the next tick, so downtime and late-added tasks
   are not lost).
 - `push: false`: deliver the chat message without a phone notification.
-- `failure_mode: "queue"`: keep an undeliverable job in `cron/<user>/queue.json` and
+- `failure_mode: "queue"`: keep an undeliverable job in `users/<user>/cron/queue.json` and
   retry on later ticks, up to 3 attempts and 24 hours. The default `ignore` is
   the old best effort.
 
@@ -471,8 +467,8 @@ Starting the server again resumes them:
 
 ```
 $ python3 agentctl.py restart
-resumed bin: 431 messages (context 24) from /…/users/bin/transcripts/bin.json
-context: bin maxContext 16,384: compacting at 13,107 of 16,384 tokens (exact: qwen4)
+resumed binzhu: 431 messages (context 24) from /…/users/binzhu/transcripts/binzhu.json
+context: binzhu maxContext 16,384: compacting at 13,107 of 16,384 tokens (exact: qwen4)
 ```
 
 `/reset` is the only thing that clears the transcript: it empties the file and
@@ -506,9 +502,11 @@ users/alice/                 # created on first sign-in; whole tree gitignored
 ├── transcripts/alice.json   # newest segment + live window
 ├── uploads/                 # uploaded files per chat
 ├── chats.json               # this user's chat list
-└── gmail/                   # token.json and state.json when connected
+├── gmail/                   # token.json and state.json when connected
+├── cron/                    # task.json and queue.json for this user's schedule
+└── push/                    # subscriptions.json and vapid.json for notifications
 
-.miniagent/                  # shared runtime: sessions, push, logs, pid
+.miniagent/                  # shared runtime: sessions, logs, pid
 └── sessions.json            # cookie token → user id, mode 0600
 
 config/users.json            # who may sign in (seeded with Alice and Bob
@@ -673,8 +671,8 @@ still over the trigger after a summary, the line says so too: the window is too
 small for the system prompt, the summary and one turn.
 
 Every line in `server.log` that this code writes starts with the date and time,
-and every turn says what compaction did with it: `compaction: bin not needed
-(5,161 of 13,107 tokens, 39% of 16,384)` or `compaction: bin starting (...)`, then
+and every turn says what compaction did with it: `compaction: binzhu not needed
+(5,161 of 13,107 tokens, 39% of 16,384)` or `compaction: binzhu starting (...)`, then
 `compacted: ...`. `agentctl.py restart --verbose` adds the numbers behind those
 lines: the cut index, how many messages stayed in the window, the summary size,
 the time the call took, and the record's size.
@@ -803,7 +801,7 @@ Useful flags: `--max-steps` (budget), `--workspace` (tool sandbox root),
 ### Configuration files
 
 All settings for server functions live in `config/server.json`. `config/README.md`
-documents every section and field. The live schedule still lives in `cron/`:
+documents every section and field. The live schedule lives in `users/<user>/cron/`:
 
 | File | What it is | Why it is a file |
 | --- | --- | --- |
@@ -816,7 +814,7 @@ documents every section and field. The live schedule still lives in `cron/`:
 | `agents/<agent>/system_prompt.md` | a sub-agent's policy (browser, coding_agent, cron, email_triager) | describes a capability, not one deployment's persona, so it is committed |
 | `agents/<agent>/worklog/` | the full context of each sub-agent run, one JSONL file per run | holds page text, code and test output that must not enter the chat; local to one deployment |
 | `tools.json` | name, description, parameters for each tool | this is the JSON the model reads when choosing |
-| `cron/sample.task.json` | a generic example schedule | the live schedules are personal and stay in `cron/<user>/task.json` (gitignored) |
+| `cron/sample.task.json` | a generic example schedule | the live schedules are personal and stay in `users/<user>/cron/task.json` (gitignored) |
 
 The prompt and tool files are loaded at startup and passed explicitly into
 `Agent` / `build_toolbox`. A missing, empty, or malformed file is a **startup
@@ -829,7 +827,7 @@ Start machine-local copies from the templates:
 cp config/sample.server.json config/server.json
 chmod 600 config/server.json
 cp agents/franky/sample.system_prompt.md agents/franky/system_prompt.md
-mkdir -p cron/<user> && cp cron/sample.task.json cron/<user>/task.json
+mkdir -p users/<user>/cron && cp cron/sample.task.json users/<user>/cron/task.json
 ```
 
 The profile is required: `agents/<agent>/agent.json` must exist, and its
@@ -842,8 +840,8 @@ optional: without it the server stays on `127.0.0.1:8765` and points at
 `http://localhost:11434/v1`. A malformed `server.json` is a startup error, so a
 typo is never silently ignored.
 
-The live `cron/<user>/task.json` files are gitignored for the same reason; `cron/sample.task.json`
-is the committed shape.
+The live `users/<user>/cron/task.json` files are gitignored with the rest of
+`users/`; `cron/sample.task.json` is the committed shape.
 
 ```bash
 python3 main.py --system-prompt /tmp/strict.md "..."

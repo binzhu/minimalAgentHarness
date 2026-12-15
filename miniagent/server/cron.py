@@ -27,7 +27,7 @@ Three task fields change what happens around that rule:
 * `push: false` delivers the message into the chat without ringing the phone
   (an event reminder is a chat message only). The default is `true`.
 * `failure_mode: "queue"` keeps a job that could not be delivered in
-  `cron/<user>/queue.json` and retries it on the next ticks, up to 3 attempts
+  `users/<user>/cron/queue.json` and retries it on the next ticks, up to 3 attempts
   and 24 hours; the default, `ignore`, is the old best effort.
 
 The rest is best effort by design:
@@ -36,15 +36,15 @@ The rest is best effort by design:
 * downtime IS replayed for tasks that fell due within the last 24 hours
   (see `CRON_MAX_CATCHUP`): the first tick after a restart fires each
   missed task once, late,
-* a broken `cron/<user>/task.json` is logged and skipped — the window still
+* a broken `users/<user>/cron/task.json` is logged and skipped — the window still
   advances, so fixing the file does not release a backlog,
 * a task whose model call fails sends nothing and is logged; the next tick is
   a fresh chance.
 
-Each user has `cron/<user>/task.json` and `cron/<user>/queue.json`. All files
-are re-read every tick, so editing tasks or the interval needs no restart.
-They are gitignored because the schedule is personal; `cron/sample.task.json`
-is the committed example.
+Each user has `users/<user>/cron/task.json` and `users/<user>/cron/queue.json`.
+All files are re-read every tick, so editing tasks or the interval needs no
+restart. They are gitignored with the rest of `users/` because the schedule is
+personal; `cron/sample.task.json` is the committed example.
 """
 
 from __future__ import annotations
@@ -210,12 +210,12 @@ class Cron:
     before every job, so it has a prompt and the tools and nothing else.
     """
 
-    def __init__(self, tasks_path: Path | str, state_path: Path | str,
+    def __init__(self, users_root: Path | str, state_path: Path | str,
                  chats: Any, users: Any, operator: Any = None,
                  log: Callable[[str], None] | None = None,
                  chat_id_of: Callable[[str], str] | None = None,
                  push: Any = None) -> None:
-        self.cron_dir = Path(tasks_path)
+        self.users_root = Path(users_root)
         self.state_path = Path(state_path)
         self.chats = chats
         self.users = users
@@ -280,19 +280,20 @@ class Cron:
         return self._interval
 
     def _tasks_path(self, user_id: str) -> Path:
-        return self.cron_dir / user_id / "task.json"
+        return self.users_root / user_id / "cron" / "task.json"
 
     def _queue_path(self, user_id: str) -> Path:
-        return self.cron_dir / user_id / "queue.json"
+        return self.users_root / user_id / "cron" / "queue.json"
 
     def _user_dirs(self) -> list[Path]:
         try:
-            children = sorted(self.cron_dir.iterdir())
+            children = sorted(self.users_root.iterdir())
         except OSError:
             return []
         return [child for child in children
-                if child.is_dir() and ((child / "task.json").exists()
-                                       or (child / "queue.json").exists())]
+                if child.is_dir() and (
+                    (child / "cron" / "task.json").exists()
+                    or (child / "cron" / "queue.json").exists())]
 
     def _load_file(self, path: Path) -> tuple[float, list[dict]] | None:
         """One user's task list, or `None` when the file cannot be used."""
@@ -318,12 +319,13 @@ class Cron:
 
     def _load(self) -> list[tuple[str, dict, Path]]:
         """Every user's tasks and the shortest interval among the files."""
-        files = [(child.name, child / "task.json")
+        files = [(child.name, child / "cron" / "task.json")
                  for child in self._user_dirs()
-                 if (child / "task.json").exists()]
+                 if (child / "cron" / "task.json").exists()]
         if not files:
             self._complain("missing",
-                           f"cron: no {self.cron_dir}/<user>/task.json; nothing scheduled")
+                           f"cron: no {self.users_root}/<user>/cron/task.json; "
+                           f"nothing scheduled")
         found: list[tuple[str, dict, Path]] = []
         intervals: list[float] = []
         for user_id, path in files:
@@ -410,7 +412,8 @@ class Cron:
         queues: dict[str, list[dict[str, Any]]] = {}
         for folder in self._user_dirs():
             try:
-                payload = json.loads((folder / "queue.json").read_text(encoding="utf-8"))
+                payload = json.loads((folder / "cron" / "queue.json")
+                                     .read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 queues[folder.name] = []
                 continue

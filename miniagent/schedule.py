@@ -1,6 +1,6 @@
 """The live schedule file: one atomic way to read, add, update and remove tasks.
 
-`cron/<user>/task.json` has two writers now:
+`users/<user>/cron/task.json` has two writers now:
 
 * `Cron` deletes a one-off task after it has been delivered,
 * the email integration adds, updates or cancels reminder tasks when a new

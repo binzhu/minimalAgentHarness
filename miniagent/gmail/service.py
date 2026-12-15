@@ -27,7 +27,7 @@ from typing import Any, Callable
 
 from .. import schedule
 from ..config import USERS_DATA_ROOT
-from .api import GmailError, HistoryExpired
+from .api import GmailError, HistoryExpired, MessageNotFound
 from .clean import clean_text
 from .message import Email, parse_message
 from .prefilter import skip_reason
@@ -177,6 +177,14 @@ class EmailService:
                 try:
                     if self._process(message_id, today):
                         handled += 1
+                except MessageNotFound as exc:
+                    # The message is gone for good (deleted, trashed, or
+                    # expired): dropping it and moving on lets the cursor
+                    # advance past it, instead of retrying a dead message
+                    # forever and stalling every message behind it.
+                    self.log(f"gmail: message {message_id} is gone, skipping: {exc}")
+                    self.state.mark_processed(message_id)
+                    continue
                 except GmailError as exc:
                     # A transient fetch failure: leave this message unprocessed
                     # and do not move the cursor, so the next poll retries it

@@ -36,30 +36,30 @@ class Waiter:
 class PushStoreTest(unittest.TestCase):
     def setUp(self) -> None:
         self.dir = Path(tempfile.mkdtemp())
-        self.path = self.dir / "push.json"
+        self.path = self.dir / "alice" / "push" / "subscriptions.json"
 
     def test_add_and_for_user(self) -> None:
-        store = PushStore(self.path)
+        store = PushStore(self.dir)
         self.assertTrue(store.add("alice", SUB))
         self.assertEqual(store.for_user("alice"), [SUB])
         self.assertTrue(store.subscribed("alice"))
         self.assertFalse(store.subscribed("bob"))
 
     def test_resubscribe_replaces_not_stacks(self) -> None:
-        store = PushStore(self.path)
+        store = PushStore(self.dir)
         store.add("alice", SUB)
         store.add("alice", dict(SUB))
         self.assertEqual(len(store.for_user("alice")), 1)
 
     def test_remove(self) -> None:
-        store = PushStore(self.path)
+        store = PushStore(self.dir)
         store.add("alice", SUB)
         self.assertTrue(store.remove("alice", SUB["endpoint"]))
         self.assertFalse(store.remove("alice", SUB["endpoint"]))
         self.assertEqual(store.for_user("alice"), [])
 
     def test_rejects_non_https_and_keyless(self) -> None:
-        store = PushStore(self.path)
+        store = PushStore(self.dir)
         bad = {"endpoint": "http://push.example.com/abc",
                "keys": {"p256dh": "p", "auth": "a"}}
         self.assertFalse(store.add("alice", bad))
@@ -68,24 +68,25 @@ class PushStoreTest(unittest.TestCase):
         self.assertEqual(store.for_user("alice"), [])
 
     def test_round_trip_through_a_new_store(self) -> None:
-        PushStore(self.path).add("alice", SUB)
-        reloaded = PushStore(self.path)
+        PushStore(self.dir).add("alice", SUB)
+        reloaded = PushStore(self.dir)
         self.assertEqual(reloaded.for_user("alice"), [SUB])
         payload = json.loads(self.path.read_text(encoding="utf-8"))
         self.assertEqual(payload["version"], 1)
 
     def test_broken_file_is_not_fatal(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text("{not json", encoding="utf-8")
-        store = PushStore(self.path)
+        store = PushStore(self.dir)
         self.assertEqual(store.for_user("alice"), [])
         store.add("alice", SUB)  # and it recovers
-        self.assertEqual(PushStore(self.path).for_user("alice"), [SUB])
+        self.assertEqual(PushStore(self.dir).for_user("alice"), [SUB])
 
 
 class PushSenderTest(unittest.TestCase):
     def setUp(self) -> None:
         self.dir = Path(tempfile.mkdtemp())
-        self.store = PushStore(self.dir / "push.json")
+        self.store = PushStore(self.dir)
         self.sent: list[tuple[dict, dict]] = []
 
     def _fake(self, fail=None):
@@ -96,8 +97,7 @@ class PushSenderTest(unittest.TestCase):
         return fake_webpush
 
     def _sender(self, fail=None) -> PushSender:
-        return PushSender(self.store, self.dir / "vapid.json",
-                          webpush=self._fake(fail))
+        return PushSender(self.store, webpush=self._fake(fail))
 
     def test_notify_sends_full_untruncated_payload(self) -> None:
         self.store.add("alice", SUB)
@@ -113,7 +113,8 @@ class PushSenderTest(unittest.TestCase):
         self.assertEqual(payload["tag"], "t1")
         # VAPID claims ride along, and the key file was generated on first run.
         self.assertIn("sub", self.sent[0][1]["vapid_claims"])
-        keys = json.loads((self.dir / "vapid.json").read_text(encoding="utf-8"))
+        keys = json.loads((self.dir / "alice" / "push" / "vapid.json")
+                          .read_text(encoding="utf-8"))
         self.assertTrue(keys["public"] and keys["private"])
 
     def test_notify_without_body_omits_body_key(self) -> None:
@@ -220,7 +221,7 @@ class PushSenderTest(unittest.TestCase):
         self.store.add("alice", SUB)
         self.store.add("alice", {"endpoint": "https://push.example.com/other",
                                  "keys": {"p256dh": "p", "auth": "a"}})
-        sender = PushSender(self.store, self.dir / "vapid.json",
+        sender = PushSender(self.store,
                             webpush=self._fake(WebPushException("gone", Response())))
         sender.notify("alice", "Franky", "hi")
         deadline = time.time() + 2.0
@@ -237,7 +238,7 @@ class PushSenderTest(unittest.TestCase):
         from pywebpush import WebPushException
 
         self.store.add("alice", SUB)
-        sender = PushSender(self.store, self.dir / "vapid.json",
+        sender = PushSender(self.store,
                             webpush=self._fake(WebPushException("boom", Response())))
         sender.notify("alice", "Franky", "hi")
         time.sleep(0.3)
@@ -246,9 +247,9 @@ class PushSenderTest(unittest.TestCase):
 
     def test_keys_survive_a_restart(self) -> None:
         first = self._sender()
-        first.keys()  # generates the file
+        first.keys("alice")  # generates the file
         second = self._sender()
-        self.assertEqual(second.keys(), first.keys())
+        self.assertEqual(second.keys("alice"), first.keys("alice"))
 
 
 if __name__ == "__main__":

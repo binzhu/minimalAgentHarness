@@ -10,7 +10,7 @@ Other files stay separate on purpose:
 - `config/tools.json` — tool schemas the model reads to choose a tool. This is
   prompt content, not server settings.
 - `config/qwen4.tiktoken` — tokenizer data, not a config file.
-- `cron/<user>/task.json` — that user's live schedule.
+- `users/<user>/cron/task.json` — that user's live schedule.
 - `users.json` — who may sign in (accounts, admin flag, Google subject).
 - `agents/<name>/agent.json` — one agent profile, kept with that agent.
 
@@ -106,7 +106,7 @@ Mailbox poller settings. It reuses the `google` OAuth client.
 
 | Field | Meaning |
 | --- | --- |
-| `user` | Legacy owner of an old single-mailbox token file. Default `operator` (the old `default` maps to `operator`). New connections are per signed-in user. |
+| `user` | Legacy owner of an old single-mailbox token file. Default `operator`. New connections are per signed-in user. |
 | `poll` | Poll interval, for example `5m`. Default every 5 minutes. |
 | `redirect` | Registered Gmail redirect URI, for example `https://host/gmail/google`. |
 

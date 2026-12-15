@@ -15,10 +15,8 @@ agents/*/worklog/*
 config/server.json
 # Accounts and credentials stay local.
 config/users.json
-# The live schedule is personal. cron/sample.task.json is the committed shape.
-cron/*/task.json
-# Undeliverable scheduled jobs waiting for retry (runtime state).
-cron/*/queue.json
+# Per-user schedules live under users/ and are already ignored above.
+# cron/sample.task.json is the committed shape.
 # The Google OAuth client values live in config/server.json. Still ignore any
 # console download left around: it holds a secret, like a password.
 client_secret*.json

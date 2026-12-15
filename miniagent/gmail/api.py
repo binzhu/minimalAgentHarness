@@ -27,6 +27,14 @@ class HistoryExpired(GmailError):
     """The stored historyId is too old (Gmail keeps about seven days)."""
 
 
+class MessageNotFound(GmailError):
+    """The message itself is gone (deleted, trashed, or expired).
+
+    Permanent, unlike a transient failure: retrying will never succeed, so
+    the caller should drop the message instead of stalling the poll.
+    """
+
+
 def profile(access_token: str) -> dict:
     return _get(f"{BASE}/profile", access_token)
 
@@ -66,8 +74,10 @@ def _get(url: str, access_token: str, expired_ok: bool = False) -> dict:
             payload = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         detail = _detail(exc)
-        if exc.code == 404 and expired_ok:
-            raise HistoryExpired(f"Gmail history expired: {detail}") from None
+        if exc.code == 404:
+            if expired_ok:
+                raise HistoryExpired(f"Gmail history expired: {detail}") from None
+            raise MessageNotFound(f"Gmail answered 404: {detail}") from None
         if exc.code == 401:
             raise GmailError(f"Gmail refused the access token: {detail}") from None
         raise GmailError(f"Gmail answered {exc.code}: {detail}") from None

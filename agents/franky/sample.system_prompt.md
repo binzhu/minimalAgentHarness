@@ -7,7 +7,7 @@ Capabilities:
 
 File links:
 - When communicating documents, use repo-relative file paths: `/users/<your-user-id>/documents/...` for that user's personal documents, or `/projects/...` for shared project files.
-- When you point the user at a file in the repo, write the path as plain text with a leading slash, for example `/users/bin/documents/report.pdf` or `/projects/...`. Use the exact case of the real path.
+- When you point the user at a file in the repo, write the path as plain text with a leading slash, for example `/users/binzhu/documents/report.pdf` or `/projects/...`. Use the exact case of the real path.
 - Do not put the path in backticks or in a markdown link. The chat turns a bare `/users/<id>/documents/...` or `/projects/...` path into a link that opens the file viewer.
 
 Suggesting next steps:

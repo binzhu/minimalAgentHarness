@@ -3,13 +3,15 @@
 Old layout -> new layout:
 
     documents/<user>/       -> users/<user>/documents/
-    documents/franky/       -> users/operator/documents/
     documents/<loose file>  -> users/operator/documents/
     memory/<user>/          -> users/<user>/memory/
     .miniagent/transcripts/ -> users/<owner>/transcripts/
     .miniagent/uploads/     -> users/<owner>/uploads/
     .miniagent/chats.json   -> users/<owner>/chats.json
     .miniagent/gmail/       -> moved by GmailAccounts on startup
+    cron/<user>/            -> users/<user>/cron/
+    .miniagent/push.json    -> users/<user>/push/subscriptions.json
+    .miniagent/vapid.json   -> users/<user>/push/vapid.json
 
 The moves are idempotent: an entry already present at the destination is
 left alone, so a restart or a second run does not duplicate or overwrite data.
@@ -25,16 +27,12 @@ from typing import Any
 from ..config import PROJECT_ROOT, USERS_DATA_ROOT
 from .userdata import UserData
 
-_LEGACY_OWNERS = {"default": "operator", "franky": "operator"}
-
-
 def _map_owner(name: str, userdata: UserData) -> str | None:
-    key = _LEGACY_OWNERS.get(name, name)
     try:
-        userdata.user_dir(key)
+        userdata.user_dir(name)
     except ValueError:
         return None
-    return key
+    return name
 
 
 def _move_tree(src: Path, dst: Path) -> None:
@@ -105,7 +103,7 @@ def _move_tree_file(src: Path, dst_dir: Path) -> None:
 def _transcript_owners(project_root: Path, userdata: UserData) -> dict[str, str]:
     """Map transcript filename prefixes (ids and old Google subjects) to users."""
     owners: dict[str, str] = {"operator": "operator"}
-    for name in ("bin", "sherry"):
+    for name in ("binzhu", "sherry"):
         try:
             userdata.user_dir(name)
             owners[name] = name
@@ -221,6 +219,91 @@ def _move_chats(runtime_dir: Path, userdata: UserData) -> None:
     path.unlink(missing_ok=True)
 
 
+def _write_json(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(path.name + ".tmp")
+    temp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
+                    encoding="utf-8")
+    temp.replace(path)
+
+
+def _move_cron(project_root: Path, userdata: UserData) -> None:
+    """Move `cron/<user>/{task,queue}.json` into the user's folder."""
+    root = project_root / "cron"
+    if not root.is_dir():
+        return
+    for child in list(root.iterdir()):
+        if not child.is_dir():
+            continue
+        try:
+            target = userdata.cron(child.name)
+        except ValueError:
+            continue
+        for name in ("task.json", "queue.json"):
+            src = child / name
+            dst = target / name
+            if src.is_file() and not dst.exists():
+                target.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(src), str(dst))
+        try:
+            child.rmdir()
+        except OSError:
+            pass
+
+
+def _move_push(runtime: Path, userdata: UserData) -> None:
+    """Move old global push subscriptions and the VAPID key per user."""
+    source = runtime / "push.json"
+    vapid = runtime / "vapid.json"
+    if not source.is_file():
+        return
+    try:
+        payload = json.loads(source.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    users = payload.get("users") if isinstance(payload, dict) else None
+    migrated: list[Path] = []
+    if isinstance(users, dict):
+        for user_id, entries in users.items():
+            if not isinstance(entries, list):
+                continue
+            try:
+                folder = userdata.push(str(user_id))
+            except ValueError:
+                continue
+            old = [dict(entry) for entry in entries
+                   if isinstance(entry, dict) and isinstance(entry.get("sub"), dict)]
+            if not old:
+                continue
+            target = folder / "subscriptions.json"
+            existing: list[dict] = []
+            if target.is_file():
+                try:
+                    current = json.loads(target.read_text(encoding="utf-8"))
+                    raw = current.get("subscriptions") if isinstance(current, dict) else None
+                    existing = [dict(entry) for entry in raw
+                                if isinstance(entry, dict)
+                                and isinstance(entry.get("sub"), dict)] \
+                        if isinstance(raw, list) else []
+                except (OSError, ValueError):
+                    existing = []
+            known = {entry.get("sub", {}).get("endpoint")
+                     for entry in existing}
+            merged = existing + [entry for entry in old
+                                 if entry.get("sub", {}).get("endpoint") not in known]
+            _write_json(target, {"version": 1, "subscriptions": merged})
+            migrated.append(folder)
+    if vapid.is_file():
+        for folder in migrated:
+            target = folder / "vapid.json"
+            if not target.exists():
+                folder.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(vapid, target)
+    source.unlink(missing_ok=True)
+    if vapid.is_file() and all((folder / "vapid.json").exists() for folder in migrated):
+        vapid.unlink(missing_ok=True)
+
+
 def migrate_legacy(project_root: Path | str = PROJECT_ROOT,
                    runtime_dir: Path | str = Path(".miniagent"),
                    users_root: Path | str = USERS_DATA_ROOT) -> None:
@@ -233,3 +316,5 @@ def migrate_legacy(project_root: Path | str = PROJECT_ROOT,
     _move_transcripts(project, runtime, userdata)
     _move_uploads(runtime, userdata)
     _move_chats(runtime, userdata)
+    _move_cron(project, userdata)
+    _move_push(runtime, userdata)
