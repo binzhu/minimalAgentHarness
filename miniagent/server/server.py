@@ -94,6 +94,7 @@ from ..agent.tokenizer import counter_for
 from ..agent.providers import model_context
 from .session import Session
 from .users import COOKIE_NAME, LoginStore, SESSION_TTL, UserStore
+from .onboarding import Onboarding
 from .userdata import UserData
 from .user_migration import migrate_legacy
 from .push import PushSender, PushStore
@@ -105,6 +106,10 @@ USERS_PATH = PROJECT_ROOT / "config" / "users.json"
 # the sign-in cookie, so the two OAuth round trips can never be confused.
 GMAIL_STATE_COOKIE = "miniagent_gmail_oauth"
 GMAIL_STATE_PATH = "/gmail/google"
+# Sent after every successful Gmail connect, into the user's main chat.
+GMAIL_CONNECTED_MESSAGE = (
+    "Your email is fully connected. I can now help you with your Gmail."
+)
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 WEB_INDEX = WEB_DIR / "index.html"
 LOGIN_PAGE = WEB_DIR / "login.html"
@@ -615,6 +620,9 @@ class Handler(BaseHTTPRequestHandler):
         old = self._cookie_token()
         if old:
             self.server.logins.drop(old)  # type: ignore[attr-defined]
+        onboarding = getattr(self.server, "onboarding", None)
+        if onboarding is not None:
+            onboarding.on_sign_in(user)
         self.server.userdata.ensure(user["id"])  # type: ignore[attr-defined]
         self._set_cookie(self.server.logins.create(user["id"]))  # type: ignore[attr-defined]
 
@@ -708,6 +716,9 @@ class Handler(BaseHTTPRequestHandler):
             # sign-in then needs no email match at all.
             who["id"] = known["id"]
             user = users.upsert(who)
+            onboarding = getattr(self.server, "onboarding", None)
+            if onboarding is not None:
+                onboarding.on_sign_in(user)
             self.server.userdata.ensure(user["id"])  # type: ignore[attr-defined]
         except (oauth.OAuthError, ConfigError, ValueError) as exc:
             return self._google_failed(str(exc))
@@ -821,7 +832,27 @@ class Handler(BaseHTTPRequestHandler):
         manager = getattr(self.server, "email_manager", None)
         if manager is not None:
             manager.start_user(user_id)
+        onboarding = getattr(self.server, "onboarding", None)
+        if onboarding is not None:
+            onboarding.cancel_gmail_reminder(user_id)
+        self._notify_gmail_connected(user_id)
         self._redirect("/")
+
+    def _notify_gmail_connected(self, user_id: str) -> None:
+        """Tell the user their mailbox is connected, after every connect."""
+        try:
+            index = self.server.chats_index  # type: ignore[attr-defined]
+            chat_id = (index.main_id(user_id)
+                       or index.list(user_id)[0]["id"])
+            chat = self.server.chats.get(chat_id)  # type: ignore[attr-defined]
+            result = chat.session.say(GMAIL_CONNECTED_MESSAGE,
+                                      stop_reason="scheduled")
+            if not result.get("ok"):
+                log(f"gmail: connected notice not delivered for {user_id}: "
+                    f"{result.get('message')}")
+        except Exception as exc:  # noqa: BLE001 - connect must not fail on a message
+            log(f"gmail: connected notice failed for {user_id}: "
+                f"{type(exc).__name__}: {exc}")
 
     def _gmail_status(self) -> None:
         who = self._identity() or {}
@@ -1778,6 +1809,9 @@ def make_server(
     httpd.gmail_flows = {}
     httpd.gmail_flows_lock = threading.Lock()
     httpd.email_manager = None
+    origin = (google.origin if google is not None else
+              gmail_client.origin if gmail_client is not None else "")
+    httpd.onboarding = Onboarding(data, httpd.chats_index, chats, origin=origin)
     # Behind a proxy the scheme is not visible from inside the process, so the
     # redirect URI is the witness: HTTPS there means HTTPS in the browser.
     httpd.secure_cookies = (bool(google and google.secure)
@@ -2242,16 +2276,30 @@ def main(argv: list[str] | None = None) -> int:
                     log(f"gmail: notification push failed: "
                         f"{type(exc).__name__}: {exc}")
 
+            notifier = Notifier(state, email_send, email_push)
+            warned = {"sent": False}
+
+            def email_auth_failed() -> None:
+                if warned["sent"]:
+                    return
+                warned["sent"] = True
+                notifier.notify(
+                    f"gmail-auth-failed:{int(time.time())}",
+                    "Gmail access has stopped working. Click the Gmail icon "
+                    "to connect your mailbox again.",
+                )
+
             return EmailService(
-                client=GmailClient(tokens.access_token),
+                client=GmailClient(tokens.access_token, tokens.expire_access),
                 state=state,
                 records=build_default_records(user_id, userdata.root),
                 triager=triager,
-                notifier=Notifier(state, email_send, email_push),
+                notifier=notifier,
                 schedule_path=schedule_path,
                 user_id=user_id,
                 interval=gmail_interval,
                 log=log,
+                on_auth_error=email_auth_failed,
             )
 
         email_manager = GmailManager(gmail_accounts, build_email_service, log=log)

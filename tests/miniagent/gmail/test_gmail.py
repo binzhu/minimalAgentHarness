@@ -261,10 +261,10 @@ class FakeTriager:
         self.result = result
         self.calls: list[tuple] = []
 
-    def triage(self, email, text, existing, notify) -> dict:
-        self.calls.append((email, text, existing, notify))
+    def triage(self, email, text, existing) -> dict:
+        self.calls.append((email, text, existing))
         if callable(self.result):
-            return self.result(email, text, existing, notify)
+            return self.result(email, text, existing)
         return self.result
 
 
@@ -305,8 +305,7 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(self.client.history_calls, 0)
 
     def test_urgent_email_schedules_reminder_records_and_notifies_once(self) -> None:
-        def triage(email, text, existing, notify):
-            notify("School sign-up is due Friday")
+        def triage(email, text, existing):
             return outcome(
                 category="deadline", summary="Sign-up due Friday",
                 deadline={"date": "2026-12-18", "kind": "deadline",
@@ -326,7 +325,7 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(service.run_once(today=self.TODAY), 1)
         self.assertEqual(self.state.history_id, "105")
         self.assertTrue(self.state.is_processed("m1"))
-        # The tool notification and the outcome's notify are deduped by message id.
+        # Notification comes only from the outcome JSON, once per message id.
         self.assertEqual(self.sent, ["School sign-up is due Friday"])
         self.assertEqual(self.pushed, ["School sign-up is due Friday"])
         tasks = json.loads(self.schedule_path.read_text(encoding="utf-8"))["tasks"]
@@ -338,6 +337,19 @@ class ServiceTest(unittest.TestCase):
         # A second poll returning the same history entry does not reprocess.
         self.assertEqual(service.run_once(today=self.TODAY), 0)
         self.assertEqual(len(triager.calls), 1)
+
+    def test_notify_needed_false_sends_nothing_even_with_message_text(self) -> None:
+        triager = FakeTriager(outcome(
+            category="spam", summary="Promotional email",
+            notify={"needed": False, "message": "TEST-NOTIFY"},
+        ))
+        service = self._service(triager)
+        self.state.set_history_id("100")
+        self.client.history_response = {"history": [{"id": "108", "messagesAdded": [
+            {"message": {"id": "m1", "labelIds": ["INBOX"]}}]}]}
+        self.assertEqual(service.run_once(today=self.TODAY), 1)
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.pushed, [])
 
     def test_order_is_recorded_in_orders_file(self) -> None:
         triager = FakeTriager(outcome(
@@ -401,7 +413,7 @@ class ServiceTest(unittest.TestCase):
         self.assertIn("Overdue", self.sent[0])
 
     def test_bad_triage_reply_is_quarantined_and_cursor_advances(self) -> None:
-        def bad(email, text, existing, notify):
+        def bad(email, text, existing):
             raise TriageError("no JSON object in the reply")
 
         service = self._service(FakeTriager(bad))

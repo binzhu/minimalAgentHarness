@@ -23,6 +23,10 @@ class GmailError(RuntimeError):
     """A Gmail API call failed."""
 
 
+class GmailUnauthorized(GmailError):
+    """Gmail refused the access token with 401."""
+
+
 class HistoryExpired(GmailError):
     """The stored historyId is too old (Gmail keeps about seven days)."""
 
@@ -79,7 +83,7 @@ def _get(url: str, access_token: str, expired_ok: bool = False) -> dict:
                 raise HistoryExpired(f"Gmail history expired: {detail}") from None
             raise MessageNotFound(f"Gmail answered 404: {detail}") from None
         if exc.code == 401:
-            raise GmailError(f"Gmail refused the access token: {detail}") from None
+            raise GmailUnauthorized(f"Gmail refused the access token: {detail}") from None
         raise GmailError(f"Gmail answered {exc.code}: {detail}") from None
     except (urllib.error.URLError, OSError) as exc:
         raise GmailError(f"could not reach Gmail: {exc}") from exc
@@ -98,22 +102,36 @@ class GmailClient:
     client with these four methods instead.
     """
 
-    def __init__(self, token_getter: Callable[[], str]) -> None:
+    def __init__(self, token_getter: Callable[[], str],
+                 reset_token: Callable[[], None] | None = None) -> None:
         self._token = token_getter
+        self._reset = reset_token
+
+    def _call(self, fn: Callable[[str], dict]) -> dict:
+        """Call Gmail; on a 401, force a refresh and try once more."""
+        try:
+            return fn(self._token())
+        except GmailUnauthorized:
+            if self._reset is None:
+                raise
+            self._reset()
+            return fn(self._token())
 
     def profile(self) -> dict:
-        return profile(self._token())
+        return self._call(profile)
 
     def history(self, start_history_id: str,
                 page_token: str | None = None) -> dict:
-        return history(self._token(), start_history_id, page_token)
+        return self._call(
+            lambda token: history(token, start_history_id, page_token))
 
     def list_messages(self, query: str = "in:inbox",
                       max_results: int = 50) -> dict:
-        return list_messages(self._token(), query, max_results)
+        return self._call(
+            lambda token: list_messages(token, query, max_results))
 
     def get_message(self, message_id: str) -> dict:
-        return get_message(self._token(), message_id)
+        return self._call(lambda token: get_message(token, message_id))
 
 
 def _detail(exc: urllib.error.HTTPError) -> str:

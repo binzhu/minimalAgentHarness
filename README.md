@@ -328,9 +328,9 @@ Python side applies the result:
 The first poll starts from the mailbox's current `historyId`; old mail is not
 backfilled. Each user has a token in `users/<user>/gmail/token.json` (mode 0600)
 and a cursor in `users/<user>/gmail/state.json`, so a restart or a failed
-poll never processes a message twice. The triager has one tool, `notify_user`,
-for urgent messages, and its full transcript goes to
-`agents/email_triager/worklog/<user>/`. Old Gmail token files move into
+poll never processes a message twice. The triager has no tools; it returns one
+JSON object, and the poller sends a notification only when `notify.needed` is
+true. Its full transcript goes to `agents/email_triager/worklog/<user>/`. Old Gmail token files move into
 `users/<user>/gmail/` once on startup.
 
 Setup:

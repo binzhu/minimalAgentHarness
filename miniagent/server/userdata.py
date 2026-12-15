@@ -7,6 +7,7 @@ Layout under `users/<user>/`:
     transcripts/  one JSON file per chat
     uploads/      uploaded files per chat
     chats.json    that user's chat list
+    onboarding.json  first sign-in record and Gmail reminder date
     gmail/        token.json and state.json for the connected mailbox
     cron/         task.json and queue.json for this user's schedule
     push/         subscriptions.json and vapid.json for this user's push

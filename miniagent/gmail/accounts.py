@@ -131,7 +131,15 @@ class GmailAccounts:
 
     def status(self, user_id: str) -> dict:
         connected = self.connected(user_id)
-        return {"configured": True, "connected": connected,
+        needs_reconnect = False
+        if connected:
+            try:
+                needs_reconnect = self.store(user_id).needs_reconnect()
+            except (ValueError, OSError):
+                needs_reconnect = False
+        return {"configured": True,
+                "connected": connected and not needs_reconnect,
+                "needsReconnect": needs_reconnect,
                 "email": self.email(user_id) if connected else ""}
 
     def disconnect(self, user_id: str) -> bool:

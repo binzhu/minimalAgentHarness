@@ -2762,7 +2762,9 @@
         gmailIcon.classList.add("muted");
         gmailIcon.setAttribute("href", "/gmail/google");
         gmailIcon.removeAttribute("aria-disabled");
-        gmailIcon.title = "connect Gmail";
+        gmailIcon.title = data.needsReconnect
+          ? "Gmail access expired: connect Gmail again"
+          : "connect Gmail";
       }
     } catch (err) {
       gmailIcon.classList.add("muted");
@@ -2771,6 +2773,15 @@
       gmailIcon.title = "Gmail status unavailable";
     }
   }
+
+  // Keep the Gmail icon current while the page stays open, so a revoked
+  // mailbox turns slashed without a reload. Cheap call, every 30 seconds.
+  setInterval(() => {
+    if (!document.hidden) refreshGmailRow();
+  }, 30000);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) refreshGmailRow();
+  });
 
   // A notification tap focuses an open window and posts the chat URL here;
   // navigating is the same openChat the chat list uses.

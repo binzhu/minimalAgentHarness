@@ -145,11 +145,11 @@
     return -1;
   }
 
-  // A bare link in plain text: an http(s) URL, or a path into the trees the
-  // viewer serves (`/users/<id>/documents/...` and `/projects/...`). One
-  // pattern, one pass, so a URL that contains `/projects/` is consumed whole
-  // and its tail is never linked a second time.
-  const BARE_LINK = /https?:\/\/[^\s<>"`]+|\/(?:projects|users\/[a-z0-9][a-z0-9_-]{0,63}\/documents)\/[^\s<>"'`()\[\]{}]+/g;
+  // A bare link in plain text: an http(s) URL, a `www.` host, or a path
+  // into the trees the viewer serves (`/users/<id>/documents/...` and
+  // `/projects/...`). One pattern, one pass, so a URL that contains
+  // `/projects/` is consumed whole and its tail is never linked a second time.
+  const BARE_LINK = /https?:\/\/[^\s<>"`]+|www\.[^\s<>"`]+|\/(?:projects|users\/[a-z0-9][a-z0-9_-]{0,63}\/documents)\/[^\s<>"'`()\[\]{}]+/gi;
 
   // A bare viewer path becomes `<a href="/doc" + path>`. Only a file that
   // ends in an extension links: a folder mention stays text, and a path that
@@ -163,7 +163,7 @@
     return path;
   }
 
-  function trimBareUrl(raw, run, end) {
+  function trimBareUrl(raw) {
     let url = raw;
     while (/[.,;:!?]$/.test(url)) url = url.slice(0, -1);
     while (url.endsWith(")")) {
@@ -176,10 +176,11 @@
       url = url.slice(0, -1);
     }
     while (/[.,;:!?]$/.test(url)) url = url.slice(0, -1);
-    // A URL touching the end of the buffer may still grow (it may be mid
-    // stream), so it stays plain text; a later update() links it once
-    // something terminates it. Same discipline as parseLink.
-    if (url.startsWith("http") && end >= run.length) return null;
+    if (/^www\./i.test(url)) {
+      // A bare www host needs a real domain after the prefix.
+      if (!/^www\.[^\s/?#]+\.[^\s/?#]+/i.test(url)) return null;
+      return url;
+    }
     if (!safeUrl(url)) return null;
     return url;
   }
@@ -194,18 +195,23 @@
     let match;
     while ((match = BARE_LINK.exec(run)) !== null) {
       const raw = match[0];
-      // A URL points off-site and keeps its own text. A viewer path is drawn
-      // as written but opens the in-app viewer at /doc/<path>.
-      const isUrl = raw.startsWith("http");
+      const bareWww = /^www\./i.test(raw);
+      if (bareWww) {
+        const before = match.index > 0 ? run[match.index - 1] : "";
+        if (before && /[\w@.\/-]/.test(before)) continue;  // part of a longer token
+      }
+      // A web URL points off-site and keeps its own text. A viewer path is
+      // drawn as written but opens the in-app viewer at /doc/<path>.
+      const isUrl = /^https?:\/\//i.test(raw) || bareWww;
       const text = isUrl
-        ? trimBareUrl(raw, run, match.index + raw.length)
+        ? trimBareUrl(raw)
         : docPath(raw, run, match.index);
       if (!text) continue;
       if (match.index > last) {
         out.append(document.createTextNode(run.slice(last, match.index)));
       }
       const a = el("a", "md-link");
-      a.href = isUrl ? text : "/doc" + text;
+      a.href = isUrl ? (bareWww ? "https://" + text : text) : "/doc" + text;
       a.target = "_blank";
       a.rel = "noopener noreferrer";
       // The chat intercepts these and draws the file in its overlay; the

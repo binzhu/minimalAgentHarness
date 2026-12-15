@@ -1,17 +1,16 @@
-"""The email triager sub-agent: its own prompt, one narrow tool, strict JSON.
+"""The email triager sub-agent: its own prompt and strict JSON, no tools.
 
 Like `cron` and `coding_agent`, triage runs in a separate `Agent` with its own
 system prompt (`agents/email_triager/system_prompt.md`), its own step budget
-and a worklog under `agents/email_triager/worklog/<user>/`. The model never writes a
-file, changes a reminder or sends a notification by itself:
+and a worklog under `agents/email_triager/worklog/<user>/`. The model has no
+side-effecting tool and never writes a file, changes a reminder or sends a
+notification by itself:
 
-* the one tool, `notify_user`, lets it send a short urgent message to the main
-  chat; the notifier dedupes by message id, so a model retry cannot notify
-  twice,
-* its final reply is one JSON object, parsed and validated here; a bad or
+* its reply is one JSON object, parsed and validated here; a bad or
   low-confidence answer is quarantined, never acted on,
-* Python applies the outcome (`service.py` and `reminders.py`), so dates,
-  reminder times and file paths do not depend on the model.
+* Python applies the outcome (`service.py` and `reminders.py`), including
+  sending a notification only when `notify.needed` is true in the JSON,
+  so dates, reminder times and file paths do not depend on the model.
 """
 
 from __future__ import annotations
@@ -26,7 +25,7 @@ from ..agent.agents import load_agent
 from ..agent.clock import today_line
 from ..agent.context import compose
 from ..agent.harness import Agent
-from ..agent.tools import Tool, Toolbox, ToolError
+from ..agent.tools import Toolbox
 from ..agent.worklog import write_worklog
 from ..config import DEFAULT_MAX_STEPS
 
@@ -36,22 +35,6 @@ CATEGORIES = frozenset({
 })
 KINDS = frozenset({"deadline", "event", "birthday"})
 CONFIDENCE_MIN = 0.6
-
-NOTIFY_DESCRIPTION = (
-    "Send a short notification to the user's main chat about an urgent email. "
-    "Call it at most once per email, only when the user must know now. Keep "
-    "the message plain and factual: what happened, what to do, when. Never "
-    "include one-time codes or passwords."
-)
-NOTIFY_PARAMETERS = {
-    "type": "object",
-    "properties": {
-        "message": {"type": "string",
-                    "description": "Short message for the user."},
-    },
-    "required": ["message"],
-}
-
 
 class TriageError(RuntimeError):
     """The triager's reply was missing, malformed or failed the model call."""
@@ -245,9 +228,9 @@ def build_task_text(email: Any, text: str, existing: list[dict[str, Any]],
 class EmailTriager:
     """Runs the email triager profile for one email at a time.
 
-    `provider_factory()` returns a fresh, non-streaming provider per run;
-    `notify(message)` delivers a short message to the main chat and returns a
-    short status string for the tool result.
+    `provider_factory()` returns a fresh, non-streaming provider per run.
+    The model has no tools; its JSON reply is validated and returned for
+    `service.py` to apply.
     """
 
     def __init__(self, *, provider_factory: Callable[[], Any], workspace: Any,
@@ -260,25 +243,12 @@ class EmailTriager:
         self.user_id = user_id
         self.log = log or (lambda message: None)
 
-    def triage(self, email: Any, text: str, existing: list[dict[str, Any]],
-               notify: Callable[[str], str]) -> dict[str, Any]:
+    def triage(self, email: Any, text: str,
+               existing: list[dict[str, Any]]) -> dict[str, Any]:
         profile = load_agent(self.profile_name)
         prompt = profile.prompt()
         box = Toolbox(self.workspace)
         message_id = email.id
-
-        def notify_user(message: str) -> str:
-            clean = str(message or "").strip()
-            if not clean:
-                raise ToolError("message is empty")
-            return str(notify(clean))
-
-        box.register(Tool(
-            name="notify_user",
-            description=NOTIFY_DESCRIPTION,
-            parameters=NOTIFY_PARAMETERS,
-            fn=notify_user,
-        ))
         budget = profile.max_steps if profile.max_steps is not None else DEFAULT_MAX_STEPS
         agent = Agent(
             provider=self.provider_factory(),

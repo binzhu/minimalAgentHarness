@@ -101,6 +101,8 @@
     button.addEventListener("click", toggleDrawer);
     backdrop.addEventListener("click", closeDrawer);
     closeButton.addEventListener("click", closeDrawer);
+    const title = panel.querySelector(".chat-panel-title, .chat-panel-head strong");
+    if (title) title.addEventListener("click", closeDrawer);
     document.addEventListener("keydown", (event) => {
       if (event.key === "Escape" && !panel.hidden) closeDrawer();
     });

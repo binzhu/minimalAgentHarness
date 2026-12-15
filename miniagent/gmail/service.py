@@ -28,6 +28,7 @@ from typing import Any, Callable
 from .. import schedule
 from ..config import USERS_DATA_ROOT
 from .api import GmailError, HistoryExpired, MessageNotFound
+from .auth import RefreshRejected
 from .clean import clean_text
 from .message import Email, parse_message
 from .prefilter import skip_reason
@@ -57,9 +58,9 @@ def wanted_labels(labels: Any) -> bool:
 class Notifier:
     """Deliver a short message to the user's chat, at most once per key.
 
-    The email triager's `notify_user` tool and the Python overdue path both go
-    through here. `send(text)` returns True when the message landed in the
-    chat; False (busy or refused) stores it as pending for the next poll.
+    The triager's outcome JSON and the Python overdue path both go through
+    here. `send(text)` returns True when the message landed in the chat;
+    False (busy or refused) stores it as pending for the next poll.
     `push(text)` is called only after `send` succeeded, when a phone should
     ring too.
     """
@@ -111,7 +112,8 @@ class EmailService:
                  records: EmailRecords, triager: Any, notifier: Notifier,
                  schedule_path: Path | str, user_id: str,
                  interval: float = DEFAULT_INTERVAL,
-                 log: Callable[[str], None] | None = None) -> None:
+                 log: Callable[[str], None] | None = None,
+                 on_auth_error: Callable[[], None] | None = None) -> None:
         self.client = client
         self.state = state
         self.records = records
@@ -121,6 +123,7 @@ class EmailService:
         self.user_id = user_id
         self.interval = interval
         self.log = log or (lambda message: print(message, flush=True))
+        self.on_auth_error = on_auth_error
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
@@ -145,6 +148,10 @@ class EmailService:
         while not self._stop.is_set():
             try:
                 self.run_once()
+            except RefreshRejected as exc:
+                self.log(f"gmail: access refused: {exc}")
+                if self.on_auth_error is not None:
+                    self.on_auth_error()
             except Exception as exc:  # noqa: BLE001 - the poller must outlive a bad tick
                 self.log(f"gmail: poll failed: {type(exc).__name__}: {exc}")
             if self._stop.wait(self.interval):
@@ -310,11 +317,8 @@ class EmailService:
             self.log(f"gmail: cannot read reminders for {message_id}: {exc}")
             existing = []
 
-        def notify(message: str) -> str:
-            return self.notifier.notify(email.id, message)
-
         try:
-            outcome = self.triager.triage(email, text, existing, notify)
+            outcome = self.triager.triage(email, text, existing)
         except TriageError as exc:
             self.log(f"gmail: quarantined {message_id} (triage: {exc})")
             self.records.quarantine({
