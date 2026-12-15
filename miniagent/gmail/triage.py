@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from datetime import date
 from typing import Any, Callable
 
@@ -288,13 +289,18 @@ class EmailTriager:
                                          scope="this task"),
         )
         task = build_task_text(email, text, existing, date.today())
+        started = time.monotonic()
         result = agent.run(task)
+        duration = round(time.monotonic() - started, 3)
+        self.log(f"gmail: triaged {message_id} in {duration:.2f}s "
+                 f"({result.steps} model step(s))")
         try:
             write_worklog(
                 "email_triager", task=task, messages=result.messages,
                 stop_reason=result.stop_reason, steps=result.steps,
                 error=result.error,
-                extra={"message_id": message_id, "thread_id": email.thread_id},
+                extra={"message_id": message_id, "thread_id": email.thread_id,
+                       "duration_s": duration},
                 user=self.user_id,
             )
         except Exception as exc:  # noqa: BLE001 - a worklog must not hide the outcome

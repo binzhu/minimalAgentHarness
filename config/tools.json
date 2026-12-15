@@ -205,6 +205,28 @@
           "pdf_path"
         ]
       }
+    },
+    {
+      "name": "gmail_latency",
+      "description": "Report how long each email's Gmail triage model run takes, from the triager worklogs. Use it when the user asks for email model latency or the slow emails. Returns run count, average, median, p95, max, step counts, and the slowest emails with message ids. Only runs with the new duration_s field are counted.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "user": {
+            "type": "string",
+            "description": "User id to filter by, for example 'binzhu'. Leave it out for all users."
+          },
+          "days": {
+            "type": "integer",
+            "description": "Only include runs from the last N days. Leave it out for all time."
+          },
+          "slowest": {
+            "type": "integer",
+            "description": "How many slowest emails to list, 1-20. Default 5."
+          }
+        },
+        "required": []
+      }
     }
   ]
 }

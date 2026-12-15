@@ -659,8 +659,16 @@ def _implementations(box: Toolbox,
         except ImportError:
             raise ToolError("PyMuPDF is not installed (python3 -m pip install --user pymupdf)") from None
 
+    def gmail_latency(user: str | None = None, days: int | None = None,
+                      slowest: int = 5) -> str:
+        """Email triage model latency report from the triager worklogs."""
+        from tools.gmail_latency.report import latency_report
+
+        return latency_report(user=user or None, days=days, slowest=slowest)
+
     implementations: dict[str, Callable[..., str]] = {
         "weather": weather,
+        "gmail_latency": gmail_latency,
         "list_dir": list_dir,
         "read_file": read_file,
         "write_file": write_file,
