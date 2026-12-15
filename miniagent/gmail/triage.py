@@ -2,7 +2,7 @@
 
 Like `cron` and `coding_agent`, triage runs in a separate `Agent` with its own
 system prompt (`agents/email_triager/system_prompt.md`), its own step budget
-and a worklog under `agents/email_triager/worklog/`. The model never writes a
+and a worklog under `agents/email_triager/worklog/<user>/`. The model never writes a
 file, changes a reminder or sends a notification by itself:
 
 * the one tool, `notify_user`, lets it send a short urgent message to the main
@@ -251,10 +251,12 @@ class EmailTriager:
 
     def __init__(self, *, provider_factory: Callable[[], Any], workspace: Any,
                  profile_name: str = "email_triager",
+                 user_id: str | None = None,
                  log: Callable[[str], None] | None = None) -> None:
         self.provider_factory = provider_factory
         self.workspace = workspace
         self.profile_name = profile_name
+        self.user_id = user_id
         self.log = log or (lambda message: None)
 
     def triage(self, email: Any, text: str, existing: list[dict[str, Any]],
@@ -293,6 +295,7 @@ class EmailTriager:
                 stop_reason=result.stop_reason, steps=result.steps,
                 error=result.error,
                 extra={"message_id": message_id, "thread_id": email.thread_id},
+                user=self.user_id,
             )
         except Exception as exc:  # noqa: BLE001 - a worklog must not hide the outcome
             self.log(f"gmail: could not write triage worklog for {message_id}: {exc}")

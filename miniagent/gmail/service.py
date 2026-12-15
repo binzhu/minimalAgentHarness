@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .. import schedule
-from ..config import PROJECT_ROOT
+from ..config import USERS_DATA_ROOT
 from .api import GmailError, HistoryExpired
 from .clean import clean_text
 from .message import Email, parse_message
@@ -296,7 +296,8 @@ class EmailService:
 
         try:
             existing = schedule.tasks_for_thread(self.schedule_path,
-                                                 email.thread_id)
+                                                 email.thread_id,
+                                                 user=self.user_id)
         except schedule.ScheduleError as exc:
             self.log(f"gmail: cannot read reminders for {message_id}: {exc}")
             existing = []
@@ -440,7 +441,7 @@ class EmailService:
         return f"{email.subject}: {summary}".strip()
 
 
-def build_default_records(user_id: str, memory_root: Path | None = None) -> EmailRecords:
-    """`memory/<user>/email/` for the configured user."""
-    root = memory_root if memory_root is not None else PROJECT_ROOT / "memory"
-    return EmailRecords(root / user_id / "email")
+def build_default_records(user_id: str, users_root: Path | None = None) -> EmailRecords:
+    """`users/<user>/memory/email/` for the configured user."""
+    root = Path(users_root) if users_root is not None else USERS_DATA_ROOT
+    return EmailRecords(root / user_id / "memory" / "email")

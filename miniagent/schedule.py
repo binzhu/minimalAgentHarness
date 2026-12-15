@@ -1,6 +1,6 @@
 """The live schedule file: one atomic way to read, add, update and remove tasks.
 
-`cron/task.json` has two writers now:
+`cron/<user>/task.json` has two writers now:
 
 * `Cron` deletes a one-off task after it has been delivered,
 * the email integration adds, updates or cancels reminder tasks when a new
@@ -140,12 +140,19 @@ def remove(path: Path | str, task_id: str) -> bool:
         return True
 
 
-def tasks_for_thread(path: Path | str, thread_id: str) -> list[dict[str, Any]]:
-    """Every email-created task that came from this mail thread."""
+def tasks_for_thread(path: Path | str, thread_id: str,
+                     user: str | None = None) -> list[dict[str, Any]]:
+    """Every email-created task that came from this mail thread.
+
+    With `user`, only that user's tasks are returned, so one mailbox's thread
+    list never exposes another user's reminders.
+    """
     if not thread_id:
         return []
     found: list[dict[str, Any]] = []
     for task in task_list(path):
+        if user is not None and str(task.get("user") or "") != str(user):
+            continue
         source = task.get("source")
         if (isinstance(source, dict) and source.get("type") == "email"
                 and str(source.get("thread_id") or "") == thread_id):

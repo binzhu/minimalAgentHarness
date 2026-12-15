@@ -5,7 +5,7 @@ a mailbox is a different grant: it needs the Gmail read-only scope and a
 refresh token (`access_type=offline`), and it belongs to the mailbox, not to
 whoever happened to sign in. Mixing the two would give every signed-in user
 the mailbox or lose the refresh token on the next sign-in, so the token lives
-in its own file, `.miniagent/gmail.json`, with mode 0600.
+in its own file per user, `users/<user>/gmail/token.json`, with mode 0600.
 
 The client id and secret are the same Google OAuth client sign-in uses, from
 the `google` block in `config/server.json`. Its registered redirect URI for

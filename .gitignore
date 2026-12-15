@@ -1,15 +1,9 @@
 notes/*
-# Personal documents are local; the folders (and their .gitkeep placeholders)
-# exist in git, the contents do not.
-documents/*
-!documents/bin/
-!documents/sherry/
-!documents/bin/.gitkeep
-!documents/sherry/.gitkeep
 __pycache__
 .miniagent/
-# Per-user compaction archives: runtime conversation content, not source.
-memory/*/
+# Per-user data (documents, memory, transcripts, uploads, chats, gmail) is
+# local runtime content, not source.
+users/
 # The live persona prompt is machine-local; agents/franky/sample.system_prompt.md
 # is the committed shape.
 agents/franky/system_prompt.md
@@ -19,10 +13,12 @@ agents/*/worklog/*
 # Server settings, credentials, and the web search and browser blocks.
 # Copy config/sample.server.json to config/server.json and edit that copy.
 config/server.json
+# Accounts and credentials stay local.
+config/users.json
 # The live schedule is personal. cron/sample.task.json is the committed shape.
-cron/task.json
+cron/*/task.json
 # Undeliverable scheduled jobs waiting for retry (runtime state).
-cron/queue.json
+cron/*/queue.json
 # The Google OAuth client values live in config/server.json. Still ignore any
 # console download left around: it holds a secret, like a password.
 client_secret*.json

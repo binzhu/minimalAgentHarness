@@ -82,27 +82,31 @@ def stamp(year: int, month: int, day: int, hour: int, minute: int = 0) -> float:
 class CronTest(unittest.TestCase):
     def setUp(self) -> None:
         self.dir = Path(tempfile.mkdtemp())
-        self.tasks_path = self.dir / "task.json"
+        self.cron_dir = self.dir / "cron"
+        self.cron_dir.mkdir()
         self.state_path = self.dir / "cron-state.json"
         self.logs: list[str] = []
         self.chats = Chats()
         self.operator = Operator()
         self.push = Push()
         self.cron = Cron(
-            self.tasks_path, self.state_path, self.chats, Users(),
+            self.cron_dir, self.state_path, self.chats, Users(),
             operator=self.operator, chat_id_of=lambda user_id: user_id,
             push=self.push, log=self.logs.append,
         )
         self._write({"interval": "30m", "tasks": []})
 
-    def _write(self, payload: dict) -> None:
-        self.tasks_path.write_text(json.dumps(payload), encoding="utf-8")
+    def _write(self, payload: dict, user: str = "alice") -> None:
+        folder = self.cron_dir / user
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "task.json").write_text(json.dumps(payload), encoding="utf-8")
 
-    def _tasks(self) -> list[dict]:
-        return json.loads(self.tasks_path.read_text(encoding="utf-8"))["tasks"]
+    def _tasks(self, user: str = "alice") -> list[dict]:
+        path = self.cron_dir / user / "task.json"
+        return json.loads(path.read_text(encoding="utf-8"))["tasks"]
 
-    def _queue(self) -> list[dict]:
-        path = self.tasks_path.with_name("queue.json")
+    def _queue(self, user: str = "alice") -> list[dict]:
+        path = self.cron_dir / user / "queue.json"
         if not path.exists():
             return []
         return json.loads(path.read_text(encoding="utf-8"))["jobs"]
@@ -147,7 +151,7 @@ class CronTest(unittest.TestCase):
         self.state_path.write_text(
             json.dumps({"version": 1, "last_tick": persisted}), encoding="utf-8")
         restarted = Cron(
-            self.tasks_path, self.state_path, self.chats, Users(),
+            self.cron_dir, self.state_path, self.chats, Users(),
             operator=self.operator, chat_id_of=lambda user_id: user_id,
             push=self.push, log=self.logs.append,
         )
@@ -172,7 +176,7 @@ class CronTest(unittest.TestCase):
             json.dumps({"version": 1, "last_tick": now - 7 * 86400}),
             encoding="utf-8")
         restarted = Cron(
-            self.tasks_path, self.state_path, self.chats, Users(),
+            self.cron_dir, self.state_path, self.chats, Users(),
             operator=self.operator, chat_id_of=lambda user_id: user_id,
             push=self.push, log=self.logs.append,
         )
@@ -274,6 +278,32 @@ class CronTest(unittest.TestCase):
         self.assertEqual(self.chats.get("alice").session.messages, ["Reminder text"])
         self.assertEqual(self._queue(), [])
         self.assertEqual(self._tasks(), [])
+
+    def test_tasks_and_queues_are_per_user(self) -> None:
+        self.operator.fail = True
+        self._write({"interval": "30m", "tasks": [
+            self._task(id="alice-task", user="alice", failure_mode="queue")
+        ]}, user="alice")
+        self._write({"interval": "30m", "tasks": [
+            self._task(id="bob-task", user="bob", failure_mode="queue")
+        ]}, user="bob")
+        self.cron._last = stamp(2026, 12, 15, 8, 50)
+        self._tick(stamp(2026, 12, 15, 9, 1))
+        self.assertEqual(len(self._queue("alice")), 1)
+        self.assertEqual(len(self._queue("bob")), 1)
+        self.assertEqual(len(self._tasks("alice")), 1)
+        self.assertEqual(len(self._tasks("bob")), 1)
+        self.assertFalse((self.cron_dir / "queue.json").exists())
+        self.assertFalse((self.cron_dir / "task.json").exists())
+
+        self.operator.fail = False
+        self._tick(stamp(2026, 12, 15, 9, 31))
+        self.assertEqual(self.chats.get("alice").session.messages, ["Reminder text"])
+        self.assertEqual(self.chats.get("bob").session.messages, ["Reminder text"])
+        self.assertEqual(self._queue("alice"), [])
+        self.assertEqual(self._queue("bob"), [])
+        self.assertEqual(self._tasks("alice"), [])
+        self.assertEqual(self._tasks("bob"), [])
 
 
 if __name__ == "__main__":

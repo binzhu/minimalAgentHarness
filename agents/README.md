@@ -64,7 +64,7 @@ Each run's own context goes to `agents/cron/worklog/`, the same as the other
 sub-agents.
 
 `franky` is the main chat itself. Its record is the session transcript store
-(`memory/` and the live transcript), not a worklog, so `franky/worklog/` is not
+(`users/<user>/memory/` and the live transcript), not a worklog, so `franky/worklog/` is not
 written automatically; it is there for handoff notes.
 
 Worklogs are local: they can contain page text, source code and test output.

@@ -5,11 +5,10 @@ chat id. This file breaks that: a user now has a list of chats, each with its
 own id, and the id is what the transcript store, the uploads folder and the
 archive are keyed by.
 
-The list is small server-written state (a title and two timestamps per chat),
-so it lives in one JSON file next to `users.json` rather than one file per
-user. The transcript bytes stay where they already were (`transcripts/`), so
-this file is only the index that says which of them exist and what they are
-called.
+Each user has their own small JSON file, `users/<user>/chats.json` (a title
+and two timestamps per chat). It is the index that says which transcripts
+exist and what they are called; transcript bytes live in the same user folder
+under `transcripts/`.
 
 Two id shapes, on purpose:
 
@@ -92,9 +91,9 @@ class ChatIndex:
 
     VERSION = 1
 
-    def __init__(self, path: Path | str,
+    def __init__(self, root: Path | str,
                  legacy: Callable[[str], bool] | None = None) -> None:
-        self.path = Path(path)
+        self.root = Path(root)
         # Asked once per user, the first time their list is read: does a chat
         # from before this module exist for them? `True` makes that transcript
         # the first chat instead of leaving it unlisted on disk.
@@ -173,7 +172,7 @@ class ChatIndex:
         }
         with self._lock:
             self._users.setdefault(user_id, []).append(entry)
-            self._save()
+            self._save(user_id)
             return dict(entry)
 
     def ensure(self, user_id: str, chat_id: str) -> dict | None:
@@ -188,7 +187,7 @@ class ChatIndex:
                 if entry["id"] == chat_id:
                     if entry.get("deleted"):
                         entry["deleted"] = False
-                        self._save()
+                        self._save(user_id)
                     return dict(entry)
             return self.create(user_id, chat_id=chat_id)
 
@@ -203,7 +202,7 @@ class ChatIndex:
                 entry["title"] = (title or "").strip()[:MAX_TITLE]
                 entry["source"] = "user"
                 entry["updated"] = time.time()
-                self._save()
+                self._save(user_id)
                 return dict(entry)
             return None
 
@@ -225,7 +224,7 @@ class ChatIndex:
                     return dict(entry)
                 entry["title"] = text[:MAX_TITLE]
                 entry["source"] = "auto"
-                self._save()
+                self._save(user_id)
                 return dict(entry)
             return None
 
@@ -235,7 +234,7 @@ class ChatIndex:
             for entry in self._live(user_id):
                 if entry["id"] == chat_id:
                     entry["updated"] = time.time()
-                    self._save()
+                    self._save(user_id)
                     return
 
     def remove(self, user_id: str, chat_id: str) -> bool:
@@ -253,7 +252,7 @@ class ChatIndex:
                     return False
                 entry["deleted"] = True
                 entry["updated"] = time.time()
-                self._save()
+                self._save(user_id)
                 return True
             return False
 
@@ -288,25 +287,40 @@ class ChatIndex:
                      reverse=True)
         return entries
 
+    def _file(self, user_id: str) -> Path:
+        return self.root / user_id / "chats.json"
+
     def _load(self) -> None:
-        """Read the file. An unreadable copy is recoverable state, not a
-        configuration error: it starts empty, and the next page load makes a
-        fresh chat."""
+        """Read every `users/<id>/chats.json` that exists.
+
+        An unreadable file is recoverable state, not a configuration error:
+        it starts empty, and the next page load makes a fresh chat.
+        """
         try:
-            payload = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            payload = None
-        users = payload.get("users") if isinstance(payload, dict) else None
-        if not isinstance(users, dict):
+            folders = sorted(self.root.iterdir())
+        except OSError:
             return
-        for user_id, entries in users.items():
-            if not isinstance(entries, list):
+        for folder in folders:
+            if not folder.is_dir():
                 continue
-            kept = [_clean_entry(entry, str(user_id))
-                    for entry in entries if isinstance(entry, dict)]
+            user_id = folder.name
+            try:
+                payload = json.loads((folder / "chats.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(payload, dict) and isinstance(payload.get("chats"), list):
+                raw = payload["chats"]
+            elif isinstance(payload, dict) and isinstance(payload.get("users"), dict):
+                raw = payload["users"].get(user_id, [])
+            else:
+                continue
+            if not isinstance(raw, list):
+                continue
+            kept = [_clean_entry(entry, user_id)
+                    for entry in raw if isinstance(entry, dict)]
             live = [entry for entry in kept if entry and not entry["deleted"]]
             if live:
-                main = self._main_id(str(user_id), live)
+                main = self._main_id(user_id, live)
                 for entry in live:
                     # Old files called the main chat "Main" or a placeholder:
                     # give it its one fixed name now.
@@ -315,15 +329,17 @@ class ChatIndex:
                     if entry["source"] == "placeholder" or entry["title"] in ("", "Main"):
                         entry["title"] = MAIN_TITLE
                         entry["source"] = "user"
-            self._users[str(user_id)] = [entry for entry in kept if entry]
+            self._users[user_id] = [entry for entry in kept if entry]
 
-    def _save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {"version": self.VERSION, "users": self._users}
-        temp = self.path.with_name(self.path.name + ".tmp")
+    def _save(self, user_id: str) -> None:
+        path = self._file(user_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {"version": self.VERSION,
+                   "chats": self._users.get(user_id, [])}
+        temp = path.with_name(path.name + ".tmp")
         temp.write_text(json.dumps(payload, indent=2, ensure_ascii=False),
                         encoding="utf-8")
-        os.replace(temp, self.path)
+        os.replace(temp, path)
 
 
 def is_placeholder(title: str) -> bool:

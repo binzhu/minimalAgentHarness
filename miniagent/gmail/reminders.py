@@ -144,7 +144,8 @@ def apply_reminder_ops(schedule_path: Path | str, ops: list[dict[str, Any]], *,
             continue
         source = existing.get("source")
         if not (isinstance(source, dict) and source.get("type") == "email"
-                and str(source.get("thread_id") or "") == email.thread_id):
+                and str(source.get("thread_id") or "") == email.thread_id
+                and str(existing.get("user") or "") == str(user)):
             results.append({"op": verb, "task_id": task_id,
                             "status": "forbidden"})
             continue

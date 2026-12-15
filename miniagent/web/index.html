@@ -484,7 +484,22 @@
     height: 2px; background: var(--bad);
     transform: rotate(-35deg); transform-origin: center;
   }
-  .chat-panel-bell .bell-label { color: var(--dim); font-size: .9rem; }
+  /* The Gmail icon: a slash when not connected, a full envelope when connected. */
+  .gmail-icon {
+    position: relative; display: inline-flex; align-items: center;
+    justify-content: center; min-width: 2.1rem; min-height: 2.1rem;
+    border: 1px solid var(--line); border-radius: .5rem;
+    background: transparent; color: var(--text); text-decoration: none;
+    font-size: 1.05rem; line-height: 1;
+  }
+  .gmail-icon[aria-disabled="true"] { cursor: default; }
+  .gmail-icon svg { display: block; width: 1.15rem; height: auto; }
+  .gmail-icon.muted::after {
+    content: ""; position: absolute; left: 8%; right: 8%; top: 50%;
+    height: 2px; background: var(--bad);
+    transform: rotate(-35deg); transform-origin: center;
+  }
+  .gmail-icon:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .chat-list {
     flex: 1; overflow-y: auto; padding: .35rem;
     display: flex; flex-direction: column; gap: .1rem;
@@ -634,11 +649,20 @@
     <button id="chatClose" class="ghost" type="button"
             aria-label="close the chat list" title="close">✕</button>
   </div>
-  <!-- The bell toggles web push; app.js owns the click and the state. -->
+  <!-- The bell toggles web push; the Gmail icon connects when slashed. -->
   <div class="chat-panel-bell">
     <button id="chatBell" class="chat-bell" type="button"
             aria-pressed="false" title="notifications">🔔</button>
-    <span id="chatBellLabel" class="bell-label">notifications off</span>
+    <a id="gmailIcon" class="gmail-icon muted" href="/gmail/google"
+       title="connect Gmail" aria-label="connect Gmail">
+      <svg viewBox="52 42 88 66" aria-hidden="true" focusable="false">
+        <path fill="#4285f4" d="M58 108h14V74L52 59v43c0 3.32 2.69 6 6 6"/>
+        <path fill="#34a853" d="M120 108h14c3.32 0 6-2.69 6-6V59l-20 15"/>
+        <path fill="#fbbc04" d="M120 48v26l20-15v-8c0-7.42-8.47-11.65-14.4-7.2"/>
+        <path fill="#ea4335" d="M72 74V48l24 18 24-18v26L96 92"/>
+        <path fill="#c5221f" d="M52 51v8l20 15V48l-5.6-4.2c-5.94-4.45-14.4-.22-14.4 7.2"/>
+      </svg>
+    </a>
   </div>
   <div id="chatList" class="chat-list"></div>
   <div id="chatNote" class="chat-panel-note" hidden></div>

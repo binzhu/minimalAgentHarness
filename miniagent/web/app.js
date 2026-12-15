@@ -74,6 +74,7 @@
   const effortPopLabel = document.getElementById("effortPopLabel");
   const whoEl = document.getElementById("who");
   const logoutBtn = document.getElementById("logout");
+  const gmailIcon = document.getElementById("gmailIcon");
 
   // The chat drawer: its own module, because the list and the transcript are
   // different jobs. It never touches the log; it asks this page to switch.
@@ -540,7 +541,7 @@
               name: file.name || "document", editable: false }, returnTo);
   }
 
-  // A bare viewer path from a message (`/documents/...`). The server owns the
+  // A bare viewer path from a message (`/users/<id>/documents/...`). The server owns the
   // write scope, so ask it for the name and editability (`?meta=1`) before
   // drawing the file; when the caller is not allowed to write, the fetch
   // refuses and the file opens read-only.
@@ -2645,7 +2646,6 @@
   // -- the drawer's notifications bell -------------------------------- //
 
   const chatBell = document.getElementById("chatBell");
-  const chatBellLabel = document.getElementById("chatBellLabel");
 
   function pushCachedEndpoint() {
     try { return localStorage.getItem(PUSH_SUB_KEY) || ""; }
@@ -2670,13 +2670,11 @@
     chatBell.setAttribute("aria-pressed", String(on));
     chatBell.title = on ? "notifications on — click to turn off"
                         : "notifications off — click to turn on";
-    if (chatBellLabel) {
-      chatBellLabel.textContent = on ? "notifications on" : "notifications off";
-    }
   }
 
   async function refreshPushBell() {
     renderPushBell();
+    refreshGmailRow();
     // A stale cache means the browser dropped or rotated the subscription;
     // with permission already granted, try to re-subscribe quietly.
     if (pushSupported() && Notification.permission === "granted" &&
@@ -2739,6 +2737,40 @@
   }
 
   if (chatBell) chatBell.addEventListener("click", pushToggle);
+
+  // -- the drawer's Gmail icon ----------------------------------------- //
+
+  async function refreshGmailRow() {
+    if (!gmailIcon) return;
+    try {
+      const res = await fetch("/gmail/status");
+      if (!res.ok) throw new Error("status " + res.status);
+      const data = await res.json();
+      if (!data.configured) {
+        gmailIcon.classList.add("muted");
+        gmailIcon.removeAttribute("href");
+        gmailIcon.setAttribute("aria-disabled", "true");
+        gmailIcon.title = "Gmail is not set up on this server";
+        return;
+      }
+      if (data.connected) {
+        gmailIcon.classList.remove("muted");
+        gmailIcon.removeAttribute("href");
+        gmailIcon.setAttribute("aria-disabled", "true");
+        gmailIcon.title = "Gmail connected: " + (data.email || "connected");
+      } else {
+        gmailIcon.classList.add("muted");
+        gmailIcon.setAttribute("href", "/gmail/google");
+        gmailIcon.removeAttribute("aria-disabled");
+        gmailIcon.title = "connect Gmail";
+      }
+    } catch (err) {
+      gmailIcon.classList.add("muted");
+      gmailIcon.removeAttribute("href");
+      gmailIcon.setAttribute("aria-disabled", "true");
+      gmailIcon.title = "Gmail status unavailable";
+    }
+  }
 
   // A notification tap focuses an open window and posts the chat URL here;
   // navigating is the same openChat the chat list uses.

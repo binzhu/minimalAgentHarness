@@ -33,7 +33,7 @@
     "redirect": null
   },
   "gmail": {
-    "user": "default",
+    "user": "operator",
     "poll": "5m",
     "redirect": null
   },

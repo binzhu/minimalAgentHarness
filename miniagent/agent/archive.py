@@ -12,12 +12,12 @@ sealed segments — the record — survive it untouched.
 
 Layout, one directory per conversation:
 
-    memory/<chat id>/
+    users/<owner>/memory/<chat id>/
       archive/0001.jsonl      # the messages compaction 1 dropped
       archive/0002.jsonl
       summaries/0001.md       # the summary as of compaction 1
       index.jsonl             # one line per segment
-    transcripts/<chat id>.json  # the live window (the existing store)
+    users/<owner>/transcripts/<chat id>.json  # the live window
 
 The design note calls the last file `live.json`; it is the transcript file the
 server already writes. It holds the newest sealed segment plus the live window

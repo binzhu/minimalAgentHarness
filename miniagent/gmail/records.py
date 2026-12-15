@@ -2,9 +2,9 @@
 
 All three live under one folder in the user's memory:
 
-    memory/<user>/email/records.jsonl    # informational mail, one line each
-    memory/<user>/email/orders.jsonl     # order confirmations
-    memory/<user>/email/quarantine.jsonl # low-confidence mail for manual review
+    users/<user>/memory/email/records.jsonl    # informational mail, one line each
+    users/<user>/memory/email/orders.jsonl     # order confirmations
+    users/<user>/memory/email/quarantine.jsonl # low-confidence mail for manual review
 
 JSONL so `grep` works and an append never rewrites earlier lines. Nothing
 prunes these files: they are the durable record of what the mailbox handled.
@@ -24,7 +24,7 @@ KINDS = ("records", "orders", "quarantine")
 
 
 class EmailRecords:
-    """Append-only JSONL files under `memory/<user>/email/`."""
+    """Append-only JSONL files under `users/<user>/memory/email/`."""
 
     def __init__(self, root: Path | str) -> None:
         self.root = Path(root)

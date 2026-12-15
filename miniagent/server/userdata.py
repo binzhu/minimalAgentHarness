@@ -1,0 +1,81 @@
+"""One folder per user for everything personal.
+
+Layout under `users/<user>/`:
+
+    documents/    the user's files, served by /doc
+    memory/       compaction archives per chat, plus email records
+    transcripts/  one JSON file per chat
+    uploads/      uploaded files per chat
+    chats.json    that user's chat list
+    gmail/        token.json and state.json for the connected mailbox
+
+User ids are validated before they become paths, because the id is the folder
+name. The reserved operator chat uses the same layout as any web user.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from ..config import USERS_DATA_ROOT
+from .chats import owner_of
+from .users import USER_ID
+
+
+def _chat_parts(chat_id: str) -> tuple[str, str]:
+    owner = owner_of(chat_id)
+    tail = chat_id.split("/", 1)[1] if "/" in chat_id else ""
+    return owner, tail
+
+
+class UserData:
+    """Paths for one user's data, rooted at `users/` by default."""
+
+    def __init__(self, root: Path | str = USERS_DATA_ROOT) -> None:
+        self.root = Path(root)
+
+    def _path(self, user_id: str) -> Path:
+        key = str(user_id or "")
+        if not USER_ID.match(key):
+            raise ValueError(f"invalid user id: {user_id!r}")
+        return self.root / key
+
+    def user_dir(self, user_id: str) -> Path:
+        return self._path(user_id)
+
+    def ensure(self, user_id: str) -> Path:
+        """Create the user's folder and standard subfolders, if needed."""
+        folder = self._path(user_id)
+        for name in ("documents", "memory", "transcripts",
+                     "uploads", "gmail"):
+            (folder / name).mkdir(parents=True, exist_ok=True)
+        return folder
+
+    def documents(self, user_id: str) -> Path:
+        return self._path(user_id) / "documents"
+
+    def memory(self, chat_id: str) -> Path:
+        owner, tail = _chat_parts(chat_id)
+        base = self._path(owner) / "memory"
+        return base / tail if tail else base
+
+    def transcripts(self, user_id: str) -> Path:
+        return self._path(user_id) / "transcripts"
+
+    def uploads(self, chat_id: str) -> Path:
+        owner, tail = _chat_parts(chat_id)
+        base = self._path(owner) / "uploads"
+        return base / tail if tail else base
+
+    def gmail(self, user_id: str) -> Path:
+        return self._path(user_id) / "gmail"
+
+    def chats(self, user_id: str) -> Path:
+        return self._path(user_id) / "chats.json"
+
+    def has_legacy_transcript(self, user_id: str) -> bool:
+        """Does a pre-chat-list transcript exist for this user?"""
+        try:
+            return (self.transcripts(user_id) / f"{user_id}.json").is_file()
+        except ValueError:
+            return False

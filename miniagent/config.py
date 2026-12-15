@@ -22,6 +22,8 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 #   agents/<agent>/system_prompt.md   what that agent is told
 #   agents/<agent>/worklog/           what it did, one JSONL file per run
 AGENTS_DIR = PROJECT_ROOT / "agents"
+# Per-user runtime data: documents, memory, transcripts, uploads, chats, gmail.
+USERS_DATA_ROOT = PROJECT_ROOT / "users"
 DEFAULT_PROMPT_PATH = AGENTS_DIR / "franky" / "system_prompt.md"
 DEFAULT_TOOLS_PATH = PROJECT_ROOT / "config" / "tools.json"
 # The loop's own cap when an agent profile sets no budget. Profiles own the
@@ -78,10 +80,10 @@ class GoogleSettings:
 
 @dataclass(frozen=True)
 class GmailSettings:
-    """Which user gets the mailbox, how often to poll, and the OAuth redirect.
+    """Gmail poller settings: legacy owner, poll interval and OAuth redirect.
 
-    `user` is the account whose memory folder receives records and whose main
-    chat receives notifications; absent means `default` (the operator).
+    Each signed-in user connects their own mailbox now, so `user` only names
+    the owner of an old single-mailbox token file (absent means the operator).
     `poll` is a duration like `5m`; absent means every 5 minutes. `redirect`
     is the registered `/gmail/google` URI; absent rebuilds it from the Google
     client's redirect origin.

@@ -28,19 +28,23 @@ miniagent/
 │   ├── events.py    # sequence numbers, replay ring, subscribers
 │   ├── lease.py     # who is allowed to drive a conversation
 │   ├── users.py     # the user list, and cookie logins that name one
+│   ├── userdata.py # one folder per user under users/<id>/
+│   ├── user_migration.py # one-time move of old shared data into users/
 │   ├── cron.py      # scheduled proactive messages
 │   └── oauth.py     # Google sign-in, authorization-code flow
 ├── config.py        # loads prompts, tool schemas and machine settings
 ├── log.py           # one line per event, to the terminal or a file
-├── schedule.py      # atomic read/add/update/remove for cron/task.json
+├── schedule.py      # atomic read/add/update/remove for cron/<user>/task.json
 ├── gmail/           # watch one Gmail mailbox and triage new mail
-│   ├── auth.py      #   mailbox OAuth token, separate from sign-in (.miniagent/gmail.json)
+│   ├── auth.py      #   one mailbox OAuth token file, separate from sign-in
+│   ├── accounts.py  #   per-user tokens in users/<user>/gmail/token.json
+│   ├── manager.py   #   one poller per connected user
 │   ├── api.py       #   Gmail REST: profile, history, messages
 │   ├── message.py   #   one Gmail message -> Email record
 │   ├── clean.py     #   HTML, quoted replies and signatures out of the body
 │   ├── prefilter.py #   one-time codes and ads, skipped before any model call
 │   ├── state.py     #   historyId cursor, processed ids, pending notices
-│   ├── records.py   #   memory/<user>/email/: records, orders, quarantine
+│   ├── records.py   #   users/<user>/memory/email/: records, orders, quarantine
 │   ├── reminders.py #   reminder dates and edits to the cron schedule
 │   ├── triage.py    #   the email triager sub-agent and its JSON outcome
 │   └── service.py   #   the poll loop and the outcome handlers
@@ -78,10 +82,12 @@ agents/                      # one folder per agent: profile, policy and worklog
 └── email_triager/           # the email triage sub-agent
     ├── agent.json
     ├── system_prompt.md
-    └── worklog/
+    └── worklog/<user>/      # one JSONL file per run (gitignored)
 cron/
-├── sample.task.json         # committed example schedule
-├── task.json                # the live schedule (gitignored)
+├── sample.task.json         # committed example schedule shape
+└── <user>/                  # one folder per user (gitignored)
+    ├── task.json            # that user's live schedule
+    └── queue.json           # that user's undeliverable jobs
 └── queue.json               # undeliverable jobs for failure_mode: queue (gitignored)
 tools/
 ├── tls-dev/                 # throwaway local-CA rig (retired)
@@ -114,8 +120,8 @@ limits all read that table. There is no second list to update.
 
 **Persistence is one file per conversation.** A `Conversation` takes a
 `TranscriptStore`: the server passes `FileTranscriptStore`, which loads the
-chat at startup and rewrites `.miniagent/transcripts/<chat>.json` at the end of
-every turn — `default.json` for the operator, `<user>.json` for everyone else.
+chat at startup and rewrites `users/<user>/transcripts/<chat>.json` at the end of
+every turn — `operator.json` for the operator, `<user>.json` for everyone else.
 `NullTranscriptStore` stays the default for callers that want a conversation
 that dies with the process. An event bus and a lease are already separate
 objects, so the server's `ChatRegistry` gives each user their own `Session`.
@@ -301,8 +307,10 @@ Notes for the family:
 
 ### Email (Gmail)
 
-With a Gmail mailbox connected, the server watches it in the background. New
-mail in INBOX is fetched through Gmail's history API, one-time codes and ads
+Each signed-in user can connect their own Gmail mailbox from the ✉ icon in the
+chat drawer. The server then watches each connected mailbox in the background
+with its own poller; every record, reminder and notification belongs to that
+user. New mail in INBOX is fetched through Gmail's history API, one-time codes and ads
 are dropped by regex, and everything else goes to a small email triager
 sub-agent (`agents/email_triager/`). The triager decides what the mail is; the
 Python side applies the result:
@@ -314,18 +322,20 @@ Python side applies the result:
   something far away; a date already past is reported as overdue, never
   scheduled in the past,
 - **event** → reminder is a chat message only (`push: false` in the task),
-- **informational** → appended to `memory/<user>/email/records.jsonl`,
-- **order confirmation** → appended to `memory/<user>/email/orders.jsonl`,
+- **informational** → appended to `users/<user>/memory/email/records.jsonl`,
+- **order confirmation** → appended to `users/<user>/memory/email/orders.jsonl`,
 - **low confidence, bad JSON or a triager failure** → appended to
-  `memory/<user>/email/quarantine.jsonl` for manual review,
+  `users/<user>/memory/email/quarantine.jsonl` for manual review,
 - a new mail in the same thread can update or cancel that thread's reminder
   (only tasks this feature created can be touched).
 
 The first poll starts from the mailbox's current `historyId`; old mail is not
-backfilled. The cursor and handled message ids live in
-`.miniagent/gmail-state.json`, so a restart or a failed poll never processes a
-message twice. The triager has one tool, `notify_user`, for urgent messages,
-and its full transcript goes to `agents/email_triager/worklog/`.
+backfilled. Each user has a token in `users/<user>/gmail/token.json` (mode 0600)
+and a cursor in `users/<user>/gmail/state.json`, so a restart or a failed
+poll never processes a message twice. The triager has one tool, `notify_user`,
+for urgent messages, and its full transcript goes to
+`agents/email_triager/worklog/<user>/`. Old Gmail token files move into
+`users/<user>/gmail/` once on startup.
 
 Setup:
 
@@ -335,12 +345,13 @@ Setup:
    URIs** beside `/login/google`, and make sure your Google account is a test
    user (in Testing mode refresh tokens expire after 7 days; a published app
    needs verification for this restricted scope).
-2. In `config/server.json`, set the `gmail` block: `user` (which account gets
-   the records and notifications, default `default`), `poll` (e.g. `5m`) and
-   `redirect` (`https://<your-host>/gmail/google`).
-3. Restart the server, then while signed in as that user open
-   `https://<your-host>/gmail/google` and approve read-only access. The token is
-   saved in `.miniagent/gmail.json` (mode 0600) and the poller starts at once.
+2. In `config/server.json`, set the `gmail` block: `poll` (e.g. `5m`) and
+   `redirect` (`https://<your-host>/gmail/google`). `user` is only the owner of
+   an old single-mailbox token file; new connections are per user.
+3. Restart the server. Each user signs in, opens the chat drawer (☰), and
+   clicks the slashed ✉ Gmail icon. Approve read-only access. The token is
+   saved in `users/<user>/gmail/token.json` (mode 0600), the icon becomes a full
+   envelope, and that user's poller starts at once.
 
 The email code needs no `pip` package; the OAuth client is the same
 `google` block in `config/server.json` that sign-in uses.
@@ -354,7 +365,7 @@ A task can also carry these optional fields:
   already due still fires on the next tick, so downtime and late-added tasks
   are not lost).
 - `push: false`: deliver the chat message without a phone notification.
-- `failure_mode: "queue"`: keep an undeliverable job in `cron/queue.json` and
+- `failure_mode: "queue"`: keep an undeliverable job in `cron/<user>/queue.json` and
   retry on later ticks, up to 3 attempts and 24 hours. The default `ignore` is
   the old best effort.
 
@@ -448,24 +459,24 @@ Tool results dominate most long sessions, so that is the row to watch.
 ### History that survives a restart
 
 The server keeps one chat per user and writes each to
-`.miniagent/transcripts/<user>.json` at the end of every turn (the operator's
-is `default.json`) — a temporary file, then a rename, so a crash mid-write
-leaves the previous transcript intact instead of a truncated one. The file holds
+`users/<user>/transcripts/<chat>.json` at the end of every turn — a temporary
+file, then a rename, so a crash mid-write leaves the previous transcript intact
+instead of a truncated one. The file holds
 the **newest sealed segment plus the live window** — no system prompt, no
 summary — plus `seal`, a count of the messages at its front that have left the
 model's window, and `base_seq`, the archive segment they came from. Older
-messages live only in `memory/<user>/archive/`, so a long chat does not store
+messages live only in `users/<user>/memory/archive/`, so a long chat does not store
 its whole history twice. The context is `system + latest summary + window`.
 Starting the server again resumes them:
 
 ```
 $ python3 agentctl.py restart
-resumed bin: 431 messages (context 24) from /…/.miniagent/transcripts/bin.json
+resumed bin: 431 messages (context 24) from /…/users/bin/transcripts/bin.json
 context: bin maxContext 16,384: compacting at 13,107 of 16,384 tokens (exact: qwen4)
 ```
 
 `/reset` is the only thing that clears the transcript: it empties the file and
-the context, and deletes the file. The sealed segments in `memory/<user>/`
+the context, and deletes the file. The sealed segments in `users/<user>/memory/`
 survive as the record (see *Auto compaction*). Scrolling up loads older segments
 in the page only; a reload starts again from the newest segment plus the live
 window. Only message text and attachment *ids* are stored: the bytes stay
@@ -481,22 +492,27 @@ the turn it was running.
 ### Users: one conversation each
 
 The web UI starts at `/login` and asks you to sign in. With no Google client
-configured that page lists the demo users in `users.json` — a picker with no
+configured that page lists the demo users in `config/users.json` — a picker with no
 password, which is what it is for. Either way, signing in sets an HttpOnly
 cookie, and every request after that acts as that user:
 
 ```
-.miniagent/
-├── users.json               # who may sign in (seeded with Alice and Bob
-│                            #   when there is no Google client)
-├── sessions.json            # cookie token → user id, mode 0600
-├── transcripts/alice.json   # a user's chat: newest segment + live window
-└── uploads/alice/           # that conversation's files, unreachable from another
+users/alice/                 # created on first sign-in; whole tree gitignored
+├── documents/               # personal files served by /doc
+├── memory/                  # compaction archive (see Auto compaction)
+│   ├── archive/0001.jsonl   #   one numbered segment per compaction
+│   ├── summaries/0001.md    #   that compaction's summary
+│   └── index.jsonl          #   one line per segment: seq, from, to, messages
+├── transcripts/alice.json   # newest segment + live window
+├── uploads/                 # uploaded files per chat
+├── chats.json               # this user's chat list
+└── gmail/                   # token.json and state.json when connected
 
-memory/alice/                # a copy of what left the window (see Auto compaction)
-├── archive/0001.jsonl       #   one numbered segment per compaction
-├── summaries/0001.md        #   that compaction's summary
-└── index.jsonl              #   one line per segment: seq, from, to, messages
+.miniagent/                  # shared runtime: sessions, push, logs, pid
+└── sessions.json            # cookie token → user id, mode 0600
+
+config/users.json            # who may sign in (seeded with Alice and Bob
+                             #   when there is no Google client)
 ```
 
 Each user gets their own `Agent`, `Session`, context budget and event stream,
@@ -520,12 +536,12 @@ and `0` turns compaction off for that person. A value that is neither a
 non-negative number nor `"max"` is ignored, and the default is used instead.
 
 The bearer token is separate on purpose:
-it is `agentctl`'s door and always acts as the operator's `default`
+it is `agentctl`'s door and always acts as the operator's `operator`
 conversation, so a terminal and a browser can share a session without signing
 anyone out. `agentctl status` and the CLI therefore report the operator chat,
 not whichever user the web page is signed in as.
 
-Signing in never creates a user. `users.json` is the guest list: an account is
+Signing in never creates a user. `config/users.json` is the guest list: an account is
 added by hand — edit the file and restart, or call `UserStore.upsert` from code
 — and deleting one stops their cookie working on the next request.
 
@@ -580,8 +596,7 @@ sign in it gains their account's `sub`:
 {"id": "carol", "name": "Carol Example", "email": "carol@example.com"}
 ```
 
-The `id` is this server's own key: it names the transcript and the uploads
-directory, and it does not change when the sign-in method does. A sign-in fills
+The `id` is this server's own key: it names the user's data folder `users/<id>/`, and it does not change when the sign-in method does. A sign-in fills
 in the account's `sub` as `subject`, and finds an existing row by `subject`
 first, then by the verified email, and refuses when neither matches:
 
@@ -666,7 +681,7 @@ the time the call took, and the record's size.
 
 **Compaction never loses a message.** It only moves the point where the
 model's window starts (`context_start`) and sets the summary. The stretch that
-left the window is written to `memory/<user>/archive/0001.jsonl`, with the
+left the window is written to `users/<user>/memory/archive/0001.jsonl`, with the
 summary beside it in `summaries/0001.md` and a line in `index.jsonl`. That
 segment becomes the newest sealed segment in the transcript file, ahead of the
 live window; older segments stay in the archive. So the file stays the size of
@@ -801,7 +816,7 @@ documents every section and field. The live schedule still lives in `cron/`:
 | `agents/<agent>/system_prompt.md` | a sub-agent's policy (browser, coding_agent, cron, email_triager) | describes a capability, not one deployment's persona, so it is committed |
 | `agents/<agent>/worklog/` | the full context of each sub-agent run, one JSONL file per run | holds page text, code and test output that must not enter the chat; local to one deployment |
 | `tools.json` | name, description, parameters for each tool | this is the JSON the model reads when choosing |
-| `cron/sample.task.json` | a generic example schedule | the live schedule is personal and stays in `cron/task.json` (gitignored) |
+| `cron/sample.task.json` | a generic example schedule | the live schedules are personal and stay in `cron/<user>/task.json` (gitignored) |
 
 The prompt and tool files are loaded at startup and passed explicitly into
 `Agent` / `build_toolbox`. A missing, empty, or malformed file is a **startup
@@ -814,7 +829,7 @@ Start machine-local copies from the templates:
 cp config/sample.server.json config/server.json
 chmod 600 config/server.json
 cp agents/franky/sample.system_prompt.md agents/franky/system_prompt.md
-cp cron/sample.task.json cron/task.json
+mkdir -p cron/<user> && cp cron/sample.task.json cron/<user>/task.json
 ```
 
 The profile is required: `agents/<agent>/agent.json` must exist, and its
@@ -827,7 +842,7 @@ optional: without it the server stays on `127.0.0.1:8765` and points at
 `http://localhost:11434/v1`. A malformed `server.json` is a startup error, so a
 typo is never silently ignored.
 
-The live `cron/task.json` is gitignored for the same reason; `cron/sample.task.json`
+The live `cron/<user>/task.json` files are gitignored for the same reason; `cron/sample.task.json`
 is the committed shape.
 
 ```bash

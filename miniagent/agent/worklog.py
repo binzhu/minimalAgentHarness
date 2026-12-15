@@ -7,6 +7,9 @@ The worklog is where that context goes instead:
 
     agents/<agent>/worklog/<UTC time>-<suffix>.jsonl
 
+When a run belongs to one user, pass `user` to put it under
+`agents/<agent>/worklog/<user>/`.
+
 One file per run, written whole at the end. The first line is a header (agent,
 task, outcome, step count, error); every following line is one message exactly
 as the sub-agent held it. JSONL so `grep` works on it.
@@ -28,9 +31,10 @@ from ..config import AGENTS_DIR
 __all__ = ["AGENTS_DIR", "worklog_dir", "write_worklog"]
 
 
-def worklog_dir(agent: str) -> Path:
-    """The folder where one agent's runs are recorded."""
-    return AGENTS_DIR / agent / "worklog"
+def worklog_dir(agent: str, user: str | None = None) -> Path:
+    """The folder where one agent's runs are recorded, optionally per user."""
+    root = AGENTS_DIR / agent / "worklog"
+    return root / user if user else root
 
 
 def write_worklog(
@@ -42,6 +46,7 @@ def write_worklog(
     steps: int,
     error: str | None = None,
     extra: dict[str, Any] | None = None,
+    user: str | None = None,
 ) -> Path:
     """Write one run's full context and return the file's path.
 
@@ -53,7 +58,7 @@ def write_worklog(
     stamp = datetime.fromtimestamp(started, timezone.utc)
     name = (stamp.strftime("%Y-%m-%dT%H-%M-%SZ")
             + f"-{time.time_ns() % 1_000_000:06d}.jsonl")
-    path = worklog_dir(agent) / name
+    path = worklog_dir(agent, user) / name
 
     header: dict[str, Any] = {
         "kind": "worklog",
@@ -65,6 +70,8 @@ def write_worklog(
         "messages": len(messages),
         "error": error,
     }
+    if user:
+        header["user"] = user
     if extra:
         header.update(extra)
 

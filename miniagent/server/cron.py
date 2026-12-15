@@ -27,8 +27,8 @@ Three task fields change what happens around that rule:
 * `push: false` delivers the message into the chat without ringing the phone
   (an event reminder is a chat message only). The default is `true`.
 * `failure_mode: "queue"` keeps a job that could not be delivered in
-  `cron/queue.json` and retries it on the next ticks, up to 3 attempts and 24
-  hours; the default, `ignore`, is the old best effort.
+  `cron/<user>/queue.json` and retries it on the next ticks, up to 3 attempts
+  and 24 hours; the default, `ignore`, is the old best effort.
 
 The rest is best effort by design:
 
@@ -36,14 +36,15 @@ The rest is best effort by design:
 * downtime IS replayed for tasks that fell due within the last 24 hours
   (see `CRON_MAX_CATCHUP`): the first tick after a restart fires each
   missed task once, late,
-* a broken `task.json` is logged and the tick does nothing — the window still
+* a broken `cron/<user>/task.json` is logged and skipped — the window still
   advances, so fixing the file does not release a backlog,
 * a task whose model call fails sends nothing and is logged; the next tick is
   a fresh chance.
 
-`cron/task.json` is re-read every tick, so editing tasks or the interval needs
-no restart. It is gitignored because the schedule is personal;
-`cron/sample.task.json` is the committed example.
+Each user has `cron/<user>/task.json` and `cron/<user>/queue.json`. All files
+are re-read every tick, so editing tasks or the interval needs no restart.
+They are gitignored because the schedule is personal; `cron/sample.task.json`
+is the committed example.
 """
 
 from __future__ import annotations
@@ -214,7 +215,7 @@ class Cron:
                  log: Callable[[str], None] | None = None,
                  chat_id_of: Callable[[str], str] | None = None,
                  push: Any = None) -> None:
-        self.tasks_path = Path(tasks_path)
+        self.cron_dir = Path(tasks_path)
         self.state_path = Path(state_path)
         self.chats = chats
         self.users = users
@@ -228,16 +229,15 @@ class Cron:
         self.chat_id_of = chat_id_of or (lambda user_id: user_id)
         self.log = log or (lambda message: print(message, flush=True))
 
-        # Undeliverable jobs for `failure_mode: "queue"` tasks, beside the
-        # schedule they came from. Only this ticker writes it.
-        self.queue_path = self.tasks_path.with_name("queue.json")
-        self._queue_jobs: list[dict[str, Any]] = []
+        # Undeliverable jobs for `failure_mode: "queue"`, one queue per user
+        # beside that user's task file. Only this ticker writes them.
+        self._queues: dict[str, list[dict[str, Any]]] = {}
 
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._next = 0.0
         self._last = 0.0
-        self._mtime: float | None = None
+        self._mtime: dict[Path, float] = {}
         self._interval = DEFAULT_INTERVAL
         self._complaints: set[str] = set()
 
@@ -279,28 +279,62 @@ class Cron:
     def interval(self) -> float:
         return self._interval
 
-    def _load(self) -> tuple[float, list[dict]] | None:
-        """The task list, or `None` when the file cannot be used."""
+    def _tasks_path(self, user_id: str) -> Path:
+        return self.cron_dir / user_id / "task.json"
+
+    def _queue_path(self, user_id: str) -> Path:
+        return self.cron_dir / user_id / "queue.json"
+
+    def _user_dirs(self) -> list[Path]:
         try:
-            stat = self.tasks_path.stat()
+            children = sorted(self.cron_dir.iterdir())
         except OSError:
-            self._complain("missing", f"cron: no {self.tasks_path}; nothing scheduled")
+            return []
+        return [child for child in children
+                if child.is_dir() and ((child / "task.json").exists()
+                                       or (child / "queue.json").exists())]
+
+    def _load_file(self, path: Path) -> tuple[float, list[dict]] | None:
+        """One user's task list, or `None` when the file cannot be used."""
+        try:
+            stat = path.stat()
+        except OSError:
             return None
-        if stat.st_mtime != self._mtime:
-            self._mtime = stat.st_mtime
+        if stat.st_mtime != self._mtime.get(path):
+            self._mtime[path] = stat.st_mtime
             self._complaints.clear()
         try:
-            payload = json.loads(self.tasks_path.read_text(encoding="utf-8"))
+            payload = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
-            self._complain("broken", f"cron: cannot read {self.tasks_path}: {exc}")
+            self._complain(f"broken:{path}", f"cron: cannot read {path}: {exc}")
             return None
         tasks = payload.get("tasks") if isinstance(payload, dict) else None
         if not isinstance(tasks, list):
-            self._complain("shape", f"cron: {self.tasks_path} needs a \"tasks\" list")
+            self._complain(f"shape:{path}",
+                           f'cron: {path} needs a "tasks" list')
             return None
         interval = parse_interval(payload.get("interval")) or DEFAULT_INTERVAL
-        self._interval = interval
         return interval, [task for task in tasks if isinstance(task, dict)]
+
+    def _load(self) -> list[tuple[str, dict, Path]]:
+        """Every user's tasks and the shortest interval among the files."""
+        files = [(child.name, child / "task.json")
+                 for child in self._user_dirs()
+                 if (child / "task.json").exists()]
+        if not files:
+            self._complain("missing",
+                           f"cron: no {self.cron_dir}/<user>/task.json; nothing scheduled")
+        found: list[tuple[str, dict, Path]] = []
+        intervals: list[float] = []
+        for user_id, path in files:
+            config = self._load_file(path)
+            if config is None:
+                continue
+            interval, tasks = config
+            intervals.append(interval)
+            found.extend((user_id, task, path) for task in tasks)
+        self._interval = min(intervals) if intervals else DEFAULT_INTERVAL
+        return found
 
     def _complain(self, key: str, message: str) -> None:
         """Log a config problem once per version of the file, not once a tick."""
@@ -358,54 +392,57 @@ class Cron:
         race over the same conversation.
         """
         last, self._last = self._last, now
-        self._queue_jobs = self._queue_load()
+        self._queues = self._load_queues()
         try:
             self._retry_queued(now)
             # Read the task list after the retries: a delivered or dropped
             # one-off may just have been removed from the file, and the stale
             # copy must not fire it a second time.
-            config = self._load()
-            if config is not None:
-                for task in config[1]:
-                    self._fire_due(task, last, now)
+            for user_id, task, tasks_path in self._load():
+                self._fire_due(task, user_id, tasks_path, last, now)
         finally:
-            self._queue_save()
+            self._save_queues()
         self._save(now)
 
     # -- queue -------------------------------------------------------------- #
 
-    def _queue_load(self) -> list[dict[str, Any]]:
-        try:
-            payload = json.loads(self.queue_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return []
-        jobs = payload.get("jobs") if isinstance(payload, dict) else None
-        return [dict(job) for job in jobs if isinstance(job, dict)] if isinstance(jobs, list) else []
-
-    def _queue_save(self) -> None:
-        try:
-            self.queue_path.parent.mkdir(parents=True, exist_ok=True)
-            temp = self.queue_path.with_name(self.queue_path.name + ".tmp")
-            temp.write_text(json.dumps({"version": 1, "jobs": self._queue_jobs},
-                                       indent=2, ensure_ascii=False),
-                            encoding="utf-8")
-            os.replace(temp, self.queue_path)
-        except OSError as exc:
-            self.log(f"cron: could not write {self.queue_path}: {exc}")
-
-    def _queued(self, task_id: str, user_id: str | None = None) -> bool:
-        for job in self._queue_jobs:
-            if job.get("task_id") != task_id:
+    def _load_queues(self) -> dict[str, list[dict[str, Any]]]:
+        queues: dict[str, list[dict[str, Any]]] = {}
+        for folder in self._user_dirs():
+            try:
+                payload = json.loads((folder / "queue.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                queues[folder.name] = []
                 continue
-            if user_id is None or job.get("user_id") == user_id:
-                return True
-        return False
+            jobs = payload.get("jobs") if isinstance(payload, dict) else None
+            queues[folder.name] = (
+                [dict(job) for job in jobs if isinstance(job, dict)]
+                if isinstance(jobs, list) else [])
+        return queues
 
-    def _enqueue(self, task: dict, task_id: str, user_id: str, prompt: str,
+    def _save_queues(self) -> None:
+        for user_id, jobs in self._queues.items():
+            path = self._queue_path(user_id)
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                temp = path.with_name(path.name + ".tmp")
+                temp.write_text(json.dumps({"version": 1, "jobs": jobs},
+                                           indent=2, ensure_ascii=False),
+                                encoding="utf-8")
+                os.replace(temp, path)
+            except OSError as exc:
+                self.log(f"cron: could not write {path}: {exc}")
+
+    def _queued(self, task_id: str, user_id: str) -> bool:
+        return any(job.get("task_id") == task_id
+                   for job in self._queues.get(user_id, []))
+
+    def _enqueue(self, user_id: str, task: dict, task_id: str, prompt: str,
                  push: bool, attempts: int, now: float) -> None:
+        jobs = self._queues.setdefault(user_id, [])
         if self._queued(task_id, user_id):
             return
-        self._queue_jobs.append({
+        jobs.append({
             "task_id": task_id,
             "user_id": user_id,
             "prompt": prompt,
@@ -418,70 +455,73 @@ class Cron:
         self.log(f"cron: {task_id} queued for {user_id}")
 
     def _retry_queued(self, now: float) -> None:
-        if not self._queue_jobs:
-            return
-        still: list[dict[str, Any]] = []
-        for job in self._queue_jobs:
-            task_id = str(job.get("task_id") or "task")
-            user_id = str(job.get("user_id") or "")
-            first_at = float(job.get("first_at") or now)
-            attempts = int(job.get("attempts") or 0)
-            if now - first_at > QUEUE_MAX_AGE:
-                self.log(f"cron: {task_id} dropped after 24h in queue ({user_id})")
-                if job.get("once"):
-                    self._complete_once(task_id, skip=job)
+        for user_id, jobs in list(self._queues.items()):
+            if not jobs:
                 continue
-            if attempts >= QUEUE_MAX_ATTEMPTS:
-                self.log(f"cron: {task_id} dropped after {attempts} attempts ({user_id})")
-                if job.get("once"):
-                    self._complete_once(task_id, skip=job)
-                continue
-            outcome = self._run(user_id, task_id, str(job.get("prompt") or ""),
-                                send_push=bool(job.get("push", True)))
-            if outcome == "delivered":
-                if job.get("once"):
-                    self._complete_once(task_id, skip=job)
-                continue
-            if outcome == "busy":
-                still.append(job)  # the job never ran; wait for a free chat
-                continue
-            attempts += 1
-            if attempts >= QUEUE_MAX_ATTEMPTS:
-                self.log(f"cron: {task_id} dropped after {attempts} attempts ({user_id})")
-                if job.get("once"):
-                    self._complete_once(task_id, skip=job)
-                continue
-            job["attempts"] = attempts
-            still.append(job)
-        self._queue_jobs = still
+            still: list[dict[str, Any]] = []
+            for job in jobs:
+                task_id = str(job.get("task_id") or "task")
+                first_at = float(job.get("first_at") or now)
+                attempts = int(job.get("attempts") or 0)
+                if now - first_at > QUEUE_MAX_AGE:
+                    self.log(f"cron: {task_id} dropped after 24h in queue ({user_id})")
+                    if job.get("once"):
+                        self._complete_once(user_id, task_id, skip=job)
+                    continue
+                if attempts >= QUEUE_MAX_ATTEMPTS:
+                    self.log(f"cron: {task_id} dropped after {attempts} attempts ({user_id})")
+                    if job.get("once"):
+                        self._complete_once(user_id, task_id, skip=job)
+                    continue
+                outcome = self._run(user_id, task_id,
+                                    str(job.get("prompt") or ""),
+                                    send_push=bool(job.get("push", True)))
+                if outcome == "delivered":
+                    if job.get("once"):
+                        self._complete_once(user_id, task_id, skip=job)
+                    continue
+                if outcome == "busy":
+                    still.append(job)  # the job never ran; wait for a free chat
+                    continue
+                attempts += 1
+                if attempts >= QUEUE_MAX_ATTEMPTS:
+                    self.log(f"cron: {task_id} dropped after {attempts} attempts ({user_id})")
+                    if job.get("once"):
+                        self._complete_once(user_id, task_id, skip=job)
+                    continue
+                job["attempts"] = attempts
+                still.append(job)
+            self._queues[user_id] = still
 
-    def _complete_once(self, task_id: str, skip: dict[str, Any] | None = None) -> None:
+    def _complete_once(self, user_id: str, task_id: str,
+                       skip: dict[str, Any] | None = None) -> None:
         """Delete a delivered one-off task, once nothing else is queued for it."""
         if any(job is not skip and job.get("task_id") == task_id
-               for job in self._queue_jobs):
+               for job in self._queues.get(user_id, [])):
             return
-        if remove_task_safe(self.tasks_path, task_id, self.log):
+        if remove_task_safe(self._tasks_path(user_id), task_id, self.log):
             self.log(f"cron: once task {task_id} removed after delivery")
 
     # -- firing ------------------------------------------------------------- #
 
-    def _fire_due(self, task: dict, last: float, now: float) -> None:
+    def _fire_due(self, task: dict, user_id: str, tasks_path: Path,
+                  last: float, now: float) -> None:
         task_id = str(task.get("id") or "task")
         when = _parse_when(task.get("when"))
         if when is None:
-            self._complain(f"when:{task_id}",
+            self._complain(f"when:{user_id}:{task_id}",
                            f"cron: task \"{task_id}\" needs when.at as HH:MM "
                            f"(and an optional day, or when.date as YYYY-MM-DD); skipped")
             return
         once = task.get("once") is True
         if once and when[3] is None:
-            self._complain(f"once:{task_id}",
+            self._complain(f"once:{user_id}:{task_id}",
                            f"cron: task \"{task_id}\" is once but needs when.date "
                            f"as YYYY-MM-DD; skipped")
             return
         action = str(task.get("action") or "").strip()
         if not action:
-            self._complain(f"action:{task_id}",
+            self._complain(f"action:{user_id}:{task_id}",
                            f"cron: task \"{task_id}\" needs an action; skipped")
             return
         moment = crossed(when, last, now)
@@ -494,41 +534,27 @@ class Cron:
         if moment is None:
             return
 
-        recipients = self._recipients(task.get("user"))
-        if not recipients:
-            self._complain(f"user:{task_id}",
-                           f"cron: task \"{task_id}\" names no known user; skipped")
-            return
         prompt = self._prompt(task_id, when, moment, action)
         push = task.get("push") is not False
         failure_mode = ("queue" if str(task.get("failure_mode") or "").strip().lower()
                         == "queue" else "ignore")
-        for user_id in recipients:
-            if once and self._queued(task_id, user_id):
-                continue  # already waiting in the queue; retries own it
-            outcome = self._run(user_id, task_id, prompt, send_push=push)
-            if outcome == "delivered":
-                if once:
-                    self._complete_once(task_id)
-            elif outcome == "busy":
-                if failure_mode == "queue":
-                    self._enqueue(task, task_id, user_id, prompt, push,
-                                  0, now)
-                # otherwise leave a once task for the next tick
-            else:  # failed
-                if failure_mode == "queue":
-                    self._enqueue(task, task_id, user_id, prompt, push,
-                                  1, now)
-                elif once:
-                    self.log(f"cron: once task {task_id} dropped after failure "
-                             f"for {user_id}")
-                    remove_task_safe(self.tasks_path, task_id, self.log)
-
-    def _recipients(self, who: object) -> list[str]:
-        name = str(who or "all").strip().lower()
-        if name in {"", "all", "*"}:
-            return [str(user["id"]) for user in self.users.all()]
-        return [name]
+        if once and self._queued(task_id, user_id):
+            return  # already waiting in the queue; retries own it
+        outcome = self._run(user_id, task_id, prompt, send_push=push)
+        if outcome == "delivered":
+            if once:
+                self._complete_once(user_id, task_id)
+        elif outcome == "busy":
+            if failure_mode == "queue":
+                self._enqueue(user_id, task, task_id, prompt, push, 0, now)
+            # otherwise leave a once task for the next tick
+        else:  # failed
+            if failure_mode == "queue":
+                self._enqueue(user_id, task, task_id, prompt, push, 1, now)
+            elif once:
+                self.log(f"cron: once task {task_id} dropped after failure "
+                         f"for {user_id}")
+                remove_task_safe(tasks_path, task_id, self.log)
 
     def _run(self, user_id: str, task_id: str, prompt: str,
              send_push: bool = True) -> str:

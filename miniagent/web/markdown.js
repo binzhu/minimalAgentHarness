@@ -145,11 +145,11 @@
     return -1;
   }
 
-  // A bare link in plain text: an http(s) URL, or a path into one of the two
-  // trees the viewer serves (`/documents/...` and `/projects/...`). One
+  // A bare link in plain text: an http(s) URL, or a path into the trees the
+  // viewer serves (`/users/<id>/documents/...` and `/projects/...`). One
   // pattern, one pass, so a URL that contains `/projects/` is consumed whole
   // and its tail is never linked a second time.
-  const BARE_LINK = /https?:\/\/[^\s<>"`]+|\/(?:documents|projects)\/[^\s<>"'`()\[\]{}]+/g;
+  const BARE_LINK = /https?:\/\/[^\s<>"`]+|\/(?:projects|users\/[a-z0-9][a-z0-9_-]{0,63}\/documents)\/[^\s<>"'`()\[\]{}]+/g;
 
   // A bare viewer path becomes `<a href="/doc" + path>`. Only a file that
   // ends in an extension links: a folder mention stays text, and a path that

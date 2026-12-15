@@ -182,9 +182,9 @@ def _clean(user: dict) -> dict | None:
     """Normalise one record, or reject it. Ids are never guessed."""
     user_id = str(user.get("id") or "").strip().lower()
     name = str(user.get("name") or "").strip()
-    # `default` is the operator's conversation behind the bearer token; a user
-    # with the same id would share that transcript.
-    if not USER_ID.match(user_id) or user_id == "default" or not name:
+    # `operator` is the bearer token's conversation; `default` is its old name.
+    # A user with either id would share that transcript.
+    if not USER_ID.match(user_id) or user_id in {"operator", "default"} or not name:
         return None
     email = str(user.get("email") or "").strip()
     provider = str(user.get("provider") or "demo").strip().lower()

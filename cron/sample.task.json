@@ -3,7 +3,6 @@
   "tasks": [
     {
       "id": "morning-greeting",
-      "user": "all",
       "when": {
         "at": "09:00"
       },
@@ -11,7 +10,6 @@
     },
     {
       "id": "weekly-summary",
-      "user": "all",
       "when": {
         "at": "17:00",
         "day": "sat"

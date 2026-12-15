@@ -40,6 +40,7 @@ import signal
 import socket
 import sys
 import threading
+import time
 from dataclasses import dataclass
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -65,19 +66,21 @@ from ..agent.titling import suggest_title
 from ..config import (
     KNOWN_PROVIDERS,
     PROJECT_ROOT,
+    USERS_DATA_ROOT,
     ConfigError,
     load_server_config,
 )
 from .conversation import Conversation, FileTranscriptStore, active_window
 from .cron import Cron, parse_interval
+from ..gmail.accounts import GmailAccounts
 from ..gmail.api import GmailClient
 from ..gmail.auth import (
-    GmailTokenStore,
     authorize_url as gmail_authorize_url,
     exchange as gmail_exchange,
     new_flow as gmail_new_flow,
     with_redirect as gmail_with_redirect,
 )
+from ..gmail.manager import GmailManager
 from ..gmail.service import (
     DEFAULT_INTERVAL as GMAIL_DEFAULT_INTERVAL,
     EmailService,
@@ -91,9 +94,13 @@ from ..agent.tokenizer import counter_for
 from ..agent.providers import model_context
 from .session import Session
 from .users import COOKIE_NAME, LoginStore, SESSION_TTL, UserStore
+from .userdata import UserData
+from .user_migration import migrate_legacy
 from .push import PushSender, PushStore
 
 RUNTIME_DIR = PROJECT_ROOT / ".miniagent"
+# The web accounts live with the deployment config, not in runtime state.
+USERS_PATH = PROJECT_ROOT / "config" / "users.json"
 # The Gmail mailbox connect flow has its own state cookie and path, apart from
 # the sign-in cookie, so the two OAuth round trips can never be confused.
 GMAIL_STATE_COOKIE = "miniagent_gmail_oauth"
@@ -108,6 +115,8 @@ VIEW_PAGE = WEB_DIR / "view.html"
 # the server fills it in, so renaming the app is a one-line change.
 APP_NAME = "Franky"
 APP_NAME_TOKEN = "{{APP_NAME}}"
+# The operator's own id: the bearer-token chat, never a web user.
+OPERATOR_ID = "operator"
 
 
 def _ui_text(name: str) -> str:
@@ -115,28 +124,35 @@ def _ui_text(name: str) -> str:
     text = (WEB_DIR / name).read_text(encoding="utf-8")
     return text.replace(APP_NAME_TOKEN, APP_NAME)
 
-# The two trees the `/doc` routes serve. Personal documents stay under
-# `documents/<username>/`; shared project files under `projects/`.
+# The trees the `/doc` routes serve. Personal documents live under
+# `users/<username>/documents/`; shared project files under `projects/`.
 PROJECTS_ROOT = PROJECT_ROOT / "projects"
-DOCUMENTS_ROOT = PROJECT_ROOT / "documents"
 DOC_PREFIX = "/doc/"
 DOC_WRITE_EXTS = {".md", ".txt"}
 
 
-def _doc_scope(who: dict | None) -> list[Path]:
+def _doc_scope(who: dict | None,
+               users_root: Path = USERS_DATA_ROOT) -> list[Path]:
     """The roots this identity may read and write under, or `None`.
 
-    * operator bearer — both roots;
-    * a user with `admin: true` — both roots;
-    * any other signed-in user — only their own `documents/<id>/` folder;
+    * operator bearer — shared projects and every user's documents;
+    * a user with `admin: true` — the same;
+    * any other signed-in user — only their own `users/<id>/documents/` folder;
     * anonymous — nothing (the routes answer `login_required` before this).
     """
     if who is None:
         return None
     if who.get("kind") == "operator" or who.get("admin") is True:
-        return [PROJECTS_ROOT, DOCUMENTS_ROOT]
+        roots = [PROJECTS_ROOT]
+        try:
+            roots.extend(child / "documents"
+                         for child in sorted(users_root.iterdir())
+                         if child.is_dir())
+        except OSError:
+            pass
+        return roots
     if who.get("id"):
-        return [DOCUMENTS_ROOT / who["id"]]
+        return [users_root / str(who["id"]) / "documents"]
     return None
 
 
@@ -326,6 +342,7 @@ class _Server(ThreadingHTTPServer):
 
     chats: ChatRegistry
     chats_index: ChatIndex
+    userdata: UserData
     users: UserStore
     logins: LoginStore
     pushes: PushStore
@@ -505,7 +522,7 @@ class Handler(BaseHTTPRequestHandler):
             return cached  # type: ignore[return-value]
         who: dict | None = None
         if self._bearer():
-            who = {"id": "default", "name": "operator", "kind": "operator"}
+            who = {"id": OPERATOR_ID, "name": "operator", "kind": "operator"}
         else:
             token = self._cookie_token()
             user_id = self.server.logins.user_id(token) if token else None  # type: ignore[attr-defined]
@@ -598,6 +615,7 @@ class Handler(BaseHTTPRequestHandler):
         old = self._cookie_token()
         if old:
             self.server.logins.drop(old)  # type: ignore[attr-defined]
+        self.server.userdata.ensure(user["id"])  # type: ignore[attr-defined]
         self._set_cookie(self.server.logins.create(user["id"]))  # type: ignore[attr-defined]
 
     def _logout(self) -> None:
@@ -685,11 +703,12 @@ class Handler(BaseHTTPRequestHandler):
                     "this server. Access denied"
                 )
             # The id in `users.json` stays the key: it names the transcript and
-            # the uploads directory, so it does not move when the sign-in
+            # their data folder, so it does not move when the sign-in
             # method does. `upsert` records the `sub` beside it, and the next
             # sign-in then needs no email match at all.
             who["id"] = known["id"]
             user = users.upsert(who)
+            self.server.userdata.ensure(user["id"])  # type: ignore[attr-defined]
         except (oauth.OAuthError, ConfigError, ValueError) as exc:
             return self._google_failed(str(exc))
         old = self._cookie_token()
@@ -702,27 +721,24 @@ class Handler(BaseHTTPRequestHandler):
     # -- Gmail mailbox connect ---------------------------------------------- #
 
     def _gmail(self, url) -> None:
-        """`/gmail/google`: let the mailbox owner grant read-only Gmail access.
+        """`/gmail/google`: let the signed-in user grant read-only Gmail access.
 
-        Separate from sign-in: the token this stores is the mailbox's own
-        refresh token (`gmail.readonly`, offline), kept in `.miniagent/gmail.json`.
-        The redirect URI is `/gmail/google` beside the login URI, so the Google
-        console must list both.
+        Each user connects their own mailbox; the token is stored under that
+        user's id in `users/<user>/gmail/token.json`. The redirect URI is
+        `/gmail/google` beside the login URI, so the Google console must list
+        both. The flow binds the user id to the OAuth state, so a callback can
+        only save the token for the person who started it.
         """
         client = getattr(self.server, "gmail_client", None)
-        tokens = getattr(self.server, "gmail_tokens", None)
-        if client is None or tokens is None:
+        accounts = getattr(self.server, "gmail_accounts", None)
+        if client is None or accounts is None:
             return self._json(404, {
                 "error": "gmail_not_configured",
                 "message": "no Google client is configured for the Gmail mailbox",
             })
-        who = self._identity() or {}
-        configured = getattr(self.server, "gmail_user", "default") or "default"
-        if who.get("id") != configured and not who.get("admin"):
-            return self._json(403, {
-                "error": "forbidden",
-                "message": f"only the {configured} account can connect the mailbox",
-            })
+        who = self._identity()
+        if who is None:
+            return self._login_required()
         seen = _PORT_SUFFIX.sub("", (self.headers.get("Host") or "").strip().lower())
         wanted = _PORT_SUFFIX.sub("", client.host)
         if wanted and seen != wanted:
@@ -733,11 +749,20 @@ class Handler(BaseHTTPRequestHandler):
             })
         query = parse_qs(url.query)
         if "code" in query or "error" in query:
-            return self._gmail_callback(client, tokens, query)
-        return self._gmail_start(client)
+            return self._gmail_callback(client, accounts, query)
+        return self._gmail_start(client, str(who.get("id") or ""))
 
-    def _gmail_start(self, client: oauth.Client) -> None:
+    def _gmail_start(self, client: oauth.Client, user_id: str) -> None:
         state, verifier = gmail_new_flow()
+        now = time.time()
+        lock = getattr(self.server, "gmail_flows_lock")
+        flows = getattr(self.server, "gmail_flows")
+        with lock:
+            for key in [k for k, item in flows.items()
+                        if float(item.get("expires") or 0) <= now]:
+                flows.pop(key, None)
+            flows[state] = {"user": user_id, "verifier": verifier,
+                            "expires": now + oauth.STATE_TTL}
         cookie = (f"{GMAIL_STATE_COOKIE}={state}.{verifier}; "
                   f"Path={GMAIL_STATE_PATH}; Max-Age={oauth.STATE_TTL}; "
                   f"HttpOnly; SameSite=Lax{self._cookie_secure()}")
@@ -746,16 +771,30 @@ class Handler(BaseHTTPRequestHandler):
             cookie,
         )
 
-    def _gmail_callback(self, client: oauth.Client, tokens,
+    def _gmail_callback(self, client: oauth.Client, accounts: GmailAccounts,
                         query: dict[str, list[str]]) -> None:
         issued = self._cookie(GMAIL_STATE_COOKIE) or ""
         state = (query.get("state") or [""])[0]
-        issued_state, _, verifier = issued.partition(".")
-        if not (state and verifier and issued_state
-                and secrets.compare_digest(issued_state, state)):
+        issued_state, _, issued_verifier = issued.partition(".")
+        lock = getattr(self.server, "gmail_flows_lock")
+        flows = getattr(self.server, "gmail_flows")
+        with lock:
+            flow = flows.pop(state, None)
+        if not (state and flow and issued_state and issued_verifier
+                and secrets.compare_digest(issued_state, state)
+                and secrets.compare_digest(str(flow.get("verifier") or ""),
+                                           issued_verifier)
+                and float(flow.get("expires") or 0) > time.time()):
             return self._json(400, {
                 "error": "gmail_connect_stale",
                 "message": "the connect link is stale or was not started here",
+            })
+        user_id = str(flow.get("user") or "")
+        who = self._identity() or {}
+        if not user_id or str(who.get("id") or "") != user_id:
+            return self._json(400, {
+                "error": "gmail_connect_user_changed",
+                "message": "sign-in changed during the Gmail connect flow",
             })
         error = (query.get("error") or [""])[0]
         if error:
@@ -768,22 +807,46 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(400, {"error": "gmail_connect_failed",
                                     "message": "Google returned no code"})
         try:
-            granted = gmail_exchange(client, client.redirect_uri, code, verifier)
+            granted = gmail_exchange(client, client.redirect_uri, code, issued_verifier)
             email = ""
             try:
                 profile = oauth.userinfo(str(granted.get("access_token") or ""))
                 email = str(profile.get("email") or "")
             except oauth.OAuthError:
                 email = ""
-            tokens.save(granted, email)
+            accounts.store(user_id).save(granted, email)
         except (oauth.OAuthError, ConfigError, ValueError) as exc:
             return self._json(400, {"error": "gmail_connect_failed",
                                     "message": str(exc)})
-        service = getattr(self.server, "email_service", None)
-        if service is not None:
-            service.start()
-        self._json(200, {"ok": True, "email": tokens.email(),
-                         "message": "Gmail connected; the email poller is running"})
+        manager = getattr(self.server, "email_manager", None)
+        if manager is not None:
+            manager.start_user(user_id)
+        self._redirect("/")
+
+    def _gmail_status(self) -> None:
+        who = self._identity() or {}
+        accounts = getattr(self.server, "gmail_accounts", None)
+        if accounts is None or getattr(self.server, "gmail_client", None) is None:
+            return self._json(200, {"configured": False, "connected": False,
+                                    "email": ""})
+        try:
+            status = accounts.status(str(who.get("id") or ""))
+        except ValueError:
+            return self._json(400, {"error": "bad_user"})
+        return self._json(200, status)
+
+    def _gmail_disconnect(self) -> None:
+        who = self._identity() or {}
+        manager = getattr(self.server, "email_manager", None)
+        accounts = getattr(self.server, "gmail_accounts", None)
+        if manager is None or accounts is None:
+            return self._json(404, {"error": "gmail_not_configured"})
+        manager.stop_user(str(who.get("id") or ""))
+        try:
+            removed = accounts.disconnect(str(who.get("id") or ""))
+        except ValueError:
+            return self._json(400, {"error": "bad_user"})
+        return self._json(200, {"ok": True, "disconnected": bool(removed)})
 
     def _google_failed(self, message: str) -> None:
         """A dead end that explains itself and offers the way back.
@@ -898,7 +961,7 @@ class Handler(BaseHTTPRequestHandler):
                     "google.client_id and google.client_secret in "
                     "config/server.json to sign in with Google instead.")
             empty = ('<p class="empty">No users yet — add one to '
-                     'users.json.</p>')
+                     'config/users.json.</p>')
         body = page.replace("{{GOOGLE}}", block).replace(
             "{{USERS}}", "".join(rows) or empty,
         ).replace("{{NOTE}}", note).encode("utf-8")
@@ -994,8 +1057,10 @@ class Handler(BaseHTTPRequestHandler):
         if url.path in {"/", "/index.html"}:
             return self._index()
         if url.path == "/gmail/google":
-            # Signed-in only: the mailbox owner connects their Gmail here.
+            # Signed-in only: each user connects their own mailbox here.
             return self._gmail(url)
+        if url.path == "/gmail/status":
+            return self._gmail_status()
         if url.path == "/me":
             who = self._identity() or {}
             return self._json(200, {"user": {key: who.get(key) for key in
@@ -1133,7 +1198,8 @@ class Handler(BaseHTTPRequestHandler):
         resolved = _resolve_doc_path(relative)
         if resolved is None:
             return None, (404, {"error": "not_found", "path": "/doc"})
-        scopes = _doc_scope(who) or []
+        root = getattr(self.server, "userdata", None)
+        scopes = _doc_scope(who, root.root if root else USERS_DATA_ROOT) or []
         roots = []
         for root in scopes:
             try:
@@ -1170,9 +1236,10 @@ class Handler(BaseHTTPRequestHandler):
         # HTML. Scope and existence were already checked above.
         if params.get("meta", [""])[0] == "1":
             who = self._identity() or {}
+            root = getattr(self.server, "userdata", None)
             self._json(200, {
                 "name": resolved.name,
-                "editable": bool(_doc_scope(who)),
+                "editable": bool(_doc_scope(who, root.root if root else USERS_DATA_ROOT)),
             })
             return
         raw = params.get("raw", [""])[0] == "1"
@@ -1227,7 +1294,8 @@ class Handler(BaseHTTPRequestHandler):
         where a PUT would actually succeed.
         """
         who = self._identity() or {}
-        editable = bool(_doc_scope(who))
+        root = getattr(self.server, "userdata", None)
+        editable = bool(_doc_scope(who, root.root if root else USERS_DATA_ROOT))
         relative = unquote(self.path[len(DOC_PREFIX):])
         try:
             page = _ui_text("view.html")
@@ -1440,6 +1508,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(413, {"error": "too_large", "message": str(exc)})
         if body is None:
             return self._json(400, {"error": "bad_json"})
+
+        if route == "/gmail/disconnect":
+            return self._gmail_disconnect()
 
         if route == "/chats":
             # A new chat starts empty and is named by a random phrase; the
@@ -1667,16 +1738,6 @@ class Handler(BaseHTTPRequestHandler):
         self._json(404, {"error": "not_found", "path": route})
 
 
-def _legacy_transcript(directory: Path):
-    """A probe the chat index uses: does this user have an old transcript?
-
-    Before chats became a list, one account owned one conversation whose file
-    was named after the account. That file becomes the account's first chat.
-    """
-    store = FileTranscriptStore(directory)
-    return lambda user_id: store.path(user_id).exists()
-
-
 def make_server(
     chats: ChatRegistry,
     host: str = "127.0.0.1",
@@ -1691,19 +1752,20 @@ def make_server(
     secure_cookies: bool | None = None,
     chats_index: ChatIndex | None = None,
     gmail_client: oauth.Client | None = None,
-    gmail_tokens: GmailTokenStore | None = None,
-    gmail_user: str = "default",
+    gmail_accounts: GmailAccounts | None = None,
+    userdata: UserData | None = None,
 ) -> _Server:
     httpd = _Server((host, port), Handler)
     httpd.chats = chats
+    data = userdata or UserData(USERS_DATA_ROOT)
+    httpd.userdata = data
     # Which chats each user has, and what they are called. Created here too so
     # a caller that only wants a server (a test, `make_server` directly) still
     # gets one, with the same transcript probe the real server uses.
     httpd.chats_index = chats_index or ChatIndex(
-        RUNTIME_DIR / "chats.json",
-        legacy=_legacy_transcript(RUNTIME_DIR / "transcripts"),
+        data.root, legacy=data.has_legacy_transcript,
     )
-    httpd.users = users or UserStore(RUNTIME_DIR / "users.json")
+    httpd.users = users or UserStore(USERS_PATH)
     httpd.logins = logins or LoginStore(RUNTIME_DIR / "sessions.json")
     httpd.pushes = pushes or PushStore(RUNTIME_DIR / "push.json")
     httpd.push_sender = push_sender or PushSender(httpd.pushes,
@@ -1712,9 +1774,10 @@ def make_server(
     httpd.verbose = verbose
     httpd.google = google
     httpd.gmail_client = gmail_client
-    httpd.gmail_tokens = gmail_tokens
-    httpd.gmail_user = gmail_user
-    httpd.email_service = None
+    httpd.gmail_accounts = gmail_accounts
+    httpd.gmail_flows = {}
+    httpd.gmail_flows_lock = threading.Lock()
+    httpd.email_manager = None
     # Behind a proxy the scheme is not visible from inside the process, so the
     # redirect URI is the witness: HTTPS there means HTTPS in the browser.
     httpd.secure_cookies = (bool(google and google.secure)
@@ -1727,25 +1790,6 @@ _PORT_SUFFIX = re.compile(r":\d+$")
 # A stored upload: a 16-hex id and a format suffix. Used only by the one-time
 # move of pre-account uploads into the operator's directory.
 _UPLOAD_FILE = re.compile(r"^[0-9a-f]{16}\.[a-z0-9]+$")
-
-
-def _migrate_uploads(root: Path) -> None:
-    """Move uploads written before accounts existed into `default/`.
-
-    Uploads are now kept per conversation (`uploads/<chat id>/`). The operator's
-    id is `default`, so this keeps the transcript restored at `default.json`
-    able to find its images instead of leaving the bytes orphaned at the root.
-    """
-    destination = root / "default"
-    try:
-        entries = list(root.iterdir())
-    except OSError:
-        return
-    for path in entries:
-        if not path.is_file() or not _UPLOAD_FILE.match(path.name):
-            continue
-        destination.mkdir(parents=True, exist_ok=True)
-        path.replace(destination / path.name)
 
 
 def _host_entry(name: str, port: int) -> str:
@@ -1927,20 +1971,22 @@ def main(argv: list[str] | None = None) -> int:
         lock.close()
         return 2
 
-    transcripts = FileTranscriptStore(runtime.dir / "transcripts")
+    migrate_legacy(PROJECT_ROOT, runtime.dir, USERS_DATA_ROOT)
+    userdata = UserData(USERS_DATA_ROOT)
+    userdata.ensure(OPERATOR_ID)
     # Built before `make_chat` because a user's context budget is read from it
     # the first time that user's chat is built. `make_server` gets this same
     # store, so an OAuth callback's upsert is seen by the next chat.
-    users = UserStore(runtime.dir / "users.json", seed=[] if google else None)
+    users = UserStore(USERS_PATH, seed=[] if google else None)
     # Which chats each user has. A user with a transcript from before this
     # file existed gets it as their first chat, so nobody's history is left
     # unlisted on disk; `list` is what makes that happen, once per user.
-    chats_index = ChatIndex(runtime.dir / "chats.json",
-                            legacy=_legacy_transcript(runtime.dir / "transcripts"))
+    chats_index = ChatIndex(userdata.root,
+                            legacy=userdata.has_legacy_transcript)
     # The operator's chat is built below, before any page asks for it, so its
     # id goes into the list now: otherwise the first request finds no chat and
     # makes a second, empty one beside the running session.
-    chats_index.ensure("default", "default")
+    chats_index.ensure(OPERATOR_ID, OPERATOR_ID)
 
     def context_budget(chat_id: str, provider) -> tuple[int, str]:
         """The window this user's session plans against, and where it came from.
@@ -1983,20 +2029,20 @@ def main(argv: list[str] | None = None) -> int:
         # list, `alice/3f9a1c2b` for one made since. Everything that is per
         # person (context budget, reasoning level) reads the owner.
         user_id = owner_of(chat_id)
-        # One uploads directory per chat, so an id from one user is not even a
-        # filename in another's.
-        uploads = UploadStore(runtime.dir / "uploads" / chat_id)
+        # Everything personal lives in users/<owner>/; uploads are per chat,
+        # so an id from one user is not even a filename in another's.
+        uploads = UploadStore(userdata.uploads(chat_id))
         # The transcript holds references; the harness asks the store for bytes
         # only while building a request, where base64 is unavoidable.
         agent.image_data = uploads.data_url
         agent.document_parts = uploads.document_parts
-        conversation = Conversation(agent, chat_id, transcripts)
+        transcript_store = FileTranscriptStore(userdata.transcripts(user_id))
+        conversation = Conversation(agent, chat_id, transcript_store)
         limit, why = context_budget(user_id, agent.provider)
-        # The archive belongs to the user, not to the chat id, and lives in the
-        # tracked `memory/` folder so it can be read and grepped beside the
-        # hand-written notes. A segment is split only when it would be more
-        # than ~1.5x the window (bytes are ~4 per token).
-        archive = Archive(PROJECT_ROOT / "memory" / chat_id,
+        # The archive belongs to the user, beside that user's transcripts and
+        # documents. A segment is split only when it would be more than ~1.5x
+        # the window (bytes are ~4 per token).
+        archive = Archive(userdata.memory(chat_id),
                           max_bytes=int(limit * 6) if limit > 0 else 0)
         # Tool schemas travel with every request but never live in `messages`;
         # the trigger measures them, so the compactor counts them in its
@@ -2008,7 +2054,7 @@ def main(argv: list[str] | None = None) -> int:
         compactor = (Compactor(agent.provider, limit, archive=archive,
                                overhead_tokens=overhead, counter=counter)
                      if limit > 0 else None)
-        if chat_id != "default":
+        if chat_id != OPERATOR_ID:
             if compactor is None:
                 log(f"context: {chat_id} {why}: compaction off")
             else:
@@ -2046,40 +2092,45 @@ def main(argv: list[str] | None = None) -> int:
         # rebuilt the context, so this scans the ready record.
         uploads.retain(session.attachment_ids())
         if conversation.messages:
-            head = "resumed" if chat_id == "default" else f"resumed {chat_id}"
+            head = "resumed" if chat_id == OPERATOR_ID else f"resumed {chat_id}"
             # Two numbers, because they differ after a compaction: the file
             # keeps the newest segment plus the window, and the model is sent
             # the window only.
             print(f"{head}: {len(active_window(conversation.messages))} messages "
                   f"(context {len(agent.context_messages())}) "
-                  f"from {transcripts.path(chat_id)}", flush=True)
+                  f"from {transcript_store.path(chat_id)}", flush=True)
         return Chat(session, uploads)
 
-    _migrate_uploads(runtime.dir / "uploads")
     chats = ChatRegistry(make_chat)
-    operator = make_chat("default", built)  # also validates the config files
-    chats.add("default", operator)
+    operator = make_chat(OPERATOR_ID, built)  # also validates the config files
+    chats.add(OPERATOR_ID, operator)
 
-    # Gmail mailbox: its own OAuth client copy (redirect `/gmail/google`) and
-    # its own token file. The poller is built below and started only when a
-    # mailbox token is stored; `/gmail/google` starts it after a fresh connect.
-    gmail_user = settings.gmail.user or "default"
+    # Gmail mailboxes: one OAuth client copy (redirect `/gmail/google`) and
+    # one token per signed-in user under `users/<user>/gmail/`. Old files in
+    # `.miniagent/gmail/` and single-mailbox files move into that layout once.
+    legacy_gmail_user = settings.gmail.user or OPERATOR_ID
+    if legacy_gmail_user == "default":
+        legacy_gmail_user = OPERATOR_ID
     gmail_redirect = (settings.gmail.redirect
                       or (google.origin + GMAIL_STATE_PATH if google else None))
     gmail_client = None
-    gmail_tokens = None
+    gmail_accounts = None
     if google is not None and gmail_redirect:
         gmail_client = gmail_with_redirect(google, gmail_redirect)
-        gmail_tokens = GmailTokenStore(runtime.dir / "gmail.json",
-                                       client=gmail_client)
+        gmail_accounts = GmailAccounts(
+            userdata.root, client=gmail_client,
+            legacy_token=runtime.dir / "gmail.json",
+            legacy_state=runtime.dir / "gmail-state.json",
+            legacy_user=legacy_gmail_user,
+            legacy_dir=runtime.dir / "gmail",
+        )
     try:
         httpd = make_server(chats, args.host, args.port, verbose=args.verbose,
-                            users=users,
+                            users=users, userdata=userdata,
                             logins=LoginStore(runtime.dir / "sessions.json"),
                             google=google, chats_index=chats_index,
                             gmail_client=gmail_client,
-                            gmail_tokens=gmail_tokens,
-                            gmail_user=gmail_user)
+                            gmail_accounts=gmail_accounts)
     except OSError as exc:
         print(f"error: cannot bind {args.host}:{args.port}: {exc}", file=sys.stderr)
         lock.close()
@@ -2143,65 +2194,78 @@ def main(argv: list[str] | None = None) -> int:
         return (chats_index.main_id(user_id)
                 or chats_index.list(user_id)[0]["id"])
 
-    cron = Cron(Path(args.workspace) / "cron" / "task.json",
+    cron = Cron(Path(args.workspace) / "cron",
                 runtime.dir / "cron-state.json", chats, httpd.users,
                 operator=cron_agent,
                 chat_id_of=main_chat_id,
                 push=httpd.push_sender)
     cron.start()
 
-    # The email poller: one thread beside cron, off until a Gmail token exists.
-    email_service = None
-    if gmail_client is not None and gmail_tokens is not None:
-        schedule_path = Path(args.workspace) / "cron" / "task.json"
-        gmail_state = GmailState(runtime.dir / "gmail-state.json")
+    # The email pollers: one thread per connected user, off until a mailbox
+    # connects. Each user has their own token, cursor, records, reminders and
+    # main-chat notification target.
+    email_manager = None
+    if gmail_client is not None and gmail_accounts is not None:
+        gmail_interval = (parse_interval(settings.gmail.poll)
+                          or GMAIL_DEFAULT_INTERVAL)
+        provider_factory = subagent_provider_factory(
+            provider=args.provider, model=args.model,
+            base_url=args.base_url, api_key=args.api_key)
 
-        def email_send(text: str, user: str = gmail_user) -> bool:
-            try:
-                chat = chats.get(main_chat_id(user))
-                result = chat.session.say(text, stop_reason="scheduled")
-                return bool(result.get("ok"))
-            except Exception as exc:  # noqa: BLE001 - a notification must not kill the poller
-                log(f"gmail: could not post notification for {user}: "
-                    f"{type(exc).__name__}: {exc}")
-                return False
-
-        def email_push(text: str, user: str = gmail_user) -> None:
-            try:
-                chat_id = main_chat_id(user)
-                if httpd.push_sender is not None:
-                    httpd.push_sender.notify(user, "Franky", text,
-                                             url=f"/?chat={chat_id}",
-                                             tag=f"franky-chat:{chat_id}")
-            except Exception as exc:  # noqa: BLE001 - push is best effort
-                log(f"gmail: notification push failed: "
-                    f"{type(exc).__name__}: {exc}")
-
-        email_service = EmailService(
-            client=GmailClient(gmail_tokens.access_token),
-            state=gmail_state,
-            records=build_default_records(gmail_user),
-            triager=EmailTriager(
-                provider_factory=subagent_provider_factory(
-                    provider=args.provider, model=args.model,
-                    base_url=args.base_url, api_key=args.api_key),
+        def build_email_service(user_id: str) -> EmailService:
+            tokens = gmail_accounts.store(user_id)
+            state = GmailState(gmail_accounts.state_path(user_id))
+            schedule_path = (Path(args.workspace) / "cron" / user_id
+                             / "task.json")
+            triager = EmailTriager(
+                provider_factory=provider_factory,
                 workspace=Path(args.workspace),
+                user_id=user_id,
                 log=log,
-            ),
-            notifier=Notifier(gmail_state, email_send, email_push),
-            schedule_path=schedule_path,
-            user_id=gmail_user,
-            interval=parse_interval(settings.gmail.poll) or GMAIL_DEFAULT_INTERVAL,
-            log=log,
-        )
-        httpd.email_service = email_service
-        if gmail_tokens.connected():
-            email_service.start()
-            print(f"gmail: mailbox connected; polling every "
-                  f"{int(email_service.interval)}s", flush=True)
+            )
+
+            def email_send(text: str, user: str = user_id) -> bool:
+                try:
+                    chat = chats.get(main_chat_id(user))
+                    result = chat.session.say(text, stop_reason="scheduled")
+                    return bool(result.get("ok"))
+                except Exception as exc:  # noqa: BLE001 - a notification must not kill the poller
+                    log(f"gmail: could not post notification for {user}: "
+                        f"{type(exc).__name__}: {exc}")
+                    return False
+
+            def email_push(text: str, user: str = user_id) -> None:
+                try:
+                    chat_id = main_chat_id(user)
+                    if httpd.push_sender is not None:
+                        httpd.push_sender.notify(user, "Franky", text,
+                                                 url=f"/?chat={chat_id}",
+                                                 tag=f"franky-chat:{chat_id}")
+                except Exception as exc:  # noqa: BLE001 - push is best effort
+                    log(f"gmail: notification push failed: "
+                        f"{type(exc).__name__}: {exc}")
+
+            return EmailService(
+                client=GmailClient(tokens.access_token),
+                state=state,
+                records=build_default_records(user_id, userdata.root),
+                triager=triager,
+                notifier=Notifier(state, email_send, email_push),
+                schedule_path=schedule_path,
+                user_id=user_id,
+                interval=gmail_interval,
+                log=log,
+            )
+
+        email_manager = GmailManager(gmail_accounts, build_email_service, log=log)
+        httpd.email_manager = email_manager
+        started = email_manager.start_connected()
+        if started:
+            print(f"gmail: polling {len(started)} mailbox(es) every "
+                  f"{int(gmail_interval)}s: {', '.join(started)}", flush=True)
         else:
-            print(f"gmail: not connected; open {gmail_redirect} while signed in "
-                  f"as {gmail_user} to connect", flush=True)
+            print(f"gmail: no mailbox connected; a signed-in user can connect "
+                  f"at {gmail_redirect}", flush=True)
 
     stopping = {"count": 0}
 
@@ -2220,8 +2284,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         httpd.serve_forever(poll_interval=0.2)
     finally:
-        if email_service is not None:
-            email_service.stop()
+        if email_manager is not None:
+            email_manager.stop_all()
         cron.stop()
         chats.close()
         httpd.server_close()
