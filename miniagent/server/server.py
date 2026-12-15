@@ -75,6 +75,7 @@ from ..agent.tokenizer import counter_for
 from ..agent.providers import model_context
 from .session import Session
 from .users import COOKIE_NAME, LoginStore, SESSION_TTL, UserStore
+from .push import PushSender, PushStore
 
 RUNTIME_DIR = PROJECT_ROOT / ".miniagent"
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
@@ -306,6 +307,8 @@ class _Server(ThreadingHTTPServer):
     chats_index: ChatIndex
     users: UserStore
     logins: LoginStore
+    pushes: PushStore
+    push_sender: PushSender
     token: str
     verbose: bool
     allowed_hosts: set[str] | None = None
@@ -877,6 +880,15 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/reasoning":
             return self._json(200, {"ok": True,
                                     "reasoning_effort": self.session.reasoning_effort})
+        if url.path == "/push/vapid-public-key":
+            # The page subscribes with this, so the key is never baked into a
+            # cached shell; regenerating it invalidates old subscriptions, which
+            # the 404/410 prune cleans up.
+            key = self.server.push_sender.public_key()  # type: ignore[attr-defined]
+            if not key:
+                return self._json(503, {"error": "push_unavailable",
+                                        "message": "no VAPID public key"})
+            return self._json(200, {"public_key": key})
         if url.path == "/events":
             return self._events(url.query)
         if url.path.startswith("/image/"):
@@ -1378,6 +1390,26 @@ class Handler(BaseHTTPRequestHandler):
                 return self._lease_lost()
             return self._json(200, {"ok": True, "busy": self.session.busy})
 
+        if route == "/push/subscribe":
+            # Body is the browser's PushSubscription JSON. Only https
+            # endpoints are kept: those are the only ones a browser can
+            # produce, and anything else is not worth storing.
+            who = self._identity() or {}
+            sub = body.get("subscription")
+            if not isinstance(sub, dict):
+                sub = body
+            if not self.server.pushes.add(who["id"], sub):  # type: ignore[attr-defined]
+                return self._json(400, {"error": "bad_subscription",
+                                        "message": "expected a PushSubscription "
+                                                   "with an https endpoint and keys"})
+            return self._json(201, {"ok": True})
+
+        if route == "/push/unsubscribe":
+            who = self._identity() or {}
+            endpoint = str(body.get("endpoint") or "")
+            removed = self.server.pushes.remove(who["id"], endpoint)  # type: ignore[attr-defined]
+            return self._json(200, {"ok": True, "removed": removed})
+
         if route == "/turn":
             # A cookie carries no lease: the turn itself is the lock
             # (`start_turn` refuses while one is running), so a browser tab
@@ -1518,6 +1550,8 @@ def make_server(
     verbose: bool = False,
     users: UserStore | None = None,
     logins: LoginStore | None = None,
+    pushes: PushStore | None = None,
+    push_sender: PushSender | None = None,
     google: oauth.Client | None = None,
     secure_cookies: bool | None = None,
     chats_index: ChatIndex | None = None,
@@ -1533,6 +1567,9 @@ def make_server(
     )
     httpd.users = users or UserStore(RUNTIME_DIR / "users.json")
     httpd.logins = logins or LoginStore(RUNTIME_DIR / "sessions.json")
+    httpd.pushes = pushes or PushStore(RUNTIME_DIR / "push.json")
+    httpd.push_sender = push_sender or PushSender(httpd.pushes,
+                                                  RUNTIME_DIR / "vapid.json")
     httpd.token = token or secrets.token_urlsafe(32)
     httpd.verbose = verbose
     httpd.google = google
@@ -1940,12 +1977,15 @@ def main(argv: list[str] | None = None) -> int:
     # minutes" into "did we just cross 09:00", so the ticker is here rather
     # than in cron(8): it already has the sessions, and nobody has to log in
     # as a user to reach one.
-    # A scheduled job names a user; its reply lands in the chat that user used
-    # last, the same one their page opens.
+    # A scheduled job names a user; its reply lands in that user's main
+    # chat, the persistent conversation their page keeps.
     cron = Cron(Path(args.workspace) / "cron" / "task.json",
                 runtime.dir / "cron-state.json", chats, httpd.users,
                 operator=cron_agent,
-                chat_id_of=lambda user_id: chats_index.list(user_id)[0]["id"])
+                chat_id_of=lambda user_id: (
+                    chats_index.main_id(user_id)
+                    or chats_index.list(user_id)[0]["id"]),
+                push=httpd.push_sender)
     cron.start()
 
     stopping = {"count": 0}

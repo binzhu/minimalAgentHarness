@@ -148,15 +148,19 @@ class Cron:
     def __init__(self, tasks_path: Path | str, state_path: Path | str,
                  chats: Any, users: Any, operator: Any = None,
                  log: Callable[[str], None] | None = None,
-                 chat_id_of: Callable[[str], str] | None = None) -> None:
+                 chat_id_of: Callable[[str], str] | None = None,
+                 push: Any = None) -> None:
         self.tasks_path = Path(tasks_path)
         self.state_path = Path(state_path)
         self.chats = chats
         self.users = users
         self.operator = operator
+        # The server's `PushSender`, when there is one: a delivered job also
+        # rings the recipient's phone. `None` keeps cron usable on its own.
+        self.push = push
         # A task names a user, but a user now has several chats. The job speaks
-        # in the chat that user used last — the one their page opens — which
-        # the server answers with through this callable.
+        # in that user's main chat — the persistent one — which the server
+        # answers with through this callable.
         self.chat_id_of = chat_id_of or (lambda user_id: user_id)
         self.log = log or (lambda message: print(message, flush=True))
 
@@ -355,6 +359,14 @@ class Cron:
                      f"({delivered.get('reason')})")
             return
         self.log(f"cron: {task_id} -> {chat_id}")
+        if self.push is not None:
+            # A notification, not a second delivery: the message already
+            # landed in the chat above. The banner shows just the icon and
+            # title; the full text rides in the payload as `data`, available
+            # to the click handler. `notify` never blocks or raises.
+            self.push.notify(user_id, "Franky", text,
+                             url=f"/?chat={chat_id}",
+                             tag=f"franky-chat:{chat_id}")
 
     def _worklog(self, task_id: str, chat_id: str, prompt: str,
                  messages: list[dict], stop_reason: str, steps: int,

@@ -25,6 +25,9 @@
   function mount(opts) {
     const { button, panel, backdrop, list, newButton, closeButton, note } = opts;
     const onSelect = typeof opts.onSelect === "function" ? opts.onSelect : () => {};
+    // The page refreshes anything that lives in the drawer (the notifications
+    // bell) every time it opens; the list itself stays the module's own job.
+    const onOpen = typeof opts.onOpen === "function" ? opts.onOpen : () => {};
 
     // An old cached shell may load this file without the drawer's markup. The
     // chat itself still works, so the page gets a controller that does nothing
@@ -59,6 +62,7 @@
       });
       button.setAttribute("aria-expanded", "true");
       hideNote();
+      onOpen();
       // Ask again each time it opens: a chat's name can change behind this
       // page (the model names it after the first answer) and another window
       // can add or delete one. The rows are redrawn from that answer, so the

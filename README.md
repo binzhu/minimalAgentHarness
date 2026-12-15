@@ -258,6 +258,32 @@ tunnel ending in TLS) and make sure its `Host` header reaches the server, which
 checks it. The service worker caches only the shell, so an installed app still
 needs the server running to talk to the agent.
 
+### Push notifications
+
+The installed app can ring even when it is closed: a scheduled job's answer
+is delivered as a web push notification showing the icon, the title
+("Franky") and the full message; tapping it opens the chat. Notifications are
+toggled from the **bell in the chat drawer** (☰): a slashed bell means
+notifications are off — click it to enable, and on first enable the browser
+shows its permission prompt; an unslashed bell means notifications are on —
+click it to turn them off. If a prompt was dismissed or denied, allow
+notifications from the browser's site settings, then toggle the bell again.
+
+Notes for the family:
+
+- **iOS (iPhone/iPad):** push only works for a PWA **installed to the Home
+  Screen** (Safari → Share → *Add to Home Screen*), and only on iOS 16.4+.
+  The plain Safari tab gets no notifications — the Home Screen install is a
+  hard requirement for the bell to do anything on iOS.
+- **Android/desktop:** Chrome and Edge work in any tab, but push needs a
+  secure context, so plain `http://<lan-ip>:8765` will not do — put HTTPS in
+  front of the server (see the proxy section above).
+- The server generates its VAPID keys on first run into
+  `.miniagent/vapid.json`; subscriptions live in `.miniagent/push.json`. Both
+  are local state — deleting them just means re-subscribing the devices.
+- Sending needs the `pywebpush` package (`pip install -r requirements.txt`);
+  without it, the server logs the send failure and everything else works.
+
 ### HTTPS behind a reverse proxy (SWAG)
 
 The server stays plain HTTP and knows nothing about certificates; SWAG (nginx +

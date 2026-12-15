@@ -86,6 +86,9 @@
     closeButton: document.getElementById("chatClose"),
     note: document.getElementById("chatNote"),
     onSelect: (id) => openChat(id),
+    // The notifications bell lives in the drawer's markup; refresh its state
+    // every time the drawer opens (see refreshPushBell below).
+    onOpen: refreshPushBell,
   });
 
   // Every window is a viewer of one server-side conversation. Nothing here is
@@ -980,9 +983,14 @@
     const runs = [];
     let run = null;
     for (const group of groups) {
-      if (group && group.message && group.message.role === "assistant") {
-        if (!run) { run = []; runs.push(run); }
+      const message = group && group.message;
+      // A scheduled message is a whole turn by itself: no user message sits
+      // above it, so it must not be merged into the assistant run before it.
+      const scheduled = message && message.role === "assistant" && message.scheduled;
+      if (message && message.role === "assistant") {
+        if (!run || scheduled) { run = []; runs.push(run); }
         run.push(group);
+        if (scheduled) run = null;
         continue;
       }
       run = null;
@@ -1178,14 +1186,41 @@
   // lowest sequence number the page already holds.
   const HISTORY_PAGE = 3;   // segments per request
   const HISTORY_MAX = 10;   // pages kept in the DOM; the archive is on disk
-  const scrollBack = { pages: [], done: false, loading: false };
+  // How long the typing dots show before the fetch starts on scroll up.
+  const HISTORY_WAIT = 500;
+  const scrollBack = { pages: [], done: false, loading: false,
+                       timer: null, controller: null };
   // The scroll-back cursor before any page is loaded: the sequence number of
   // the oldest segment `/transcript` already drew, so the first scroll-back
   // fetch asks for the segments *older* than those and never re-renders them.
   // Set from each `/transcript` response's `oldest_segment`.
   let historyCursor = null;
-  const historyTop = el("div", "history-more",
-    "scroll up to load earlier messages");
+  const historyTop = el("div", "history-more");
+  const historyHint = el("span", null, "scroll up to load earlier messages");
+  const historyDots = el("div", "typing");
+  historyDots.append(el("span"), el("span"), el("span"));
+  historyDots.hidden = true;
+  historyTop.append(historyHint, historyDots);
+
+  function setHistoryWaiting(on) {
+    historyDots.hidden = !on;
+    historyHint.hidden = on;
+  }
+
+  // Stop a pending or running load: the reader scrolled back down, or the
+  // chat changed. What was already loaded stays.
+  function cancelHistoryLoad() {
+    if (scrollBack.timer) {
+      clearTimeout(scrollBack.timer);
+      scrollBack.timer = null;
+    }
+    if (scrollBack.controller) {
+      scrollBack.controller.abort();
+      scrollBack.controller = null;
+    }
+    scrollBack.loading = false;
+    setHistoryWaiting(false);
+  }
 
   function historyNodes() {
     return scrollBack.pages.flatMap((page) => page.nodes);
@@ -1212,16 +1247,33 @@
   }
 
   function resetHistory() {
+    cancelHistoryLoad();
     scrollBack.pages = [];
     scrollBack.done = false;
-    scrollBack.loading = false;
     historyCursor = null;
     historyTop.hidden = false;
   }
 
-  async function loadHistory() {
+  // The sentinel entered the viewport: wait half a second with the dots
+  // going, then fetch. A scroll back down cancels the wait or the fetch.
+  function requestHistory() {
     if (scrollBack.loading || scrollBack.done || closing) return;
     scrollBack.loading = true;
+    setHistoryWaiting(true);
+    scrollBack.timer = setTimeout(() => {
+      scrollBack.timer = null;
+      loadHistory();
+    }, HISTORY_WAIT);
+  }
+
+  async function loadHistory() {
+    if (scrollBack.done || closing) {
+      scrollBack.loading = false;
+      setHistoryWaiting(false);
+      return;
+    }
+    const controller = new AbortController();
+    scrollBack.controller = controller;
     try {
       // Once a page is loaded the cursor is its lowest seq; before that it is
       // the oldest segment `/transcript` already drew (or nothing, when there
@@ -1230,10 +1282,12 @@
         ? "&before=" + scrollBack.pages[0].seq
         : (historyCursor !== null ? "&before=" + historyCursor : "");
       const response = await fetch(
-        chatUrl("/history?limit=" + HISTORY_PAGE + before), { cache: "no-store" });
+        chatUrl("/history?limit=" + HISTORY_PAGE + before),
+        { cache: "no-store", signal: controller.signal });
       if (response.status === 401) return signedOut();
       if (!response.ok) throw new Error(response.status + " " + response.statusText);
       const data = await response.json();
+      if (controller.signal.aborted) return;
       const segments = data.segments || [];
       if (!segments.length) {
         scrollBack.done = true;
@@ -1264,17 +1318,23 @@
         historyTop.hidden = true;
       }
     } catch (err) {
-      // Keep what is loaded; the sentinel is still in the page, so leaving and
-      // re-entering it retries.
+      // Aborted or failed: keep what is loaded; the sentinel is still in the
+      // page, so leaving and re-entering it retries.
     } finally {
-      scrollBack.loading = false;
+      if (scrollBack.controller === controller) {
+        scrollBack.controller = null;
+        scrollBack.loading = false;
+        setHistoryWaiting(false);
+      }
     }
   }
 
   // The sentinel is the first child of the log: when it enters the viewport,
   // the reader has reached the top of what is loaded and wants an older page.
+  // When it leaves the viewport, the reader scrolled back down: stop.
   const historyWatch = new IntersectionObserver((entries) => {
-    if (entries.some((entry) => entry.isIntersecting)) loadHistory();
+    if (entries.some((entry) => entry.isIntersecting)) requestHistory();
+    else cancelHistoryLoad();
   }, { root: log, rootMargin: "150px 0px 0px 0px" });
   historyWatch.observe(historyTop);
 
@@ -2525,15 +2585,183 @@
   loadMe();
   loadCapabilities().finally(startChats);
 
+  // -- web push notifications ---------------------------------------- //
+  // Subscriptions are stored server-side per user (miniagent/server/push.py).
+  // The endpoint is cached in localStorage so an unchanged subscription is
+  // not re-POSTed on every load; a browser that rotates keys produces a new
+  // endpoint and is re-registered by the normal startup flow.
+
+  const PUSH_SUB_KEY = "franky.push.sub";
+
+  function pushSupported() {
+    return ("serviceWorker" in navigator && "PushManager" in window &&
+            "Notification" in window);
+  }
+
+  // The subscription key arrives base64url; pushManager wants bytes.
+  function urlBase64ToUint8Array(text) {
+    const padded = text + "=".repeat((4 - (text.length % 4)) % 4);
+    const raw = atob(padded.replace(/-/g, "+").replace(/_/g, "/"));
+    return Uint8Array.from([...raw].map((ch) => ch.charCodeAt(0)));
+  }
+
+  async function pushSubscribe() {
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (!reg) return false;
+      const res = await fetch("/push/vapid-public-key", { cache: "no-store" });
+      if (!res.ok) return false;
+      const { public_key } = await res.json();
+      const sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(public_key),
+      });
+      if (localStorage.getItem(PUSH_SUB_KEY) === sub.endpoint) {
+        return true;  // unchanged subscription, already stored server-side
+      }
+      const post = await fetch("/push/subscribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ subscription: sub.toJSON() }),
+      });
+      if (!post.ok) {
+        localStorage.removeItem(PUSH_SUB_KEY);
+        return false;
+      }
+      localStorage.setItem(PUSH_SUB_KEY, sub.endpoint);
+      return true;
+    } catch (err) {
+      return false;
+    }
+  }
+
+  // No startup permission ask any more: the bell in the chat drawer is the
+  // one and only trigger (pushToggle). initPush only re-syncs the button.
+  async function initPush() {
+    if (!pushSupported()) return;
+    await refreshPushBell();
+  }
+
+  // -- the drawer's notifications bell -------------------------------- //
+
+  const chatBell = document.getElementById("chatBell");
+  const chatBellLabel = document.getElementById("chatBellLabel");
+
+  function pushCachedEndpoint() {
+    try { return localStorage.getItem(PUSH_SUB_KEY) || ""; }
+    catch (err) { return ""; }
+  }
+
+  // Enabled = permission granted AND a subscription endpoint we believe is
+  // still live. There is no /push/status endpoint, so the localStorage cache
+  // is what "subscribed" means here; pushSubscribe() re-registers when the
+  // browser has rotated its keys.
+  function pushEnabled() {
+    return pushSupported() &&
+           typeof Notification !== "undefined" &&
+           Notification.permission === "granted" &&
+           !!pushCachedEndpoint();
+  }
+
+  function renderPushBell() {
+    if (!chatBell) return;
+    const on = pushEnabled();
+    chatBell.classList.toggle("muted", !on);
+    chatBell.setAttribute("aria-pressed", String(on));
+    chatBell.title = on ? "notifications on — click to turn off"
+                        : "notifications off — click to turn on";
+    if (chatBellLabel) {
+      chatBellLabel.textContent = on ? "notifications on" : "notifications off";
+    }
+  }
+
+  async function refreshPushBell() {
+    renderPushBell();
+    // A stale cache means the browser dropped or rotated the subscription;
+    // with permission already granted, try to re-subscribe quietly.
+    if (pushSupported() && Notification.permission === "granted" &&
+        !pushCachedEndpoint()) {
+      if (await pushSubscribe()) renderPushBell();
+    }
+  }
+
+  async function pushUnsubscribe() {
+    const endpoint = pushCachedEndpoint();
+    if (endpoint) {
+      try {
+        await fetch("/push/unsubscribe", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ endpoint }),
+        });
+      } catch (err) {
+        // The server may be unreachable; the local state below is still
+        // cleared so the button does not lie about being enabled.
+      }
+    }
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      const sub = reg && await reg.pushManager.getSubscription();
+      if (sub) await sub.unsubscribe();
+    } catch (err) {
+      // Nothing local to undo if the subscription is already gone.
+    }
+    try { localStorage.removeItem(PUSH_SUB_KEY); } catch (err) {}
+  }
+
+  async function pushToggle() {
+    if (!pushSupported()) {
+      hint("notifications need https and a supported browser");
+      return;
+    }
+    if (pushEnabled()) {
+      await pushUnsubscribe();
+      renderPushBell();
+      return;
+    }
+    if (Notification.permission === "denied") {
+      // The browser will not re-prompt; only the site settings can undo a
+      // denial. Keep the slashed bell.
+      hint("notifications are blocked — allow them in the browser's site settings");
+      return;
+    }
+    if (Notification.permission === "default") {
+      const answer = await Notification.requestPermission();
+      if (answer !== "granted") {
+        renderPushBell();
+        return;
+      }
+    }
+    // "granted" (just asked or already): run the subscribe flow.
+    const ok = await pushSubscribe();
+    renderPushBell();
+    hint(ok ? "notifications on" : "could not turn notifications on");
+  }
+
+  if (chatBell) chatBell.addEventListener("click", pushToggle);
+
+  // A notification tap focuses an open window and posts the chat URL here;
+  // navigating is the same openChat the chat list uses.
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.addEventListener("message", (event) => {
+      const data = event.data;
+      if (!data || typeof data.open !== "string" || !data.open) return;
+      const id = new URL(data.open, location.origin).searchParams.get("chat");
+      if (id) openChat(id);
+    });
+  }
+
   // The worker only caches the shell, so the icon opens with the composer even
   // when the server is down. Registration is silent when the browser refuses:
   // service workers need a secure context, and this page is usually opened
   // over plain http on a LAN address, where there is nothing to register.
   if ("serviceWorker" in navigator) {
     window.addEventListener("load", () => {
-      navigator.serviceWorker.register("/sw.js").catch((err) => {
-        console.warn("service worker not registered: " + err.message);
-      });
+      navigator.serviceWorker.register("/sw.js")
+        .then(() => initPush())
+        .catch((err) => {
+          console.warn("service worker not registered: " + err.message);
+        });
     });
   }
 })();

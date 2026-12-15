@@ -174,6 +174,8 @@
     padding: .25rem .6rem; border: 1px dashed var(--line); border-radius: 999px;
   }
   .history-more[hidden] { display: none; }
+  .history-more .typing { padding: 0; }
+  .history-more .typing[hidden] { display: none; }
   .history-label { align-self: center; text-transform: uppercase;
                    letter-spacing: .06em; font-size: .7rem; }
   .reasoning { margin-bottom: .5rem; color: var(--dim); font-size: .85rem; }
@@ -465,6 +467,24 @@
     padding: .6rem .7rem; border-bottom: 1px solid var(--line);
   }
   .chat-panel-head strong { flex: 1; font-weight: 600; }
+  /* The notifications row: the bell toggles web push (see app.js). */
+  .chat-panel-bell {
+    display: flex; align-items: center; gap: .6rem;
+    padding: .45rem .7rem; border-bottom: 1px solid var(--line);
+  }
+  .chat-bell {
+    position: relative; border: 1px solid var(--line);
+    background: transparent; color: var(--text); border-radius: .5rem;
+    padding: .3rem .55rem; font-size: 1.05rem; line-height: 1;
+    cursor: pointer;
+  }
+  /* A red diagonal slash over the muted bell: notifications are off. */
+  .chat-bell.muted::after {
+    content: ""; position: absolute; left: 8%; right: 8%; top: 50%;
+    height: 2px; background: var(--bad);
+    transform: rotate(-35deg); transform-origin: center;
+  }
+  .chat-panel-bell .bell-label { color: var(--dim); font-size: .9rem; }
   .chat-list {
     flex: 1; overflow-y: auto; padding: .35rem;
     display: flex; flex-direction: column; gap: .1rem;
@@ -613,6 +633,12 @@
     <button id="chatNew" type="button">new chat</button>
     <button id="chatClose" class="ghost" type="button"
             aria-label="close the chat list" title="close">✕</button>
+  </div>
+  <!-- The bell toggles web push; app.js owns the click and the state. -->
+  <div class="chat-panel-bell">
+    <button id="chatBell" class="chat-bell" type="button"
+            aria-pressed="false" title="notifications">🔔</button>
+    <span id="chatBellLabel" class="bell-label">notifications off</span>
   </div>
   <div id="chatList" class="chat-list"></div>
   <div id="chatNote" class="chat-panel-note" hidden></div>

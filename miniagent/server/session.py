@@ -534,8 +534,12 @@ class Session:
                         "message": "server is shutting down"}
             self.agent.ensure_system_message()
             sent_at = time.time()
+            # `scheduled` marks a message that came from the scheduler, not
+            # from a chat turn: the page uses it to draw the message in its
+            # own box instead of merging it with the assistant message above
+            # it (there is no user message between the two).
             self.agent.messages.append({"role": "assistant", "content": text,
-                                        "time": sent_at})
+                                        "time": sent_at, "scheduled": True})
         self._persist()
         self.emit("assistant", step=0, content=text, reasoning=None, tool_calls=[],
                   time=sent_at)
