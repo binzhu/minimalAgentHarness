@@ -140,7 +140,7 @@ class Session:
         # `xhigh`. Per conversation, because it changes how this chat answers.
         # The caller resolves it: the user's own `reasoning_effort` in
         # users.json if set, else the server's `server.reasoning_effort` in
-        # config/local.json, else the code default `low` (since 2026-12-14,
+        # config/server.json, else the code default `low` (since 2026-12-14,
         # where it used to be unset — the template then reads the field as
         # `high`). Setting it explicitly keeps the slider and the wire form
         # in agreement from the first turn.

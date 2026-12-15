@@ -9,7 +9,7 @@ the whole point — closing your terminal must not close the session.
     python3 agentctl.py serve                 # start if needed, then attach
     python3 agentctl.py serve "summarise this repo"
     python3 agentctl.py status                # state, owner, context size
-    python3 agentctl.py restart               # stop, then start from config/local.json
+    python3 agentctl.py restart               # stop, then start from config/server.json
     python3 agentctl.py stop                  # graceful: waits for the turn
     python3 agentctl.py stop --now            # don't wait
 
@@ -40,8 +40,8 @@ from miniagent.config import (
     KNOWN_PROVIDERS,
     PROJECT_ROOT,
     ConfigError,
-    LocalConfig,
-    load_local_config,
+    ServerConfig,
+    load_server_config,
 )
 from miniagent.server.server import RUNTIME_DIR
 
@@ -417,7 +417,7 @@ def _session_loop(base: str, token: str, lease: str, since: int,
 
 def _server_argv(args) -> list[str]:
     """Only the flags this launch was actually given. The server reads
-    `config/local.json` itself, so a normal start is just the module name and
+    `config/server.json` itself, so a normal start is just the module name and
     `ps` shows the overrides someone asked for, not a copy of the config."""
     argv = [sys.executable, "-m", "miniagent.server"]
     for name in ("host", "port", "provider", "max_steps", "workspace",
@@ -572,7 +572,7 @@ def _recorded_flags(info: dict) -> list[str]:
     return flags + (["--no-auth"] if code == 200 else [])
 
 
-# Settings `config/local.json` owns. They are never carried across a restart:
+# Settings `config/server.json` owns. They are never carried across a restart:
 # the server reads the current file itself, so editing the config and
 # restarting does what it says.
 _CONFIG_BACKED = frozenset({
@@ -586,18 +586,18 @@ _NOOP_FLAGS = frozenset({"no_auth"})
 
 
 def _merge_flags(args, recorded: list[str],
-                 local: LocalConfig) -> argparse.Namespace:
+                 config: ServerConfig) -> argparse.Namespace:
     """The flags to relaunch with, not a resolved copy of the config: whatever
     this command line gave, plus the old server's flags that the config file
     does not cover and that actually differ from the defaults. `recorded` may
     hold flags this version no longer knows, so parsing is lenient and unknown
     ones are dropped rather than fatal."""
     explicit = argparse.ArgumentParser(add_help=False)
-    _add_server_args(explicit, local, explicit_only=True)
+    _add_server_args(explicit, config, explicit_only=True)
     remembered = explicit.parse_known_args(recorded)[0]
 
     fallback = argparse.ArgumentParser(add_help=False)
-    _add_server_args(fallback, local)
+    _add_server_args(fallback, config)
     defaults = vars(fallback.parse_args([]))
 
     merged = argparse.Namespace()
@@ -613,14 +613,14 @@ def _merge_flags(args, recorded: list[str],
     return merged
 
 
-def _restart(args, local: LocalConfig) -> dict:
+def _restart(args, config: ServerConfig) -> dict:
     info = _runtime()
     recorded = _recorded_flags(info) if info else []
     if info:
         code = _stop(argparse.Namespace(now=args.now))
         if code != 0 and _runtime():
             raise SystemExit(code)  # still up; starting again would be a lie
-    return _start(_merge_flags(args, recorded, local))
+    return _start(_merge_flags(args, recorded, config))
 
 
 def _status(args) -> int:  # noqa: ARG001
@@ -643,22 +643,22 @@ def _status(args) -> int:  # noqa: ARG001
 # --------------------------------------------------------------------------- #
 
 
-def _add_server_args(parser: argparse.ArgumentParser, local: LocalConfig,
+def _add_server_args(parser: argparse.ArgumentParser, config: ServerConfig,
                      explicit_only: bool = False) -> None:
     """`explicit_only` leaves every flag unset unless it was given, so the
     caller can tell "not mentioned" from "set to the default value"."""
     def default(value):
         return argparse.SUPPRESS if explicit_only else value
 
-    hosts = ", ".join(local.server.allow_hosts) or "none"
-    parser.add_argument("--host", default=default(local.server.host or "127.0.0.1"),
+    hosts = ", ".join(config.server.allow_hosts) or "none"
+    parser.add_argument("--host", default=default(config.server.host or "127.0.0.1"),
                         help="Bind address for a new server (default from "
-                             "config/local.json; TLS is a proxy's job)")
+                             "config/server.json; TLS is a proxy's job)")
     parser.add_argument("--port", type=int,
-                        default=default(local.server.port
-                                        if local.server.port is not None else 8765))
+                        default=default(config.server.port
+                                        if config.server.port is not None else 8765))
     parser.add_argument("--provider", choices=list(KNOWN_PROVIDERS),
-                        default=default(local.main_provider or "ollama"))
+                        default=default(config.main_provider or "ollama"))
     parser.add_argument("--model",
                         default=default(os.environ.get("MINIAGENT_MODEL")))
     parser.add_argument("--base-url",
@@ -668,8 +668,8 @@ def _add_server_args(parser: argparse.ArgumentParser, local: LocalConfig,
                                         or os.environ.get("OPENAI_API_KEY")))
     parser.add_argument("--max-steps", type=int, default=default(12))
     parser.add_argument("--context-tokens", type=int,
-                        default=default(local.server.context_tokens
-                                        if local.server.context_tokens is not None
+                        default=default(config.server.context_tokens
+                                        if config.server.context_tokens is not None
                                         else DEFAULT_CONTEXT_TOKENS),
                         help="Context window compaction plans against; 0 disables it")
     parser.add_argument("--workspace", default=default("."))
@@ -677,10 +677,10 @@ def _add_server_args(parser: argparse.ArgumentParser, local: LocalConfig,
     parser.add_argument("--no-auth", action="store_true", default=default(False),
                         help="Serve the browser UI with no token (trusted network only)")
     parser.add_argument("--allow-host", action="append",
-                        default=default(list(local.server.allow_hosts)),
+                        default=default(list(config.server.allow_hosts)),
                         metavar="NAME[:PORT]",
                         help="Extra Host header to accept, for a proxy in front "
-                             f"(repeatable; default from config/local.json: {hosts})")
+                             f"(repeatable; default from config/server.json: {hosts})")
     parser.add_argument("--system-prompt", default=default(None))
     parser.add_argument("--tools", default=default(None))
     parser.add_argument("--verbose", action="store_true", default=default(False))
@@ -688,7 +688,7 @@ def _add_server_args(parser: argparse.ArgumentParser, local: LocalConfig,
 
 def main() -> int:
     try:
-        local = load_local_config()
+        config = load_server_config()
     except ConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -698,10 +698,10 @@ def main() -> int:
     sub = parser.add_subparsers(dest="command", required=True)
 
     start = sub.add_parser("start", help="Start the server in the background")
-    _add_server_args(start, local, explicit_only=True)
+    _add_server_args(start, config, explicit_only=True)
 
     serve = sub.add_parser("serve", help="Start the server if needed, then attach")
-    _add_server_args(serve, local, explicit_only=True)
+    _add_server_args(serve, config, explicit_only=True)
     serve.add_argument("--takeover", action="store_true")
     serve.add_argument("task", nargs="?", help="First message")
 
@@ -711,8 +711,8 @@ def main() -> int:
     attach.add_argument("task", nargs="?", help="First message")
 
     restart = sub.add_parser(
-        "restart", help="Stop the server, then start it again from config/local.json")
-    _add_server_args(restart, local, explicit_only=True)
+        "restart", help="Stop the server, then start it again from config/server.json")
+    _add_server_args(restart, config, explicit_only=True)
     restart.add_argument("--now", action="store_true",
                          help="Do not wait for a running turn before stopping")
 
@@ -731,7 +731,7 @@ def main() -> int:
         if args.command == "attach":
             return _attach(args)
         if args.command == "restart":
-            _restart(args, local)
+            _restart(args, config)
             return 0
         if args.command == "stop":
             return _stop(args)

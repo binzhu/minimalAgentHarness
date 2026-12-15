@@ -1,20 +1,19 @@
-"""Reads `tools/websearch/config.json`, where the backend is chosen by one flag.
+"""Reads the `tools.websearch` block of `config/server.json`.
 
-Every provider block stays enabled, credentials included; the `"provider"` key
-names the one in use. Switching backends is changing that single value, with no
-commenting or uncommenting. JSON has no comments, but the file people edit by
-hand badly wants them, so whole-line `//` comments are stripped before parsing.
-That cannot damage a value: only a line whose first non-space characters are
-`//` is dropped.
+The backend is chosen by one flag. Every provider block stays enabled,
+credentials included; the `"provider"` key names the one in use. Switching
+backends is changing that single value, with no commenting or uncommenting. A
+standalone JSON file is still accepted by `load_config(path)` for tests or
+local use; whole-line `//` comments are stripped before parsing.
 
 Rules, all enforced rather than guessed:
 
-* no file at all, or an empty object → web search is simply not offered;
+* no settings at all, or an empty object → web search is simply not offered;
 * `"provider"` must name a key in `registry.PROVIDERS`, and its block must exist;
 * a selected block whose `api_key` is still empty → not configured yet, same as
-  no file (unless the provider declares a keyless tier, as Context.dev and
+  no settings (unless the provider declares a keyless tier, as Context.dev and
   SearXNG do);
-* an unknown top-level key, an unknown provider, an unknown setting, a missing
+* an unknown provider block, an unknown provider, an unknown setting, a missing
   provider block, or bad JSON → `SearchConfigError`, because that is a mistake,
   not a default.
 """
@@ -28,23 +27,40 @@ from typing import Any
 from .base import SearchConfigError
 from .registry import PROVIDERS
 
-CONFIG_PATH = Path(__file__).resolve().parent / "config.json"
+DEFAULT_SOURCE = "config/server.json tools.websearch"
 
 
-def load_config(path: str | Path | None = None) -> tuple[dict[str, Any], str] | None:
-    """Return `(settings, provider_name)`, or `None` when nothing is set up."""
-    target = Path(path) if path is not None else CONFIG_PATH
-    try:
-        text = target.read_text(encoding="utf-8")
-    except FileNotFoundError:
+def load_config(
+    source: str | Path | dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], str] | None:
+    """Return `(settings, provider_name)`, or `None` when not set up.
+
+    `source` is the `tools.websearch` object from config/server.json, or a
+    path to a standalone JSON file. `None` means no block is configured.
+    """
+    if source is None:
         return None
-    except OSError as exc:
-        raise SearchConfigError(f"could not read {target}: {exc}") from exc
+    if isinstance(source, dict):
+        raw = source
+        target = DEFAULT_SOURCE
+    elif isinstance(source, (str, Path)):
+        path = Path(source)
+        target = str(path)
+        try:
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise SearchConfigError(f"could not read {target}: {exc}") from exc
+        try:
+            raw = json.loads(_strip_comments(text))
+        except json.JSONDecodeError as exc:
+            raise SearchConfigError(f"{target} is not valid JSON: {exc}") from exc
+    else:
+        raise SearchConfigError(
+            f"{DEFAULT_SOURCE} must be an object or a file path"
+        )
 
-    try:
-        raw = json.loads(_strip_comments(text))
-    except json.JSONDecodeError as exc:
-        raise SearchConfigError(f"{target} is not valid JSON: {exc}") from exc
     if not isinstance(raw, dict):
         raise SearchConfigError(f"{target} must contain a JSON object")
     if not raw:
@@ -66,7 +82,7 @@ def load_config(path: str | Path | None = None) -> tuple[dict[str, Any], str] | 
     name = name.strip()
     if name not in PROVIDERS:
         raise SearchConfigError(
-            f'{target}: unknown provider {name!r}. '
+            f"{target}: unknown provider {name!r}. "
             f"Known: {', '.join(sorted(PROVIDERS))}"
         )
 

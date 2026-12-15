@@ -1,4 +1,5 @@
-"""Configuration for the browser tool, in `tools/browser/config.json`.
+"""Configuration for the browser tool, from the `tools.browser` block of
+`config/server.json`.
 
 The `engine` field chooses which implementation runs behind the one
 `browser` tool:
@@ -8,17 +9,16 @@ The `engine` field chooses which implementation runs behind the one
   `browseruse/`.
 
 Everything shared by both engines (`chrome`, `headless`, `timeout_seconds`)
-lives at the top level; each engine's own knobs live under `"custom"` and
-`"browseruse"`. The step budget is the exception: `agents/browser/agent.json`
-overrides both engines' `max_steps`, so one profile value covers either engine;
-the blocks below are fallbacks for a tool built without a profile.
-The old flat `max_steps`, `max_page_chars`, `user_agent` and `headers` keys are
-still accepted as the `custom` block, so an existing config.json keeps working
-with no edit.
+lives at the top level of the block; each engine's own knobs live under
+`"custom"` and `"browseruse"`. The step budget is the exception:
+`agents/browser/agent.json` overrides both engines' `max_steps`, so one profile
+value covers either engine; the blocks below are fallbacks for a tool built
+without a profile. The old flat `max_steps`, `max_page_chars`, `user_agent` and
+`headers` keys are still accepted as the `custom` block.
 
 Same rules as `tools/websearch/config.py`, for the same reasons:
 
-* no file at all → the browser tool is simply not offered;
+* no block at all → the browser tool is simply not offered;
 * a `chrome` path that is set but missing → `BrowserConfigError`, because that
   is a typo, not a default;
 * `chrome` empty means "find one": `$CHROME_PATH`, then the usual names on
@@ -26,8 +26,8 @@ Same rules as `tools/websearch/config.py`, for the same reasons:
 * nothing found → `find_chrome` returns `None`; the custom engine then skips
   the tool, while the browseruse engine may still resolve a browser itself.
 
-The file is machine-local (it names an executable), so it is gitignored and
-`sample.config.json` is the committed shape.
+`load_config(source)` accepts the `tools.browser` object from `config/server.json`
+or a path to a standalone JSON file, so the module stays workable on its own.
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-CONFIG_PATH = Path(__file__).resolve().parent / "config.json"
+DEFAULT_SOURCE = "config/server.json tools.browser"
 
 ENGINE_CUSTOM = "custom"
 ENGINE_BROWSER_USE = "browseruse"
@@ -147,20 +147,37 @@ class BrowserConfig:
     browser_use: BrowserUseConfig = field(default_factory=BrowserUseConfig)
 
 
-def load_config(path: str | Path | None = None) -> BrowserConfig | None:
-    """Return the browser settings, or `None` when the tool is not set up."""
-    target = Path(path) if path is not None else CONFIG_PATH
-    try:
-        text = target.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return None
-    except OSError as exc:
-        raise BrowserConfigError(f"could not read {target}: {exc}") from exc
+def load_config(
+    source: str | Path | dict[str, Any] | None = None,
+) -> BrowserConfig | None:
+    """Return the browser settings, or `None` when the tool is not set up.
 
-    try:
-        raw = json.loads(_strip_comments(text))
-    except json.JSONDecodeError as exc:
-        raise BrowserConfigError(f"{target} is not valid JSON: {exc}") from exc
+    `source` is the `tools.browser` object from config/server.json, or a path
+    to a standalone JSON file. `None` means no block is configured.
+    """
+    if source is None:
+        return None
+    if isinstance(source, dict):
+        raw = dict(source)
+        target = DEFAULT_SOURCE
+    elif isinstance(source, (str, Path)):
+        path = Path(source)
+        target = str(path)
+        try:
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise BrowserConfigError(f"could not read {target}: {exc}") from exc
+        try:
+            raw = json.loads(_strip_comments(text))
+        except json.JSONDecodeError as exc:
+            raise BrowserConfigError(f"{target} is not valid JSON: {exc}") from exc
+    else:
+        raise BrowserConfigError(
+            f"{DEFAULT_SOURCE} must be an object or a file path"
+        )
+
     if not isinstance(raw, dict):
         raise BrowserConfigError(f"{target} must contain a JSON object")
     if not raw:
@@ -236,7 +253,8 @@ def find_chrome(configured: str = "") -> str | None:
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return str(candidate)
         raise BrowserConfigError(
-            f"tools/browser/config.json: chrome is not an executable file: {configured}"
+            "config/server.json tools.browser.chrome is not an executable "
+            f"file: {configured}"
         )
 
     from_env = os.environ.get("CHROME_PATH", "").strip()
@@ -255,7 +273,7 @@ def find_chrome(configured: str = "") -> str | None:
     return None
 
 
-def _parse_custom(raw: Any, target: Path, prefix: str, where: str) -> CustomConfig:
+def _parse_custom(raw: Any, target: str, prefix: str, where: str) -> CustomConfig:
     if not isinstance(raw, dict):
         raise BrowserConfigError(f"{target}: {where} must be an object")
     _reject_unknown(raw, _CUSTOM_KEYS, target, where)
@@ -274,7 +292,7 @@ def _parse_custom(raw: Any, target: Path, prefix: str, where: str) -> CustomConf
     )
 
 
-def _parse_browser_use(raw: Any, target: Path) -> BrowserUseConfig:
+def _parse_browser_use(raw: Any, target: str) -> BrowserUseConfig:
     if not isinstance(raw, dict):
         raise BrowserConfigError(f'{target}: "browseruse" must be an object')
     _reject_unknown(raw, _BROWSER_USE_KEYS, target, '"browseruse"')
@@ -302,7 +320,7 @@ def _parse_browser_use(raw: Any, target: Path) -> BrowserUseConfig:
     )
 
 
-def _reject_unknown(raw: dict, allowed: tuple[str, ...], target: Path, where: str) -> None:
+def _reject_unknown(raw: dict, allowed: tuple[str, ...], target: str, where: str) -> None:
     unknown = sorted(set(raw) - set(allowed))
     if unknown:
         raise BrowserConfigError(
@@ -311,7 +329,7 @@ def _reject_unknown(raw: dict, allowed: tuple[str, ...], target: Path, where: st
         )
 
 
-def _headers(raw: dict, target: Path, prefix: str = "") -> dict[str, str]:
+def _headers(raw: dict, target: str, prefix: str = "") -> dict[str, str]:
     """Extra HTTP headers, validated enough that Chrome cannot be sent junk."""
     value = raw.get("headers", {})
     if not isinstance(value, dict):
@@ -334,7 +352,7 @@ def _headers(raw: dict, target: Path, prefix: str = "") -> dict[str, str]:
 
 
 def _bounded_int(raw: dict, key: str, default: int, low: int, high: int,
-                 target: Path, prefix: str = "") -> int:
+                 target: str, prefix: str = "") -> int:
     value = raw.get(key, default)
     if isinstance(value, bool) or not isinstance(value, int):
         raise BrowserConfigError(f"{target}: {prefix}{key} must be an integer")

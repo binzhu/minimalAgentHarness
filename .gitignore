@@ -16,21 +16,15 @@ agents/franky/system_prompt.md
 # Worklogs are runtime records (page text, code, test output): keep them local.
 agents/*/worklog/*
 !agents/*/worklog/.gitkeep
-# Machine-specific settings: LAN address, public host name, model endpoint.
-# Copy config/sample.local.json to config/local.json and edit that copy.
-config/local.json
+# Server settings, credentials, and the web search and browser blocks.
+# Copy config/sample.server.json to config/server.json and edit that copy.
+config/server.json
 # The live schedule is personal. cron/sample.task.json is the committed shape.
 cron/task.json
 # Undeliverable scheduled jobs waiting for retry (runtime state).
 cron/queue.json
-# Web-search config holds the API key. tools/websearch/sample.config.json is
-# the shape.
-tools/websearch/config.json
-# Browser config names this machine's Chrome. tools/browser/sample.config.json
-# is the shape; without config.json the browser tool is simply not offered.
-tools/browser/config.json
-# The Google OAuth client the console downloads. It holds a secret, so it is a
-# credential like a password, not configuration to commit.
+# The Google OAuth client values live in config/server.json. Still ignore any
+# console download left around: it holds a secret, like a password.
 client_secret*.json
 client_secret.json
 

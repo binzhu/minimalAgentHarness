@@ -15,10 +15,11 @@ Two values ride in a cookie for the round trip:
   that wire would be readable, but with PKCE it cannot be redeemed without the
   verifier, which never leaves the browser.
 
-The client id and secret come from the JSON file the Google console downloads
-(`client_secret_*.json`). That file *is* a credential: it is read once at
-startup and never served, and `.gitignore` keeps it out of history. With no
-such file the server simply has no Google door and keeps the demo picker.
+The client id and secret come from the `google` block in
+`config/server.json`. They *are* a credential: the file is gitignored, and the
+values are read once at startup and never served. An OAuth client file can
+still be named with `MINIAGENT_GOOGLE_CLIENT` or passed as a path. With neither
+the server simply has no Google door and keeps the demo picker.
 """
 
 from __future__ import annotations
@@ -35,7 +36,7 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..config import PROJECT_ROOT, ConfigError
+from ..config import ConfigError
 
 AUTH_URI = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URI = "https://oauth2.googleapis.com/token"
@@ -96,27 +97,34 @@ class Client:
 
 
 def load(path: str | Path | None = None,
-         default_path: str | Path | None = None,
-         redirect: str | None = None) -> Client | None:
-    """Read the console's JSON file, or return `None` when there is none.
+         redirect: str | None = None,
+         client_id: str | None = None,
+         client_secret: str | None = None) -> Client | None:
+    """Build the Google client from values or a console JSON file.
 
-    An explicit path wins, then `MINIAGENT_GOOGLE_CLIENT`, then the project
-    root (the console's own filename, or `client_secret.json`).
-    `default_path` is the value from `config/local.json`, so it sits between
-    the environment and the project-root search. `None` is not an error: it is
-    a server without Google sign-in.
+    An explicit file path or `MINIAGENT_GOOGLE_CLIENT` wins and reads the
+    console's JSON file. Otherwise `client_id` and `client_secret` from
+    `config/server.json` are used with `redirect`. With none of these the
+    server has no Google sign-in.
 
-    The file may list several redirect URIs (localhost for development, the
-    public name for deployment). `MINIAGENT_GOOGLE_REDIRECT` picks one
-    explicitly, then `redirect` from `config/local.json`; otherwise an `https`
-    URI wins, because a client with both is a deployment behind TLS, not a
-    laptop. The file is only a snapshot of the console, so the override may
-    name a URI this copy has not seen yet — the console, not the file, is what
-    Google checks.
+    `MINIAGENT_GOOGLE_REDIRECT` picks the redirect explicitly, then the
+    configured `redirect`; a file may also list several URIs, in which case an
+    `https` one wins. The console, not the config, is what Google checks.
     """
-    target = _resolve(path, default_path)
-    if target is None:
-        return None
+    named_path = path or os.environ.get("MINIAGENT_GOOGLE_CLIENT")
+    if named_path:
+        return _load_file(Path(named_path), redirect)
+    if client_id or client_secret:
+        if not client_id or not client_secret:
+            raise ConfigError(
+                "google.client_id and google.client_secret must be set together"
+            )
+        return _client(client_id, client_secret, redirect, None, None,
+                       redirect, "config/server.json")
+    return None
+
+
+def _load_file(target: Path, redirect: str | None) -> Client:
     try:
         data = json.loads(target.read_text(encoding="utf-8"))
     except OSError as exc:
@@ -136,16 +144,35 @@ def load(path: str | Path | None = None,
         raise ConfigError(f"{target} has no client_id/client_secret")
     if not redirects:
         raise ConfigError(f"{target} names no redirect_uri")
-    return Client(
-        client_id=client_id,
-        client_secret=client_secret,
-        redirect_uri=_pick_redirect(redirects, target, redirect),
-        auth_uri=str(section.get("auth_uri") or AUTH_URI),
-        token_uri=str(section.get("token_uri") or TOKEN_URI),
+    return _client(
+        client_id, client_secret, redirects,
+        str(section.get("auth_uri") or AUTH_URI),
+        str(section.get("token_uri") or TOKEN_URI),
+        redirect, target,
     )
 
 
-def _pick_redirect(redirects: list[str], source: Path,
+def _client(client_id: str, client_secret: str,
+            redirects: str | list[str] | None,
+            auth_uri: str | None, token_uri: str | None,
+            default_redirect: str | None, source: Path | str) -> Client:
+    if isinstance(redirects, str) or redirects is None:
+        listed = [redirects] if redirects else []
+    else:
+        listed = list(redirects)
+    if (not listed and not default_redirect
+            and not os.environ.get("MINIAGENT_GOOGLE_REDIRECT")):
+        raise ConfigError(f"{source} names no redirect_uri")
+    return Client(
+        client_id=client_id,
+        client_secret=client_secret,
+        redirect_uri=_pick_redirect(listed, source, default_redirect),
+        auth_uri=auth_uri or AUTH_URI,
+        token_uri=token_uri or TOKEN_URI,
+    )
+
+
+def _pick_redirect(redirects: list[str], source: Path | str,
                    default: str | None = None) -> str:
     """Which of the file's URIs the browser is sent back to.
 
@@ -167,28 +194,10 @@ def _pick_redirect(redirects: list[str], source: Path,
             return uri
     if len(redirects) > 1:
         # Say which one won rather than leaving the operator to guess.
-        print(f"note: {source.name} lists several http redirect URIs; using "
+        name = source.name if isinstance(source, Path) else source
+        print(f"note: {name} lists several http redirect URIs; using "
               f"{redirects[0]}", file=sys.stderr)
     return redirects[0]
-
-
-def _resolve(path: str | Path | None,
-             default_path: str | Path | None = None) -> Path | None:
-    if path:
-        return Path(path)
-    named = os.environ.get("MINIAGENT_GOOGLE_CLIENT")
-    if named:
-        return Path(named)
-    if default_path:
-        # A path in config/local.json is written relative to the project root,
-        # not to wherever the command happened to be run from.
-        configured = Path(default_path)
-        return configured if configured.is_absolute() else PROJECT_ROOT / configured
-    plain = PROJECT_ROOT / "client_secret.json"
-    if plain.is_file():
-        return plain
-    found = sorted(PROJECT_ROOT.glob("client_secret_*.json"))
-    return found[0] if found else None
 
 
 def new_state() -> str:

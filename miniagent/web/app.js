@@ -2435,7 +2435,7 @@
   // Qwen4's chat template accepts exactly these four levels, in this order:
   // off, low, high, xhigh. The conversation default is resolved on the
   // server: the user's `reasoning_effort` in users.json, else
-  // `server.reasoning_effort` in config/local.json, else `low`. The slider
+  // `server.reasoning_effort` in config/server.json, else `low`. The slider
   // shows that until the server answers; one setting per conversation, held
   // server-side so every window agrees.
   const EFFORTS = ["off", "low", "high", "xhigh"];

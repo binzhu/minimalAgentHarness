@@ -66,7 +66,7 @@ from ..config import (
     KNOWN_PROVIDERS,
     PROJECT_ROOT,
     ConfigError,
-    load_local_config,
+    load_server_config,
 )
 from .conversation import Conversation, FileTranscriptStore, active_window
 from .cron import Cron, parse_interval
@@ -894,8 +894,8 @@ class Handler(BaseHTTPRequestHandler):
         else:
             block = ""
             note = ("Demo sign-in: no password. Put the console's "
-                    "client_secret_*.json in the project to sign in with "
-                    "Google instead.")
+                    "google.client_id and google.client_secret in "
+                    "config/server.json to sign in with Google instead.")
             empty = ('<p class="empty">No users yet — add one to '
                      'users.json.</p>')
         body = page.replace("{{GOOGLE}}", block).replace(
@@ -1787,10 +1787,10 @@ def _allowed_hosts(host: str, port: int, extra: list[str]) -> set[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    # Machine-local defaults come from config/local.json. Reading them before
+    # Server defaults come from config/server.json. Reading them before
     # argparse lets the flags and their help text describe this deployment.
     try:
-        local = load_local_config()
+        settings = load_server_config()
     except ConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -1799,17 +1799,17 @@ def main(argv: list[str] | None = None) -> int:
         prog="python -m miniagent.server",
         description="Run the agent as a server with one long-lived session.",
     )
-    parser.add_argument("--host", default=local.server.host or "127.0.0.1",
-                        help="Bind address (default from config/local.json, else "
+    parser.add_argument("--host", default=settings.server.host or "127.0.0.1",
+                        help="Bind address (default from config/server.json, else "
                              "127.0.0.1; no TLS, so keep it local). Use 0.0.0.0 to "
                              "answer on localhost and the LAN address both")
     parser.add_argument("--port", type=int,
-                        default=(local.server.port if local.server.port is not None
+                        default=(settings.server.port if settings.server.port is not None
                                  else 8765),
                         help="0 picks a free port")
     parser.add_argument("--runtime-dir", default=None)
     parser.add_argument("--provider", choices=list(KNOWN_PROVIDERS),
-                        default=local.main_provider or "ollama")
+                        default=settings.main_provider or "ollama")
     parser.add_argument("--model",
                         default=os.environ.get("MINIAGENT_MODEL"))
     parser.add_argument("--base-url",
@@ -1819,14 +1819,14 @@ def main(argv: list[str] | None = None) -> int:
                         or os.environ.get("OPENAI_API_KEY"))
     parser.add_argument("--max-steps", type=int, default=None,
                         help="Model calls per turn (default from "
-                             "config/local.json, else 50)")
+                             "config/server.json, else 50)")
     parser.add_argument("--workspace", default=".")
     parser.add_argument("--no-stream", action="store_true")
     parser.add_argument("--context-tokens", type=int,
                         default=os.environ.get(
                             "MINIAGENT_CONTEXT_TOKENS",
-                            local.server.context_tokens
-                            if local.server.context_tokens is not None
+                            settings.server.context_tokens
+                            if settings.server.context_tokens is not None
                             else DEFAULT_CONTEXT_TOKENS),
                         help="Context window to plan against; history is summarised "
                              "at 80%% of it. 0 disables compaction.")
@@ -1837,10 +1837,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="Compatibility flag. The web UI always signs in through "
                              "/login now; the bearer token stays required by agentctl.")
     parser.add_argument("--allow-host", action="append",
-                        default=list(local.server.allow_hosts),
+                        default=list(settings.server.allow_hosts),
                         metavar="NAME[:PORT]",
                         help="Extra Host header to accept, for a proxy in front "
-                             "(repeatable; default from config/local.json)")
+                             "(repeatable; default from config/server.json)")
     args = parser.parse_args(argv)
     # Detail lines (compaction numbers, request logs) follow the same flag.
     set_verbose(args.verbose)
@@ -1848,8 +1848,9 @@ def main(argv: list[str] | None = None) -> int:
     # Read before the bind, so a malformed client file is an error at startup
     # rather than a login page that has quietly lost its Google door.
     try:
-        google = oauth.load(default_path=local.google.client_secret,
-                            redirect=local.google.redirect)
+        google = oauth.load(redirect=settings.google.redirect,
+                            client_id=settings.google.client_id,
+                            client_secret=settings.google.client_secret)
     except ConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -1995,7 +1996,7 @@ def main(argv: list[str] | None = None) -> int:
         # the context budget above: users.json is read at chat build, so an
         # operator edit applies when that user's chat is next (re)built.
         effort = (users.get(user_id) or {}).get("reasoning_effort") \
-            or local.server.reasoning_effort
+            or settings.server.reasoning_effort
         def name_first_chat(question: str, answer: str) -> None:
             """Name a chat after its first answer, on the session's own thread.
 
@@ -2037,8 +2038,8 @@ def main(argv: list[str] | None = None) -> int:
     # Gmail mailbox: its own OAuth client copy (redirect `/gmail/google`) and
     # its own token file. The poller is built below and started only when a
     # mailbox token is stored; `/gmail/google` starts it after a fresh connect.
-    gmail_user = local.gmail.user or "default"
-    gmail_redirect = (local.gmail.redirect
+    gmail_user = settings.gmail.user or "default"
+    gmail_redirect = (settings.gmail.redirect
                       or (google.origin + GMAIL_STATE_PATH if google else None))
     gmail_client = None
     gmail_tokens = None
@@ -2080,7 +2081,7 @@ def main(argv: list[str] | None = None) -> int:
         model=built.model,
         started_at=operator.session.started_at,
         # How this server was launched, so `agentctl restart` can carry over
-        # flags `config/local.json` cannot express (config itself is re-read).
+        # flags `config/server.json` cannot express (config itself is re-read).
         flags=sys.argv[1:],
         version=1,
     )
@@ -2165,7 +2166,7 @@ def main(argv: list[str] | None = None) -> int:
             notifier=Notifier(gmail_state, email_send, email_push),
             schedule_path=schedule_path,
             user_id=gmail_user,
-            interval=parse_interval(local.gmail.poll) or GMAIL_DEFAULT_INTERVAL,
+            interval=parse_interval(settings.gmail.poll) or GMAIL_DEFAULT_INTERVAL,
             log=log,
         )
         httpd.email_service = email_service

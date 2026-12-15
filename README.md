@@ -53,8 +53,9 @@ miniagent/
 │   └── formats/     #   one module per kind; dropping one in registers it
 ├── web/             # index.html, login.html, app.js, chatlist.js, docview.js, manifest, sw.js, icons/
 config/
-├── sample.local.json        # generic machine settings; copy to local.json
-├── local.json               # this deployment's addresses and endpoint (gitignored)
+├── README.md                # rules and field guide; new server settings go here
+├── sample.server.json       # generic server settings; copy to server.json
+├── server.json              # this deployment's addresses, credentials and tool settings (gitignored)
 └── tools.json               # the schemas the model reads to choose a tool
 agents/                      # one folder per agent: profile, policy and worklog
 ├── franky/                  # the main chat agent
@@ -90,10 +91,9 @@ tools/
 │   ├── searxng.py           # self-hosted SearXNG backend (one file per provider)
 │   ├── serpapi.py           # SerpApi backend (one file per provider)
 │   ├── registry.py          # provider name → class
-│   ├── sample.config.json   # committed template; copy to config.json
-│   └── config.json          # all credentials + the selected provider (gitignored)
+│   └── config.py            # reads the tools.websearch block
 └── browser/                 # the browser tool: one interface, two engines
-    ├── config.py            # engine choice, tools/browser/config.json, finding Chrome
+    ├── config.py            # engine choice, tools.browser block, finding Chrome
     ├── errors.py            # the one browser failure type
     ├── summary.py           # summary cap + footer shared by both engines
     ├── custom/              # dependency-free CDP engine (the default)
@@ -101,10 +101,8 @@ tools/
     │   ├── cdp.py           # launch Chrome, open a tab, drive it over CDP
     │   ├── snapshot.py      # page text + numbered interactive elements
     │   └── agent.py         # the browsing sub-agent: own transcript and budget
-    ├── browseruse/          # adapter for the optional browser-use package
-    │   └── agent.py
-    ├── sample.config.json   # committed template; copy to config.json
-    └── config.json          # this machine's browser settings (gitignored)
+    └── browseruse/          # adapter for the optional browser-use package
+        └── agent.py
 main.py              # CLI: a conversation with the agent
 agentctl.py          # start, stop and attach to the server
 ```
@@ -232,7 +230,7 @@ python3 agentctl.py stop                  # graceful; waits for a running turn
 python3 agentctl.py stop --now            # don't wait
 ```
 
-`restart` re-reads `config/local.json`, so editing the endpoint, model, host or
+`restart` re-reads `config/server.json`, so editing the endpoint, model, host or
 context there takes effect on the next restart. The server reads that file
 itself and `agentctl` passes only flags it was actually given, so a normal
 launch is just `python3 -m miniagent.server` and `ps` shows overrides rather
@@ -251,7 +249,7 @@ python3 agentctl.py serve                 # start if needed, then attach
 
 `start` accepts the same flags as `main.py`, plus the web UI options
 (`--host 192.168.1.20 --allow-host <name>`, see below), and passes on only the
-ones you give it — everything else comes from `config/local.json`. Running
+ones you give it — everything else comes from `config/server.json`. Running
 `python3 -m miniagent.server` directly is the foreground form: it blocks the
 terminal, and is meant for debugging the server itself.
 
@@ -337,7 +335,7 @@ Setup:
    URIs** beside `/login/google`, and make sure your Google account is a test
    user (in Testing mode refresh tokens expire after 7 days; a published app
    needs verification for this restricted scope).
-2. In `config/local.json`, set the `gmail` block: `user` (which account gets
+2. In `config/server.json`, set the `gmail` block: `user` (which account gets
    the records and notifications, default `default`), `poll` (e.g. `5m`) and
    `redirect` (`https://<your-host>/gmail/google`).
 3. Restart the server, then while signed in as that user open
@@ -345,7 +343,7 @@ Setup:
    saved in `.miniagent/gmail.json` (mode 0600) and the poller starts at once.
 
 The email code needs no `pip` package; the OAuth client is the same
-`client_secret_*.json` file sign-in uses.
+`google` block in `config/server.json` that sign-in uses.
 
 ### Cron task fields
 
@@ -534,16 +532,21 @@ added by hand — edit the file and restart, or call `UserStore.upsert` from cod
 ### Signing in with Google
 
 Sign-in is Google's authorization-code flow, in `miniagent/server/oauth.py` with
-nothing installed. Put the JSON file the Google console downloads in the
-project root:
+nothing installed. Put the client id and client secret from the JSON file the
+Google console downloads into the `google` block of `config/server.json`:
 
-```
-client_secret_<client-id>.apps.googleusercontent.com.json
+```json
+"google": {
+  "client_id": "<client-id>.apps.googleusercontent.com",
+  "client_secret": "<client-secret>",
+  "redirect": "https://agent.example.com/login/google"
+}
 ```
 
-It is gitignored, and it is a credential: the server reads it at startup and
-never serves it. `MINIAGENT_GOOGLE_CLIENT=/path/to/file.json` overrides where
-to look. In the console, the OAuth client is a **Web application** with
+`config/server.json` is gitignored, and those values are a credential: the
+server reads them at startup and never serves them.
+`MINIAGENT_GOOGLE_CLIENT=/path/to/file.json` still reads the console's JSON
+file directly and overrides these values. In the console, the OAuth client is a **Web application** with
 
 * **Authorized JavaScript origins:** `https://agent.example.com`
 * **Authorized redirect URIs:** `https://agent.example.com/login/google`
@@ -711,16 +714,17 @@ what the model server really serves — that gap is the room a turn needs.
 
 ### Providers: Ollama, OpenAI, Strata
 
-`mainProvider` in `config/local.json` names the block in use, the way
-`tools/websearch/config.json`'s `"provider"` names a search backend. Every provider
-block stays in the file, so switching backends is a one-value edit:
+`provider.main` in `config/server.json` names the block in use, the way
+`tools.websearch.provider` names a search backend. Every provider block stays
+in the file, so switching backends is a one-value edit:
 
 ```json
-"mainProvider": "strata",
-"apiKey": "strata",
-"ollama": { "base_url": "http://localhost:11434/v1", "model": "gemma4:12b" },
-"strata": { "base_url": "http://localhost:8080/v1",
-            "model": "qwen4-35b-a3b-balanced" }
+"provider": {
+  "main": "strata",
+  "ollama": { "base_url": "http://localhost:11434/v1", "model": "gemma4:12b" },
+  "strata": { "base_url": "http://localhost:8080/v1",
+              "model": "qwen4-35b-a3b-balanced", "api_key": "..." }
+}
 ```
 
 `--provider` overrides the flag for one run, and `--model` / `--base-url`
@@ -738,8 +742,8 @@ python3 main.py --model qwen2.5-coder:14b "write fizzbuzz.py and run it"
 
 Override with `--base-url`, `--model`, `--api-key`, or the `MINIAGENT_BASE_URL` /
 `MINIAGENT_MODEL` / `MINIAGENT_API_KEY` env vars. The key comes from the flag,
-then the environment, then the top-level `apiKey` beside `mainProvider`, and
-finally a block's own `api_key` (one file can then hold a key per backend).
+then the environment, then the selected provider block's own `api_key` (one
+file can hold a key per backend).
 
 A model only works here if it was loaded with tool support. Check what the
 server reports:
@@ -774,12 +778,14 @@ Useful flags: `--max-steps` (budget), `--workspace` (tool sandbox root),
 
 ### Configuration files
 
-Configuration lives in `config/`; the live schedule lives in `cron/`:
+All settings for server functions live in `config/server.json`. `config/README.md`
+documents every section and field. The live schedule still lives in `cron/`:
 
 | File | What it is | Why it is a file |
 | --- | --- | --- |
-| `sample.local.json` | a generic template for `local.json` | shows the shape without committing real addresses |
-| `local.json` | this machine's bind address, allowed host names, provider blocks plus the `mainProvider` flag, the Google redirect, and the `gmail` block (user, poll, redirect) | local to one deployment, so it is gitignored |
+| `config/README.md` | rules and field guide for `server.json` | keeps every server setting in one documented place |
+| `config/sample.server.json` | a generic template for `server.json` | shows the shape without committing real addresses or credentials |
+| `config/server.json` | this deployment's `server` settings, `provider` blocks and `provider.main` flag, `google` client, `gmail` block, and `tools.websearch` / `tools.browser` settings | local to one deployment and holds credentials, so it is gitignored |
 | `agents/franky/sample.system_prompt.md` | a neutral template for `agents/franky/system_prompt.md` | lets a fresh clone start without committing one deployment's persona |
 | `agents/franky/system_prompt.md` | the policy text sent as the system message | you tune it constantly; kept out of the repo so the persona stays local |
 | `agents/<agent>/agent.json` | the agent's prompt file, step budget (`max_steps`) and tool list (`tools`) | one profile per agent; the loader is `miniagent/agent/agents.py` |
@@ -787,10 +793,6 @@ Configuration lives in `config/`; the live schedule lives in `cron/`:
 | `agents/<agent>/worklog/` | the full context of each sub-agent run, one JSONL file per run | holds page text, code and test output that must not enter the chat; local to one deployment |
 | `tools.json` | name, description, parameters for each tool | this is the JSON the model reads when choosing |
 | `cron/sample.task.json` | a generic example schedule | the live schedule is personal and stays in `cron/task.json` (gitignored) |
-| `tools/websearch/sample.config.json` | a template with every provider enabled and one selected | shows the shape without committing an API key |
-| `tools/websearch/config.json` | every provider's settings plus the `"provider"` flag | API keys are credentials, so they stay out of the repo |
-| `tools/browser/sample.config.json` | a template for the browser settings | shows the shape without naming one machine's executable |
-| `tools/browser/config.json` | selected engine, Chrome path, headless mode, per-engine budgets | local to one machine, so it is gitignored |
 
 The prompt and tool files are loaded at startup and passed explicitly into
 `Agent` / `build_toolbox`. A missing, empty, or malformed file is a **startup
@@ -800,11 +802,10 @@ otherwise you spend an hour wondering why your prompt edits do nothing.
 Start machine-local copies from the templates:
 
 ```bash
-cp config/sample.local.json config/local.json
+cp config/sample.server.json config/server.json
+chmod 600 config/server.json
 cp agents/franky/sample.system_prompt.md agents/franky/system_prompt.md
 cp cron/sample.task.json cron/task.json
-cp tools/websearch/sample.config.json tools/websearch/config.json   # only if you want web search
-cp tools/browser/sample.config.json tools/browser/config.json # only if you want the browser tool
 ```
 
 The profile is required: `agents/<agent>/agent.json` must exist, and its
@@ -812,9 +813,9 @@ The profile is required: `agents/<agent>/agent.json` must exist, and its
 `--system-prompt` path) startup fails with `ConfigError`.
 
 For values it defines, precedence is CLI flag, then `MINIAGENT_*` environment
-variable, then `config/local.json`, then the generic fallback. The file is
+variable, then `config/server.json`, then the generic fallback. The file is
 optional: without it the server stays on `127.0.0.1:8765` and points at
-`http://localhost:11434/v1`. A malformed `local.json` is a startup error, so a
+`http://localhost:11434/v1`. A malformed `server.json` is a startup error, so a
 typo is never silently ignored.
 
 The live `cron/task.json` is gitignored for the same reason; `cron/sample.task.json`
@@ -895,18 +896,20 @@ The model sees one tool, `web_search`, and never learns which vendor answers
 it. `tools/websearch/base.py` defines the interface — `SearchRequest`,
 `SearchResult`, `SearchProvider` — and each provider is one file implementing
 it (`miniagent/agent/tools.py` only builds the configured one at startup). Choose
-by editing the gitignored `tools/websearch/config.json`. Every provider block stays
-enabled, credentials included; the `"provider"` value names the one in use, so
-switching backends is a one-word edit rather than commenting blocks in and out.
-Whole-line `//` comments are stripped on load:
+by editing the `tools.websearch` block in the gitignored `config/server.json`.
+Every provider block stays enabled, credentials included; the `"provider"` value
+names the one in use, so switching backends is a one-word edit rather than
+commenting blocks in and out:
 
 ```json
-{
-  "provider": "searxng",
-  "searxng": { "base_url": "http://localhost:8080" },
-  "serper": { "api_key": "..." },
-  "serp": { "api_key": "..." },
-  "contextdev": { "api_key": "" }
+"tools": {
+  "websearch": {
+    "provider": "searxng",
+    "searxng": { "base_url": "http://localhost:8080" },
+    "serper": { "api_key": "..." },
+    "serp": { "api_key": "..." },
+    "contextdev": { "api_key": "" }
+  }
 }
 ```
 
@@ -919,18 +922,19 @@ rejected by the others. SearXNG needs no key: set `base_url` to the instance
 root, and enable JSON in its `settings.yml` (`search.formats` must include
 `json`).
 
-A blank `api_key` on the selected provider, or no file at all, means the tool
-is simply not offered — the model never sees a tool that cannot run — except
-for Context.dev and SearXNG, which work without a key. An unknown provider, a
-missing selected block, an unknown setting, or malformed JSON is a startup
-error instead. Adding a provider is one file in `tools/websearch/` plus one line in
-`registry.py`; the schema in `config/tools.json` does not change.
+A blank `api_key` on the selected provider, or no `tools.websearch` block at
+all, means the tool is simply not offered — the model never sees a tool that
+cannot run — except for Context.dev and SearXNG, which work without a key. An
+unknown provider, a missing selected block, an unknown setting, or malformed
+JSON is a startup error instead. Adding a provider is one file in
+`tools/websearch/` plus one line in `registry.py`; the schema in
+`config/tools.json` does not change.
 
 ### Browser: a tool that runs a second agent
 
 The model sees one tool, `browser`. It opens real pages, clicks and types, and
 hands the model a short summary. Two engines sit behind that one schema,
-selected by `engine` in `tools/browser/config.json`:
+selected by `engine` in the `tools.browser` block of `config/server.json`:
 
 * `"custom"` (the default) is the built-in, dependency-free driver — Chrome
   DevTools Protocol over a ~200-line WebSocket client in
@@ -957,33 +961,32 @@ which is visible when the tool result is expanded in the web UI.
 That is also why the main schema says *what outcome you want*, not which
 buttons to press: the main agent cannot see the page, and does not need to.
 
-```bash
-cp tools/browser/sample.config.json tools/browser/config.json
-# custom engine: nothing to install
-# browser-use engine: pip install browser-use
-# edit chrome to a path, or leave it empty and have Chrome/Chromium on $PATH
-```
+Edit the `tools.browser` block in `config/server.json`. The custom engine needs
+nothing installed. The browser-use engine needs `pip install browser-use`.
+Edit `chrome` to a path, or leave it empty and have Chrome/Chromium on `$PATH`.
 
 ```json
-{
-  "engine": "custom",
-  "chrome": "",
-  "headless": true,
-  "timeout_seconds": 30,
-  "custom": {
-    "max_steps": 8,
-    "max_page_chars": 6000,
-    "user_agent": "",
-    "headers": {}
-  },
-  "browseruse": {
-    "max_steps": 30,
-    "timeout_seconds": 600,
-    "use_vision": false,
-    "judge": false,
-    "model": "",
-    "api_key": "",
-    "base_url": ""
+"tools": {
+  "browser": {
+    "engine": "custom",
+    "chrome": "",
+    "headless": true,
+    "timeout_seconds": 30,
+    "custom": {
+      "max_steps": 100,
+      "max_page_chars": 6000,
+      "user_agent": "",
+      "headers": {}
+    },
+    "browseruse": {
+      "max_steps": 100,
+      "timeout_seconds": 600,
+      "use_vision": false,
+      "judge": false,
+      "model": "",
+      "api_key": "",
+      "base_url": ""
+    }
   }
 }
 ```
@@ -999,8 +1002,9 @@ the agent's workspace is a temporary directory deleted at the end of the call.
 
 The step budget comes from `agents/browser/agent.json` (`max_steps`, default
 `100`, range 1–1000). That one value overrides the `max_steps` of whichever
-engine is selected, so the two engine blocks in `tools/browser/config.json` are
-only defaults for a browser tool built without an agent profile. The sub-agent
+engine is selected, so the two `tools.browser` engine blocks in
+`config/server.json` are only defaults for a browser tool built without an
+agent profile. The sub-agent
 is told its budget through the live-context line at the end of each request,
 not through its prompt file.
 
@@ -1026,7 +1030,8 @@ Unlike the custom engine's fixed toolbox, browser-use 1.0 executes
 model-written Python in a persistent REPL on the host. That is more capable and
 a larger trust boundary; choose that engine deliberately. The old flat
 `max_steps`/`max_page_chars`/`user_agent`/`headers` keys still load as the
-`custom` block, so an existing config.json needs no edit until you switch.
+`custom` block, so an existing flat `tools.browser` block needs no edit until
+you switch.
 
 `user_agent` and `headers` are applied through CDP before the first request, so
 a site sees them from the start. They are for compatibility — a consent banner
@@ -1046,9 +1051,9 @@ session, or Xvfb on a server — and the process running the agent must inherit
 same check headless or not. It is still the better mode for debugging a flow,
 because you can watch which element the snapshot picked.
 
-No config file, or no runnable engine, means the tool is simply not offered —
-the model never sees a capability that cannot run, exactly like `web_search`
-without a key. The custom engine also needs a Chrome-family executable; the
+No `tools.browser` block, or no runnable engine, means the tool is simply not
+offered — the model never sees a capability that cannot run, exactly like
+`web_search` without a key. The custom engine also needs a Chrome-family executable; the
 browseruse engine only needs its package, and can resolve a browser itself. A
 `chrome` path that is set but wrong is a startup error, because that is a typo
 rather than a machine with no browser. `max_page_chars` is how much page text

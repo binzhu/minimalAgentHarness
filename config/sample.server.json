@@ -1,0 +1,73 @@
+{
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8765,
+    "allow_hosts": [],
+    "context_tokens": 262144,
+    "reasoning_effort": "low"
+  },
+  "provider": {
+    "main": "ollama",
+    "ollama": {
+      "base_url": "http://localhost:11434/v1",
+      "model": "gemma4:12b"
+    },
+    "openai": {
+      "base_url": "https://api.openai.com/v1",
+      "model": "gpt-4o-mini"
+    },
+    "strata": {
+      "base_url": "http://localhost:8080/v1",
+      "model": "qwen4-35b-a3b-balanced",
+      "api_key": null
+    }
+  },
+  "google": {
+    "client_id": null,
+    "client_secret": null,
+    "redirect": null
+  },
+  "gmail": {
+    "user": "default",
+    "poll": "5m",
+    "redirect": null
+  },
+  "tools": {
+    "websearch": {
+      "provider": "searxng",
+      "searxng": {
+        "base_url": "http://localhost:8080"
+      },
+      "serper": {
+        "api_key": ""
+      },
+      "serp": {
+        "api_key": ""
+      },
+      "contextdev": {
+        "api_key": ""
+      }
+    },
+    "browser": {
+      "engine": "custom",
+      "chrome": "",
+      "headless": true,
+      "timeout_seconds": 30,
+      "custom": {
+        "max_steps": 100,
+        "max_page_chars": 6000,
+        "user_agent": "",
+        "headers": {}
+      },
+      "browseruse": {
+        "max_steps": 100,
+        "timeout_seconds": 600,
+        "use_vision": false,
+        "judge": false,
+        "model": "",
+        "api_key": "",
+        "base_url": ""
+      }
+    }
+  }
+}

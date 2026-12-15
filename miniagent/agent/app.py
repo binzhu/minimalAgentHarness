@@ -22,8 +22,8 @@ from ..config import (
     DEFAULT_TOOLS_PATH,
     KNOWN_PROVIDERS,
     ConfigError,
-    LocalConfig,
-    load_local_config,
+    ServerConfig,
+    load_server_config,
     load_text,
 )
 from .context import compose
@@ -34,7 +34,7 @@ from .tools import build_toolbox
 # Ollama serves an OpenAI-compatible API under /v1. Model capabilities are
 # reported by `GET /api/tags`; gemma4:12b lists "tools", which this harness needs.
 # These are generic fallbacks only: a LAN endpoint or a different model belongs
-# in the gitignored config/local.json (or MINIAGENT_BASE_URL / MINIAGENT_MODEL).
+# in the gitignored config/server.json (or MINIAGENT_BASE_URL / MINIAGENT_MODEL).
 OLLAMA_BASE_URL = "http://localhost:11434/v1"
 OLLAMA_MODEL = "gemma4:12b"
 
@@ -43,7 +43,7 @@ OPENAI_MODEL = "gpt-4o-mini"
 
 # Strata serves the OpenAI-compatible API and its own web app on one port, and
 # `GET /v1/models` names the model it has loaded. Like the others this is only a
-# generic fallback: the LAN address and model belong in config/local.json.
+# generic fallback: the LAN address and model belong in config/server.json.
 STRATA_BASE_URL = "http://localhost:8080/v1"
 STRATA_MODEL = "qwen4-35b-a3b-balanced"
 
@@ -87,15 +87,15 @@ def build_agent(
     tools_path = Path(tools) if tools else DEFAULT_TOOLS_PATH
     prompt_text = load_text(prompt_path)
 
-    local = load_local_config()
+    config = load_server_config()
     budget = max_steps if max_steps is not None else profile.max_steps
     # The budget is announced as live context, not pasted into the prompt:
     # it sits at the end of each request and never enters the transcript.
     def live_context() -> str | None:
         return compose(date=today_line(), max_steps=budget, scope="this turn")
 
-    provider = provider or local.main_provider or "ollama"
-    base_url, model, api_key = _connect(provider, model, base_url, api_key, local)
+    provider = provider or config.main_provider or "ollama"
+    base_url, model, api_key = _connect(provider, model, base_url, api_key, config)
 
     def subagent_provider() -> OpenAICompatibleProvider:
         """A fresh connection for a tool that runs its own agent (browser).
@@ -114,6 +114,7 @@ def build_agent(
         agent_tools=profile.tools,
         browser_agent=load_agent("browser"),
         coding_agent=load_agent("coding_agent"),
+        tool_settings=config.tools,
     )
 
     runtime = Agent(
@@ -150,10 +151,10 @@ def subagent_provider_factory(
     The provider settings are resolved the same way `build_agent` resolves
     them.
     """
-    local = load_local_config()
-    chosen = provider or local.main_provider or "ollama"
+    config = load_server_config()
+    chosen = provider or config.main_provider or "ollama"
     resolved_base, resolved_model, resolved_key = _connect(
-        chosen, model, base_url, api_key, local)
+        chosen, model, base_url, api_key, config)
 
     def make() -> OpenAICompatibleProvider:
         return OpenAICompatibleProvider(
@@ -165,14 +166,14 @@ def subagent_provider_factory(
 
 def _connect(provider: str, model: str | None, base_url: str | None,
              api_key: str | None,
-             local: LocalConfig) -> tuple[str, str, str | None]:
+             config: ServerConfig) -> tuple[str, str, str | None]:
     """Provider defaults, in one place. Adding one starts here.
 
-    Precedence is explicit argument, then environment, then `config/local.json`,
+    Precedence is explicit argument, then environment, then `config/server.json`,
     then the generic fallback. That is the same ordering every entry point uses
     for its own defaults.
     """
-    settings = local.provider_settings(provider) if provider in KNOWN_PROVIDERS \
+    settings = config.provider_settings(provider) if provider in KNOWN_PROVIDERS \
         else None
     if settings is None:
         raise ConfigError(
@@ -181,10 +182,10 @@ def _connect(provider: str, model: str | None, base_url: str | None,
                      or settings.base_url)
     resolved_model = (model or os.environ.get("MINIAGENT_MODEL")
                       or settings.model)
-    # A key given for this run or this machine wins over the one in the
-    # selected block, the way every other setting is resolved.
+    # A key given for this run or this machine wins over the selected block's
+    # own key, the way every other setting is resolved.
     resolved_key = (api_key or os.environ.get("MINIAGENT_API_KEY")
-                    or local.api_key or settings.api_key)
+                    or settings.api_key)
     if provider == "ollama":
         # Ollama ignores the key, but the Authorization header must be present.
         return (resolved_base or OLLAMA_BASE_URL,

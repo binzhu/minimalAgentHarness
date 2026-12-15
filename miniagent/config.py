@@ -1,12 +1,11 @@
-"""Configuration: prompts and tool schemas live in files, not in code.
+"""Configuration: prompts, tool schemas, and the server config live in files.
 
-Two things are configuration rather than logic, because they change for reasons
-that have nothing to do with the loop:
+The **system prompt** is policy text you tune constantly. The **tool schemas**
+are the JSON the model reads to decide what it can call. **config/server.json**
+holds the server's own settings: bind address, providers, Google, Gmail, and
+the web search and browser tool blocks.
 
-* the **system prompt** — policy text you tune constantly, and want to diff,
-* the **tool schemas** — the JSON the model reads to decide what it can call.
-
-Neither is allowed to fail silently: a missing or malformed file raises
+No file is allowed to fail silently: a missing or malformed file raises
 `ConfigError` so a run never quietly uses stale built-in defaults.
 """
 
@@ -28,16 +27,16 @@ DEFAULT_TOOLS_PATH = PROJECT_ROOT / "config" / "tools.json"
 # The loop's own cap when an agent profile sets no budget. Profiles own the
 # real numbers now (`agents/<name>/agent.json`).
 DEFAULT_MAX_STEPS = 50
-# Local deployment values (LAN address, host names, provider endpoint) live
-# outside the repository. `sample.local.json` documents the shape; `local.json`
-# is the copy this machine actually uses and is gitignored.
-LOCAL_CONFIG_PATH = PROJECT_ROOT / "config" / "local.json"
+# Server-wide deployment values (LAN address, host names, provider endpoints,
+# credentials, tool settings) live in one gitignored file. `sample.server.json`
+# documents the shape; `server.json` is the copy this machine actually uses.
+# See `config/README.md` for the full field list and rules.
+SERVER_CONFIG_PATH = PROJECT_ROOT / "config" / "server.json"
 
 # The model providers this harness knows how to talk to. Each is an
 # OpenAI-compatible endpoint that differs only in its defaults, so a provider is
-# a block in local.json plus a branch in `app._connect` — not a new class.
-# `mainProvider` names the block in use, the way tools/websearch/config.json's
-# `"provider"` names a search backend.
+# a block in server.json plus a branch in `app._connect` — not a new class.
+# `provider.main` names the block in use, like `tools.websearch.provider`.
 KNOWN_PROVIDERS = ("ollama", "openai", "strata")
 
 
@@ -70,8 +69,9 @@ class ProviderSettings:
 
 @dataclass(frozen=True)
 class GoogleSettings:
-    """The non-secret half of Google sign-in configuration."""
+    """The Google OAuth client and redirect for sign-in and Gmail."""
 
+    client_id: str | None = None
     client_secret: str | None = None
     redirect: str | None = None
 
@@ -93,8 +93,20 @@ class GmailSettings:
 
 
 @dataclass(frozen=True)
-class LocalConfig:
-    """Values specific to one machine, loaded from the gitignored local.json.
+class ToolsSettings:
+    """The `tools` blocks from config/server.json, still unparsed.
+
+    Each tool's own config module validates its block, so the tool stays
+    workable on its own. A missing or empty block means the tool is not set up.
+    """
+
+    websearch: dict[str, Any] | None = None
+    browser: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class ServerConfig:
+    """Values from config/server.json, the server's one settings file.
 
     Every field is optional: a missing file, or a missing key, means "use the
     generic default". An existing but malformed file raises `ConfigError`, so a
@@ -103,10 +115,10 @@ class LocalConfig:
 
     server: ServerSettings = field(default_factory=ServerSettings)
     main_provider: str | None = None
-    api_key: str | None = None
     providers: dict[str, ProviderSettings] = field(default_factory=dict)
     google: GoogleSettings = field(default_factory=GoogleSettings)
     gmail: GmailSettings = field(default_factory=GmailSettings)
+    tools: ToolsSettings = field(default_factory=ToolsSettings)
 
     def provider_settings(self, name: str | None = None) -> ProviderSettings:
         """The block for `name` (default: the selected one), or empty settings."""
@@ -115,13 +127,13 @@ class LocalConfig:
         )
 
 
-def load_local_config(path: str | Path | None = None) -> LocalConfig:
-    """Read the machine-local settings file, or return empty settings."""
-    target = Path(path) if path is not None else LOCAL_CONFIG_PATH
+def load_server_config(path: str | Path | None = None) -> ServerConfig:
+    """Read config/server.json, or return empty settings when it is absent."""
+    target = Path(path) if path is not None else SERVER_CONFIG_PATH
     try:
         raw = json.loads(target.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return LocalConfig()
+        return ServerConfig()
     except json.JSONDecodeError as exc:
         raise ConfigError(f"{target} is not valid JSON: {exc}") from exc
     except OSError as exc:
@@ -133,52 +145,45 @@ def load_local_config(path: str | Path | None = None) -> LocalConfig:
     server = _settings_section(raw, "server", target,
                                ("host", "port", "allow_hosts", "context_tokens",
                                 "reasoning_effort"))
+    provider_block = _settings_section(
+        raw, "provider", target, ("main", *KNOWN_PROVIDERS))
     google = _settings_section(raw, "google", target,
-                               ("client_secret", "redirect"))
+                               ("client_id", "client_secret", "redirect"))
     gmail = _settings_section(raw, "gmail", target,
                               ("user", "poll", "redirect"))
+    tools_block = _settings_section(raw, "tools", target,
+                                    ("websearch", "browser"))
     _reject_unknown(
-        raw, ("server", "mainProvider", "apiKey", "google", "gmail",
-              *KNOWN_PROVIDERS),
-        target,
-    )
+        raw, ("server", "provider", "google", "gmail", "tools"), target)
 
     # Every provider block stays in the file, credentials included; only
-    # `mainProvider` picks the one in use, so switching backends is a one-value
+    # `provider.main` picks the one in use, so switching backends is a one-value
     # edit rather than commenting blocks in and out.
     providers: dict[str, ProviderSettings] = {}
     for name in KNOWN_PROVIDERS:
-        if name not in raw:
+        if name not in provider_block:
             continue
-        block = _settings_section(raw, name, target,
+        block = _settings_section(provider_block, name, target,
                                   ("base_url", "model", "api_key"))
         providers[name] = ProviderSettings(
-            base_url=_optional_str(block, "base_url", name, target),
-            model=_optional_str(block, "model", name, target),
-            api_key=_optional_str(block, "api_key", name, target),
+            base_url=_optional_str(block, "base_url", f"provider.{name}",
+                                   target),
+            model=_optional_str(block, "model", f"provider.{name}", target),
+            api_key=_optional_str(block, "api_key", f"provider.{name}",
+                                  target),
         )
 
-    api_key = raw.get("apiKey")
-    if api_key is not None:
-        if not isinstance(api_key, str) or not api_key.strip():
-            raise ConfigError(f'{target}: "apiKey" must be a non-empty string')
-        api_key = api_key.strip()
-
-    main_provider = raw.get("mainProvider")
+    main_provider = _optional_str(provider_block, "main", "provider", target)
     if main_provider is not None:
-        if not isinstance(main_provider, str) or not main_provider.strip():
-            raise ConfigError(
-                f'{target}: "mainProvider" must be a non-empty string')
-        main_provider = main_provider.strip()
         if main_provider not in KNOWN_PROVIDERS:
             raise ConfigError(
-                f"{target}: unknown mainProvider {main_provider!r}. "
+                f"{target}: unknown provider.main {main_provider!r}. "
                 f"Known: {', '.join(KNOWN_PROVIDERS)}")
         if main_provider not in providers:
             raise ConfigError(
-                f"{target}: no {main_provider!r} block to configure it")
+                f"{target}: no provider.{main_provider} block to configure it")
 
-    return LocalConfig(
+    return ServerConfig(
         server=ServerSettings(
             host=_optional_str(server, "host", "server", target),
             port=_optional_int(server, "port", "server", target,
@@ -189,9 +194,9 @@ def load_local_config(path: str | Path | None = None) -> LocalConfig:
             reasoning_effort=_optional_effort(server, "server", target),
         ),
         main_provider=main_provider,
-        api_key=api_key,
         providers=providers,
         google=GoogleSettings(
+            client_id=_optional_str(google, "client_id", "google", target),
             client_secret=_optional_str(google, "client_secret", "google",
                                         target),
             redirect=_optional_str(google, "redirect", "google", target),
@@ -201,12 +206,19 @@ def load_local_config(path: str | Path | None = None) -> LocalConfig:
             poll=_optional_str(gmail, "poll", "gmail", target),
             redirect=_optional_str(gmail, "redirect", "gmail", target),
         ),
+        tools=ToolsSettings(
+            websearch=_optional_object(tools_block, "websearch", "tools",
+                                       target),
+            browser=_optional_object(tools_block, "browser", "tools",
+                                     target),
+        ),
     )
 
 
 def _settings_section(raw: dict, key: str, target: Path,
                       allowed: tuple[str, ...]) -> dict:
-    """One optional object from local.json, with unknown keys rejected."""
+    """One optional object from server.json, with unknown keys rejected."""
+
     value = raw.get(key, {})
     if not isinstance(value, dict):
         raise ConfigError(f"{target}: {key!r} must be an object")
@@ -221,6 +233,16 @@ def _reject_unknown(raw: dict, allowed: tuple[str, ...], target: Path) -> None:
     unknown = sorted(set(raw) - set(allowed))
     if unknown:
         raise ConfigError(f"{target}: unknown setting(s): {', '.join(unknown)}")
+
+
+def _optional_object(section: dict, key: str, where: str,
+                     target: Path) -> dict[str, Any] | None:
+    if key not in section or section[key] is None:
+        return None
+    value = section[key]
+    if not isinstance(value, dict):
+        raise ConfigError(f"{target}: {where}.{key} must be an object")
+    return value
 
 
 def _optional_str(section: dict, key: str, where: str, target: Path) -> str | None:

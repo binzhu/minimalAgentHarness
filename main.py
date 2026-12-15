@@ -28,7 +28,7 @@ from miniagent import (
     DEFAULT_TOOLS_PATH,
     Agent,
     ConfigError,
-    load_local_config,
+    load_server_config,
 )
 from miniagent.agent.app import build_agent
 from miniagent.config import KNOWN_PROVIDERS
@@ -129,10 +129,10 @@ def show_context(agent: Agent) -> None:
 
 
 def main() -> int:
-    # Local values are read before argparse so its defaults and its help text
-    # describe this machine, not a generic one.
+    # Server config values are read before argparse so its defaults and help
+    # text describe this machine, not a generic one.
     try:
-        local = load_local_config()
+        config = load_server_config()
     except ConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -141,9 +141,9 @@ def main() -> int:
     parser.add_argument("task", nargs="?",
                         help="First message. Omit it to start with an empty conversation")
     parser.add_argument("--provider", choices=list(KNOWN_PROVIDERS),
-                        default=local.main_provider or "ollama",
-                        help="Provider block from config/local.json "
-                             "(its `mainProvider` unless overridden)")
+                        default=config.main_provider or "ollama",
+                        help="Provider block from config/server.json "
+                             "(its `provider.main` unless overridden)")
     parser.add_argument("--model",
                         default=os.environ.get("MINIAGENT_MODEL"),
                         help="Override the selected provider block's model")

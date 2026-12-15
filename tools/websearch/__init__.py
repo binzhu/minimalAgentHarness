@@ -9,12 +9,12 @@ it — switching backends is a configuration edit, not a prompt change. The part
 * `serper.py`    — the Serper.dev implementation
 * `searxng.py`   — the self-hosted SearXNG implementation
 * `registry.py`  — provider name → class; adding a backend is one line here
-* `config.py`    — reads `config.json`; its `"provider"` flag picks the backend
+* `config.py`    — reads the `tools.websearch` block; `"provider"` picks the backend
 
 `build_provider()` is the whole entry point:
 
 ```python
-provider = build_provider()          # None when no key is configured
+provider = build_provider(settings)   # None when no key is configured
 provider.search(SearchRequest("..."))
 ```
 """
@@ -22,6 +22,7 @@ provider.search(SearchRequest("..."))
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 from .base import (
     SearchConfigError,
@@ -31,13 +32,15 @@ from .base import (
     SearchResult,
     format_results,
 )
-from .config import CONFIG_PATH, load_config
+from .config import load_config
 from .registry import PROVIDERS
 
 
-def build_provider(path: str | Path | None = None) -> SearchProvider | None:
+def build_provider(
+    source: str | Path | dict[str, Any] | None = None,
+) -> SearchProvider | None:
     """The configured backend, or `None` if web search has not been set up."""
-    choice = load_config(path)
+    choice = load_config(source)
     if choice is None:
         return None
     settings, name = choice
@@ -48,7 +51,6 @@ def build_provider(path: str | Path | None = None) -> SearchProvider | None:
 
 
 __all__ = [
-    "CONFIG_PATH",
     "PROVIDERS",
     "SearchConfigError",
     "SearchError",

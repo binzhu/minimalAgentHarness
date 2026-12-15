@@ -48,6 +48,8 @@ from ..config import (
     DEFAULT_MAX_STEPS,
     DEFAULT_TOOLS_PATH,
     ConfigError,
+    ToolsSettings,
+    load_server_config,
     load_tool_schemas,
 )
 from .context import compose
@@ -208,15 +210,15 @@ def _num(value: Any) -> str:
 # --------------------------------------------------------------------------- #
 
 
-def _search_tool() -> Callable[..., str] | None:
+def _search_tool(settings: dict[str, Any] | None) -> Callable[..., str] | None:
     """The `web_search` implementation, or None when no backend is configured.
 
     The provider is built once, at startup: a bad config should stop the run
     rather than raise on the model's first search. Which vendor answers is
-    invisible here — `tools.websearch` picks it from its own config file.
+    invisible here — `tools.websearch` in config/server.json picks it.
     """
     try:
-        provider = build_provider()
+        provider = build_provider(settings)
     except SearchConfigError as exc:
         raise ConfigError(f"web search: {exc}") from exc
     if provider is None:
@@ -243,6 +245,7 @@ def _browser_tool(
     box: Toolbox,
     provider_factory: Callable[[], Any] | None,
     profile: AgentConfig,
+    settings: dict[str, Any] | None,
 ) -> Callable[..., str] | None:
     """The `browser` implementation, or None when the selected engine can't run.
 
@@ -250,7 +253,7 @@ def _browser_tool(
     (`tools/browser/custom/agent.py` or `tools/browser/browseruse/agent.py`).
     The profile (`agents/browser/agent.json`) supplies the prompt, the step
     budget and, when set, the tool names the engine may use. Both engines need
-    a `tools/browser/config.json` and a provider. The custom engine also needs
+    the `tools.browser` block and a provider. The custom engine also needs
     a Chrome-family executable; the browseruse engine needs the `browser_use`
     package, and can resolve a browser on its own. A missing piece skips the
     schema, the same way `web_search` is skipped without a key.
@@ -268,11 +271,11 @@ def _browser_tool(
     )
 
     try:
-        config = load_config()
+        config = load_config(settings)
         if config is None:
             return None
         # One budget for whichever engine runs: the agent profile owns it, not
-        # the engine blocks in tools/browser/config.json.
+        # the engine blocks in config/server.json tools.browser.
         if profile.max_steps is not None:
             config = replace(
                 config,
@@ -368,6 +371,7 @@ def _coding_tool(
     box: Toolbox,
     provider_factory: Callable[[], Any] | None,
     profile: AgentConfig,
+    tool_settings: ToolsSettings | None = None,
 ) -> Callable[..., str] | None:
     """The `coding_agent` implementation, or None when there is no provider to run it.
 
@@ -394,7 +398,8 @@ def _coding_tool(
     # through `_implementations` so there is one definition of each tool, not
     # a copy that can drift; `browser`/`web_search`/`coding_agent` are
     # filtered out below.
-    hands = _implementations(box, provider_factory=None)
+    hands = _implementations(box, provider_factory=None,
+                             tool_settings=tool_settings)
     for forbidden in ("browser", "web_search", "coding_agent"):
         hands.pop(forbidden, None)
     if profile.tools is not None:
@@ -519,9 +524,12 @@ def _implementations(box: Toolbox,
                      provider_factory: Callable[[], Any] | None = None,
                      browser_agent: AgentConfig | None = None,
                      coding_agent: AgentConfig | None = None,
+                     tool_settings: ToolsSettings | None = None,
                      ) -> dict[str, Callable[..., str]]:
     browser_agent = browser_agent or load_agent("browser")
     coding_agent = coding_agent or load_agent("coding_agent")
+    if tool_settings is None:
+        tool_settings = load_server_config().tools
     def list_dir(path: str = ".") -> str:
         target = box._resolve(path)
         if not target.is_dir():
@@ -660,13 +668,14 @@ def _implementations(box: Toolbox,
         "run_terminal_command": run_terminal_command,
         "pdf_fill": pdf_fill,
     }
-    search = _search_tool()
+    search = _search_tool(tool_settings.websearch)
     if search is not None:
         implementations["web_search"] = search
-    browser = _browser_tool(box, provider_factory, browser_agent)
+    browser = _browser_tool(box, provider_factory, browser_agent,
+                            tool_settings.browser)
     if browser is not None:
         implementations["browser"] = browser
-    coding = _coding_tool(box, provider_factory, coding_agent)
+    coding = _coding_tool(box, provider_factory, coding_agent, tool_settings)
     if coding is not None:
         implementations["coding_agent"] = coding
     return implementations
@@ -681,17 +690,19 @@ def build_toolbox(
     agent_tools: frozenset[str] | None = None,
     browser_agent: AgentConfig | None = None,
     coding_agent: AgentConfig | None = None,
+    tool_settings: ToolsSettings | None = None,
 ) -> Toolbox:
     """Build a toolbox by binding `config/tools.json` to the implementations above.
 
     `provider_factory` builds a fresh provider for tools that run a sub-agent;
     `on_event` is where that sub-agent's progress is reported. `agent_tools`
     is the calling agent's profile list: None means every tool the harness has.
+    `tool_settings` comes from config/server.json; without it, that file is read.
     """
     box = Toolbox(workspace, max_output)
     box.on_event = on_event
     implementations = _implementations(box, provider_factory, browser_agent,
-                                       coding_agent)
+                                       coding_agent, tool_settings)
     if agent_tools is not None:
         implementations = {name: fn for name, fn in implementations.items()
                            if name in agent_tools}
@@ -705,7 +716,7 @@ def build_toolbox(
             continue
         fn = implementations.get(name)
         if fn is None and name in OPTIONAL_TOOLS:
-            continue  # e.g. web_search with no tools/websearch/config.json
+            continue  # e.g. web_search with no tools.websearch block
         if fn is None:
             raise ConfigError(
                 f"tool {name!r} is declared in {path} but has no implementation. "

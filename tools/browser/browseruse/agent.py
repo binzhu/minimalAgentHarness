@@ -53,7 +53,7 @@ def run_browser_task(
     """Browse one task with browser-use and return its summary.
 
     `provider` supplies the model connection (model name, key, base URL);
-    explicit values under `browseruse` in config.json win. `system_prompt`
+    explicit values under `tools.browser.browseruse` win. `system_prompt`
     and `extra_tools` are part of the shared engine signature but unused:
     browser-use has its own prompt and toolset.
     """
@@ -79,7 +79,7 @@ def run_browser_task(
         raise BrowserError(
             "could not import the browser-use package ("
             f"{exc}); run `pip install browser-use` (Python 3.11+), or set "
-            '"engine" to "custom" in tools/browser/config.json'
+            '"engine" to "custom" in config/server.json tools.browser'
         ) from exc
 
     settings = config.browser_use
@@ -88,8 +88,8 @@ def run_browser_task(
     base_url = settings.base_url or getattr(provider, "base_url", "")
     if not model:
         raise BrowserError(
-            "browser-use needs a model: set browseruse.model in "
-            "tools/browser/config.json, or use a provider that names one"
+            "browser-use needs a model: set tools.browser.browseruse.model in "
+            "config/server.json, or use a provider that names one"
         )
 
     llm = ChatOpenAI(

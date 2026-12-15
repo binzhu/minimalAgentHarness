@@ -8,10 +8,11 @@ engines implement that same contract:
 * `browseruse/` — the third-party `browser-use` package, adapted to return
   the same kind of summary.
 
-`config.json` selects one with `"engine": "custom" | "browseruse"`. Shared
-pieces stay at the root: `config.py` (selection, Chrome discovery, both
-engines' settings), `errors.py` (the one failure type), and `summary.py` (the
-cap and footer that keep page dumps out of the main transcript).
+The `tools.browser` block in `config/server.json` selects one with
+`"engine": "custom" | "browseruse"`. Shared pieces stay at the root:
+`config.py` (selection, Chrome discovery, both engines' settings), `errors.py`
+(the one failure type), and `summary.py` (the cap and footer that keep page
+dumps out of the main transcript).
 
 `run_browser_task()` is the entry point. It raises `BrowserError` for a
 failure worth telling the model about, and returns a string for the caller's
@@ -27,7 +28,6 @@ from miniagent.agent.providers import Provider
 
 from .browseruse.agent import run_browser_task as _run_browser_use
 from .config import (
-    CONFIG_PATH,
     ENGINE_BROWSER_USE,
     ENGINE_CUSTOM,
     BrowserConfig,
@@ -43,7 +43,6 @@ from .errors import BrowserError
 from .summary import MAX_SUMMARY_CHARS
 
 __all__ = [
-    "CONFIG_PATH",
     "ENGINE_BROWSER_USE",
     "ENGINE_CUSTOM",
     "MAX_SUMMARY_CHARS",
@@ -76,7 +75,7 @@ def run_browser_task(
     on_event: Callable[[str, dict[str, Any]], None] | None = None,
     on_transcript: Callable[[list[dict], str, int, str | None], None] | None = None,
 ) -> str:
-    """Dispatch one browsing task to the engine selected in config.json.
+    """Dispatch one browsing task to the configured engine.
 
     `on_transcript` receives the sub-agent's full message list, stop reason,
     step count and error at the end of the run, so the caller can keep a

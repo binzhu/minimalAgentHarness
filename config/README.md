@@ -1,0 +1,164 @@
+# Configuration
+
+**All configuration for server functions goes in `config/server.json`.**
+Do not add a new config file under `tools/` or elsewhere for server settings.
+Add a new section or field here, validate it in `miniagent/config.py` (and the
+owning module if needed), and document it in this README.
+
+Other files stay separate on purpose:
+
+- `config/tools.json` — tool schemas the model reads to choose a tool. This is
+  prompt content, not server settings.
+- `config/qwen4.tiktoken` — tokenizer data, not a config file.
+- `cron/task.json` — the user's live schedule.
+- `agents/<name>/agent.json` — one agent profile, kept with that agent.
+
+## Files
+
+| File | Purpose |
+| --- | --- |
+| `server.json` | This deployment's live settings. It holds credentials, so it is gitignored and created with mode `0600`. |
+| `sample.server.json` | Committed template. Copy it to `server.json` and edit the copy. |
+| `README.md` | This guide. |
+
+`server.json` must be strict JSON: no comments and no trailing commas. The
+loader rejects unknown keys and wrong types with a startup error, so a typo is
+never silently ignored. Start from the template:
+
+```bash
+cp config/sample.server.json config/server.json
+chmod 600 config/server.json
+```
+
+## Shape
+
+```json
+{
+  "server": {},
+  "provider": {
+    "main": "strata",
+    "strata": {},
+    "ollama": {}
+  },
+  "google": {},
+  "gmail": {},
+  "tools": {
+    "websearch": {},
+    "browser": {}
+  }
+}
+```
+
+Every section and field is optional. A missing `server.json` uses the generic
+defaults. A section that is present but malformed, or that contains an unknown
+key, stops startup with an error.
+
+### `server`
+
+Server-wide runtime settings.
+
+| Field | Meaning |
+| --- | --- |
+| `host` | Bind address. Default `127.0.0.1`. |
+| `port` | Listen port. Default `8765`. |
+| `allow_hosts` | Extra `Host` header names the server accepts, for a proxy in front. |
+| `context_tokens` | Context window compaction plans against. `0` turns compaction off. |
+| `reasoning_effort` | New sessions' thinking level: `off`, `low`, `high` or `xhigh`. |
+
+### `provider`
+
+Model provider settings. Every provider block stays in the file. `main` picks
+the block in use, so switching backends is a one-value edit.
+
+| Field | Meaning |
+| --- | --- |
+| `main` | Selected provider name: `ollama`, `openai` or `strata`. |
+| `ollama`, `openai`, `strata` | One block per provider: `base_url`, `model`, and optional `api_key`. |
+
+Precedence for a provider value is: CLI flag, `MINIAGENT_*` environment
+variable, the selected provider block's field, then the generic fallback.
+Each provider's API key belongs in that provider's own block. `ollama` and `strata` ignore a key but still
+need a bearer value, so the code supplies `ollama` or `strata` when none is set.
+`openai` requires a real key.
+
+### `google`
+
+Google OAuth client for sign-in. Set both `client_id` and `client_secret`
+together; leave both empty to disable Google sign-in.
+
+| Field | Meaning |
+| --- | --- |
+| `client_id` | OAuth web client id from the Google console. |
+| `client_secret` | OAuth web client secret. |
+| `redirect` | Registered sign-in redirect URI, for example `https://host/login/google`. |
+
+`MINIAGENT_GOOGLE_CLIENT` can still point at a console JSON file and overrides
+these values. `MINIAGENT_GOOGLE_REDIRECT` overrides `redirect`.
+
+### `gmail`
+
+Mailbox poller settings. It reuses the `google` OAuth client.
+
+| Field | Meaning |
+| --- | --- |
+| `user` | Account that receives Gmail records and notifications. Default `default`. |
+| `poll` | Poll interval, for example `5m`. Default every 5 minutes. |
+| `redirect` | Registered Gmail redirect URI, for example `https://host/gmail/google`. |
+
+### `tools.websearch`
+
+Web search provider selection. Every provider block stays enabled, credentials
+included. `provider` names the block in use.
+
+| Field | Meaning |
+| --- | --- |
+| `provider` | Selected backend: `searxng`, `serper`, `serp` or `contextdev`. |
+| `searxng` | `base_url` for your own SearXNG instance. No key. JSON format must be enabled. |
+| `serper` | `api_key` from serper.dev. |
+| `serp` | `api_key` from SerpApi. |
+| `contextdev` | `api_key` from Context.dev. Empty works on the free tier. |
+
+A missing block, or a selected provider with an empty required key, means the
+`web_search` tool is not offered. An unknown provider, missing selected block,
+unknown setting, or bad JSON is a startup error. Whole-block `//` comments are
+accepted only when a standalone JSON file is passed to the tool loader; in
+`server.json` use strict JSON.
+
+### `tools.browser`
+
+Browser tool settings. `engine` selects the implementation:
+
+- `custom` — built-in Chrome DevTools Protocol driver (default).
+- `browseruse` — optional third-party `browser-use` package.
+
+Shared fields:
+
+| Field | Meaning |
+| --- | --- |
+| `engine` | `custom` or `browseruse`. |
+| `chrome` | Full path to Chrome, Chromium, Edge or Brave. Empty searches `CHROME_PATH` and usual install locations. A set path that is not executable is a startup error. |
+| `headless` | `true` runs with no window; `false` needs a desktop session. |
+| `timeout_seconds` | Per page operation for the custom engine. |
+
+`custom` block:
+
+| Field | Meaning |
+| --- | --- |
+| `max_steps` | Fallback step budget when no agent profile supplies one. |
+| `max_page_chars` | Maximum page text in one snapshot. |
+| `user_agent` | Extra User-Agent string. Empty keeps Chrome's own. |
+| `headers` | Extra HTTP headers on every request. |
+
+`browseruse` block:
+
+| Field | Meaning |
+| --- | --- |
+| `max_steps` | Fallback model-request budget for a whole browse. |
+| `timeout_seconds` | Whole-run timeout. |
+| `use_vision` | Send screenshots to the model. Default `false`. |
+| `judge` | Run the browser-use judge. Default `false`. |
+| `model`, `api_key`, `base_url` | Optional separate model. Empty reuses the main provider. |
+
+The step budget for a real server run normally comes from
+`agents/browser/agent.json` (`max_steps`), which overrides both engine blocks.
+A missing or empty `tools.browser` block means the browser tool is not offered.
