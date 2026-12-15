@@ -101,6 +101,7 @@ GMAIL_STATE_PATH = "/gmail/google"
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 WEB_INDEX = WEB_DIR / "index.html"
 LOGIN_PAGE = WEB_DIR / "login.html"
+LEGAL_PAGE = WEB_DIR / "legal.html"
 VIEW_PAGE = WEB_DIR / "view.html"
 # The one copy of the product name. The UI files carry this token where they
 # show it -- tab title, header brand, login heading, install manifest -- and
@@ -914,6 +915,27 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _legal_page(self) -> None:
+        """The public terms and privacy notice, read from disk per request."""
+        try:
+            page = _ui_text("legal.html")
+        except OSError:
+            return self._json(500, {"error": "legal_page_missing",
+                                    "path": str(LEGAL_PAGE)})
+        body = page.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; "
+            "base-uri 'none'; form-action 'none'",
+        )
+        self.end_headers()
+        self.wfile.write(body)
+
     def _index(self) -> None:
         """The page itself, read from disk per request so editing it needs no restart."""
         try:
@@ -956,6 +978,10 @@ class Handler(BaseHTTPRequestHandler):
             # Public, and before the identity check: this is how a browser
             # gets an identity. The `Host` guard above still ran.
             return self._google(url)
+        if url.path in {"/terms", "/privacy"}:
+            # Public, like /login: the terms and privacy notice must be
+            # readable before anyone signs in. The `Host` guard above still ran.
+            return self._legal_page()
         if url.path in WEB_ASSETS:
             # The shell and its assets name no user and carry no data, so they
             # stay public: an installed app can still load its shell before

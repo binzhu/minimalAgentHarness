@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>terms &amp; privacy · {{APP_NAME}}</title>
+<meta name="theme-color" content="#1e2128">
+<link rel="icon" href="/favicon.ico" sizes="16x16 32x32">
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #16181d; --panel: #1e2128; --line: #2c313a; --text: #e6e8ec;
+    --dim: #9aa2ad; --accent: #6ba4ff;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 1.5rem; background: var(--bg); color: var(--text);
+    font: 15px/1.6 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  .card {
+    width: min(46rem, 100%); margin: 0 auto; padding: 1.6rem;
+    border: 1px solid var(--line); border-radius: .9rem; background: var(--panel);
+  }
+  h1 { margin: 0 0 .2rem; font-size: 1.25rem; letter-spacing: .02em; }
+  h2 { margin: 1.6rem 0 .4rem; font-size: 1rem; }
+  p, li { color: var(--dim); }
+  .sub { margin: 0 0 1rem; font-size: .85rem; }
+  a { color: var(--accent); }
+  a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  ul { margin: .4rem 0; padding-left: 1.2rem; }
+  .back {
+    display: inline-block; margin-top: 1.6rem; padding-top: .9rem;
+    width: 100%; border-top: 1px solid var(--line); font-size: .85rem;
+  }
+</style>
+</head>
+<body>
+<main class="card">
+  <h1>{{APP_NAME}}</h1>
+  <p class="sub">Terms of Service and Privacy Notice · last updated 15 December 2026</p>
+
+  <h2 id="terms">Terms of Service</h2>
+  <p>{{APP_NAME}} is a private, invitation-only assistant. You may use it only if
+     the server operator has given you an account.</p>
+  <ul>
+    <li>Use the service lawfully and only for the purpose it was provided for.</li>
+    <li>Do not share your sign-in access with other people.</li>
+    <li>Do not use the assistant to harm, harass or mislead others, or to break
+        the law.</li>
+    <li>The assistant can make mistakes. Check important answers before you rely
+        on them.</li>
+    <li>The operator may change, pause or stop the service at any time, and may
+        remove an account that breaks these terms.</li>
+    <li>The service is provided as is, without warranties. The operator is not
+        liable for losses that come from using it.</li>
+  </ul>
+
+  <h2 id="privacy">Privacy Notice</h2>
+  <p>This server keeps your data to run the assistant for you. It does not sell
+     your data.</p>
+  <ul>
+    <li>Your messages, files and chat history are stored on this server and are
+        tied to your account. Other users cannot read your chats.</li>
+    <li>If you sign in with Google, the server receives your name, email address
+        and Google account id to identify your account. It does not get your
+        password.</li>
+    <li>To answer a message, the server sends the needed conversation text to
+        the model provider, search provider or browser service the operator has
+        configured. Those services handle the text under their own policies.</li>
+    <li>If email access is connected, the server reads mail only to triage and
+        notify you, and stores the results on this server.</li>
+    <li>Sign-in sessions use an HttpOnly cookie. You can clear it by signing out.</li>
+    <li>To ask about, correct or delete your data, contact the server operator
+        who gave you access.</li>
+  </ul>
+
+  <a class="back" href="/login">← back to sign in</a>
+</main>
+</body>
+</html>

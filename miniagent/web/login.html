@@ -61,6 +61,10 @@
   }
   /* The Google page carries no note; an empty paragraph would leave its rule. */
   .note:empty { display: none; }
+  .legal { margin: .8rem 0 0; font-size: .78rem; }
+  .legal a { color: var(--dim); }
+  .legal a:hover { color: var(--accent); }
+  .legal a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 </style>
 </head>
 <body>
@@ -70,6 +74,7 @@
   <div class="google-slot">{{GOOGLE}}</div>
   <div class="users">{{USERS}}</div>
   <p class="note">{{NOTE}}</p>
+  <p class="legal"><a href="/terms">Terms of Service</a> · <a href="/privacy">Privacy Notice</a></p>
 </main>
 </body>
 </html>
