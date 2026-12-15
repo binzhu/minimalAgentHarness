@@ -33,8 +33,9 @@ Three task fields change what happens around that rule:
 The rest is best effort by design:
 
 * a chat that is mid-turn is skipped for this tick, never queued into,
-* downtime is not replayed, except a `once` task that is already due (see
-  above),
+* downtime IS replayed for tasks that fell due within the last 24 hours
+  (see `CRON_MAX_CATCHUP`): the first tick after a restart fires each
+  missed task once, late,
 * a broken `task.json` is logged and the tick does nothing — the window still
   advances, so fixing the file does not release a backlog,
 * a task whose model call fails sends nothing and is logged; the next tick is
@@ -77,6 +78,11 @@ DEFAULT_INTERVAL = 300.0
 # after it was first due, whichever comes first.
 QUEUE_MAX_ATTEMPTS = 3
 QUEUE_MAX_AGE = 24 * 3600.0
+
+# A restart replays at most this much of the past: the persisted last-tick
+# watermark survives restarts, but is pulled forward to at most 24 hours
+# ago so a machine off for a week does not dump a week of messages.
+CRON_MAX_CATCHUP = 24 * 3600.0
 
 
 def parse_interval(text: object) -> float | None:
@@ -239,11 +245,13 @@ class Cron:
 
     def start(self, now: float | None = None) -> None:
         now = time.time() if now is None else now
-        # Read first, so the restart window is clamped by the configured
-        # interval rather than the default one.
+        # Read first, so the restart window is clamped by CRON_MAX_CATCHUP
+        # rather than the default one.
         self._load()
         self._restore(now)
-        self._next = self._last + self.interval()
+        # Tick right away when the watermark is behind: a task that fell due
+        # before the restart should not wait another interval to fire.
+        self._next = min(now, self._last + self.interval())
         self._thread = threading.Thread(target=self._loop, name="cron", daemon=True)
         self._thread.start()
 
@@ -304,11 +312,18 @@ class Cron:
     # -- state -------------------------------------------------------------- #
 
     def _restore(self, now: float) -> None:
-        """Pick up where the last tick left off, but never far in the past.
+        """Continue the window where the last tick left off.
 
-        Restarting is not an outage to make up for: the window is pulled
-        forward to at most one interval, so a quick restart does not re-fire
-        and a long one does not dump a backlog of "good mornings".
+        The persisted watermark survives a restart, so a task whose time
+        passed between the last tick and the restart still fires — late, on
+        the first tick after the restart. The replay is bounded: the window
+        is pulled forward to at most `CRON_MAX_CATCHUP` (24 hours) ago, so a
+        machine off for a week does not dump a week of messages. Since the
+        window rule is time-of-day based, a daily task fires at most once per
+        crossing even inside that cap. With no valid state file, the restart
+        instant is the fresh start. The state file is only written when there
+        was no valid watermark to keep; otherwise the file is left alone and
+        the first tick saves normally.
         """
         loaded = 0.0
         try:
@@ -316,8 +331,11 @@ class Cron:
             loaded = float(payload.get("last_tick") or 0)
         except (OSError, ValueError, TypeError, AttributeError):
             loaded = 0.0
-        self._last = max(loaded, now - self.interval()) if loaded else now
-        self._save(now)
+        if loaded:
+            self._last = max(loaded, now - CRON_MAX_CATCHUP)
+        else:
+            self._last = now
+            self._save(now)
 
     def _save(self, now: float) -> None:
         try:
