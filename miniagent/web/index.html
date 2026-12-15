@@ -379,6 +379,51 @@
   }
   .lightbox-close:hover { background: #26304a; }
   .lightbox-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  /* Document overlay: the file viewer drawn over the chat, so opening a file
+     no longer throws the transcript away. Sits above the image lightbox; the
+     body scroll lock is the lightbox's (`body.lightbox-open`). Built lazily
+     by app.js and reused, like the lightbox. */
+  .doc-overlay {
+    position: fixed; inset: 0; z-index: 70;
+    display: flex; align-items: center; justify-content: center;
+    background: rgba(10, 12, 16, .88); padding: 1rem;
+  }
+  .doc-overlay[hidden] { display: none; }
+  .doc-panel {
+    display: flex; flex-direction: column;
+    width: min(60rem, 100%); max-height: 100%;
+    background: var(--bg); border: 1px solid var(--line);
+    border-radius: .7rem; overflow: hidden;
+    box-shadow: 0 12px 40px rgba(0, 0, 0, .5);
+  }
+  .doc-head {
+    display: flex; align-items: center; gap: .6rem;
+    padding: .5rem .8rem; border-bottom: 1px solid var(--line);
+    background: var(--panel);
+  }
+  .doc-title {
+    flex: 1; color: var(--dim); font-size: .9rem; overflow-wrap: anywhere;
+  }
+  /* The ✕ sits in the document's header, not pinned to the viewport. */
+  .doc-head .lightbox-close { position: static; }
+  .doc-body { flex: 1; overflow-y: auto; padding: 1rem; }
+  .doc-body iframe.pdf {
+    display: block; width: 100%; height: 70vh;
+    border: 1px solid var(--line); border-radius: .45rem; background: #fff;
+  }
+  textarea.doc-edit {
+    display: block; width: 100%; background: var(--bg); color: var(--text);
+    border: 1px solid var(--line); border-radius: .4rem;
+    padding: .5rem; font: inherit; resize: vertical;
+  }
+  .doc-edit-bar { display: flex; gap: .4rem; margin-top: .5rem; }
+  /* A file the viewer cannot draw (a Word file, say) stays reachable. */
+  .doc-body a.download {
+    display: inline-flex; align-items: center; gap: .4rem;
+    padding: .45rem .8rem; border-radius: .5rem;
+    border: 1px solid var(--line); background: var(--panel);
+    color: var(--accent); text-decoration: none;
+  }
   #hint { color: var(--dim); font-size: .8rem; }
   button {
     font: inherit; padding: .35rem .9rem; border-radius: .45rem; cursor: pointer;
@@ -462,6 +507,7 @@
   <input id="shotLib" type="file" accept="image/*" hidden>
 </form>
 <script src="/markdown.js"></script>
+<script src="/docview.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

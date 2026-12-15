@@ -425,6 +425,121 @@
     }
   }
 
+  // -- document overlay ---------------------------------------------------- //
+  // A document opens over the chat instead of replacing it: the transcript,
+  // its scroll position and any running turn stay put, so closing a file
+  // costs nothing and the chat is never reloaded. It wears the lightbox's
+  // shell (one lazily built node, Escape or a backdrop click closes it, the
+  // page stops scrolling behind) and the shared viewer core from docview.js,
+  // so an editable file can be changed and saved without leaving the chat.
+  let docOverlay = null;
+  let docBody = null;
+  let docTitle = null;
+  let docCloseBtn = null;
+  let docReturnTo = null;
+
+  function onDocKey(event) {
+    if (event.key === "Escape") closeDoc();
+  }
+
+  function buildDocOverlay() {
+    docOverlay = el("div", "doc-overlay");
+    docOverlay.hidden = true;
+    const panel = el("div", "doc-panel");
+    panel.setAttribute("role", "dialog");
+    panel.setAttribute("aria-modal", "true");
+    panel.setAttribute("aria-label", "file viewer");
+    const head = el("header", "doc-head");
+    docTitle = el("span", "doc-title");
+    docCloseBtn = el("button", "lightbox-close", "\u2715");
+    docCloseBtn.type = "button";
+    docCloseBtn.setAttribute("aria-label", "close the file");
+    docCloseBtn.addEventListener("click", closeDoc);
+    head.append(docTitle, docCloseBtn);
+    docBody = el("main", "doc-body");
+    panel.append(head, docBody);
+    // A click on the panel (the file) must not close the overlay.
+    panel.addEventListener("click", (event) => event.stopPropagation());
+    // A link to another file inside the open document swaps the panel's
+    // contents instead of opening a tab.
+    docBody.addEventListener("click", onDocLinkClick);
+    docOverlay.append(panel);
+    docOverlay.addEventListener("click", closeDoc);
+    document.body.append(docOverlay);
+  }
+
+  // `opts` is the DocView.mount() set: rawUrl, downloadUrl, name, editable.
+  function openDoc(opts, returnTo) {
+    if (!docOverlay) buildDocOverlay();
+    // Opening a second file from inside the panel replaces the contents; the
+    // focus still returns to where the reader first opened the viewer.
+    if (docOverlay.hidden) docReturnTo = returnTo || null;
+    docTitle.textContent = opts.name || "document";
+    docOverlay.hidden = false;
+    document.body.classList.add("lightbox-open");
+    document.addEventListener("keydown", onDocKey);
+    docCloseBtn.focus();
+    window.DocView.mount(docBody, opts);
+  }
+
+  function closeDoc() {
+    if (!docOverlay || docOverlay.hidden) return;
+    docOverlay.hidden = true;
+    docBody.replaceChildren();
+    document.body.classList.remove("lightbox-open");
+    document.removeEventListener("keydown", onDocKey);
+    if (docReturnTo) {
+      docReturnTo.focus();
+      docReturnTo = null;
+    }
+  }
+
+  // A transcript attachment opens by id; its bytes are read-only.
+  function openAttachment(file, returnTo) {
+    const url = "/file/" + encodeURIComponent(String(file.id));
+    openDoc({ rawUrl: url, downloadUrl: url,
+              name: file.name || "document", editable: false }, returnTo);
+  }
+
+  // A bare viewer path from a message (`/documents/...`). The server owns the
+  // write scope, so ask it for the name and editability (`?meta=1`) before
+  // drawing the file; when the caller is not allowed to write, the fetch
+  // refuses and the file opens read-only.
+  function openDocPath(path, returnTo) {
+    const base = "/doc" + path.split("/").map(encodeURIComponent).join("/");
+    const fallback = () => openDoc({
+      rawUrl: base + "?raw=1",
+      downloadUrl: base + "?raw=1",
+      name: path.split("/").pop() || "document",
+      editable: false,
+    }, returnTo);
+    fetch(base + "?meta=1")
+      .then((response) => {
+        if (!response.ok) throw new Error("HTTP " + response.status);
+        return response.json();
+      })
+      .then((meta) => openDoc({
+        rawUrl: base + "?raw=1",
+        downloadUrl: base + "?raw=1",
+        name: meta.name || path.split("/").pop(),
+        editable: meta.editable === true,
+      }, returnTo))
+      .catch(fallback);
+  }
+
+  // A `/doc/...` link opens in the overlay. The anchor keeps its href, so a
+  // modified click (new tab, new window) still works.
+  function onDocLinkClick(event) {
+    if (!(event.target instanceof Element)) return;
+    const link = event.target.closest("a[data-doc-path]");
+    if (!link) return;
+    if (event.button !== 0 || event.metaKey || event.ctrlKey ||
+        event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    openDocPath(link.dataset.docPath, link);
+  }
+  log.addEventListener("click", onDocLinkClick);
+
   function shots(ids) {
     const row = el("div", "shots");
     for (const id of ids) {
@@ -526,8 +641,13 @@
     for (const file of files) {
       const link = el("a", "doc");
       link.href = "/file/" + encodeURIComponent(String(file.id));
-      link.target = "_blank";
-      link.rel = "noopener";
+      // The overlay draws the file; the href stays for a modified click.
+      link.addEventListener("click", (event) => {
+        if (event.button !== 0 || event.metaKey || event.ctrlKey ||
+            event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        openAttachment(file, link);
+      });
       link.append(el("span", "doc-name", file.name || "document"));
       if (file.pages) {
         const how = file.read || file.mode || "auto";
@@ -561,9 +681,7 @@
     card.append(info);
     const open = el("button", "ghost doccard-open", "Open");
     open.type = "button";
-    open.addEventListener("click", () => {
-      window.location.href = "/view/" + encodeURIComponent(String(file.id));
-    });
+    open.addEventListener("click", () => openAttachment(file, open));
     card.append(open);
     return card;
   }

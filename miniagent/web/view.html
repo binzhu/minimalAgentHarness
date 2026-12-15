@@ -63,6 +63,15 @@
     color: var(--accent); text-decoration: none;
   }
   .error { color: var(--bad); }
+  .note { color: var(--dim); }
+  /* The edit flow is drawn by docview.js, the same module the chat's overlay
+     runs; these two rules are the shared look. */
+  textarea.doc-edit {
+    display: block; width: 100%; background: var(--bg); color: var(--text);
+    border: 1px solid var(--line); border-radius: .4rem;
+    padding: .5rem; font: inherit; resize: vertical;
+  }
+  .doc-edit-bar { display: flex; gap: .4rem; margin-top: .5rem; }
   button.ghost {
     padding: .35rem .5rem; background: transparent; color: var(--dim);
     border: 1px solid var(--line); border-radius: .4rem; font: inherit;
@@ -85,6 +94,7 @@
 </header>
 <main id="body"></main>
 <script src="/markdown.js"></script>
+<script src="/docview.js"></script>
 <!-- The server fills the dataset in; the values are only ever used as
      textContent or inside encodeURIComponent, never as HTML. `data-doc-id`
      selects the id-based viewer; `data-doc-path` (with `data-editable`)

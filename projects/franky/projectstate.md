@@ -25,7 +25,10 @@ Last updated: 2026-12-14
   machine-local). `maxContext: 128000` set for `bin` (compaction at ~102k).
 - **Docs:** `/doc/<path>` viewer + editor for `projects/` and `documents/`;
   `/view/<doc_id>` for uploads. Bare `/projects/...` and `/documents/...`
-  paths in chat auto-link.
+  paths in chat auto-link. In chat, a document (chip, Open, or a bare path)
+  opens in an overlay over the transcript, with Edit/Save inside; the
+  `/view` and `/doc` pages remain for direct links. Both draw through
+  `web/docview.js`.
 - **Attachments:** 40 MB per image/document (text 1 MB), no page-count limit,
   uploaded byte for byte; iPhone HEIC converts server-side (`pillow_heif`).
   Public host needs an nginx body-size bump; localhost is unaffected.
@@ -68,5 +71,6 @@ Last updated: 2026-12-14
 | 2026-12-13 | Structural refactor: `miniagent/{agent,server}`, `tools/`, agent.json | `02fe577` |
 | 2026-12-13 | Composer: photo menu, clipboard image, share-target | (commit) |
 | 2026-12-13 | Slash autocomplete, action cards, lightbox, back arrow | `d3d8ecc` |
+| 2026-12-14 | Doc viewer opens over the chat (overlay, shared `docview.js`, `/doc?meta=1`) | `statusUpdate/2026-12-14T16-18-doc-viewer-overlay-in-chat.md` |
 | 2026-12-14 | 40 MB upload caps, no page limit, HEIC, tag-based suggestion cards | `statusUpdate/2026-12-14T09-30-uploads-40mb-heic-and-tag-suggestions.md` |
 

@@ -140,6 +140,8 @@ WEB_ASSETS = {
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/markdown.js": ("markdown.js", "text/javascript; charset=utf-8"),
     "/view.js": ("view.js", "text/javascript; charset=utf-8"),
+    # The viewer core both /view and the chat overlay draw through.
+    "/docview.js": ("docview.js", "text/javascript; charset=utf-8"),
     # The installed-app trio. The manifest and icons are what make the page
     # installable; `sw.js` is served from the root so its scope is the whole
     # site (a worker under `/icons/` would only control that folder).
@@ -961,7 +963,18 @@ class Handler(BaseHTTPRequestHandler):
             data = resolved.read_bytes()
         except OSError:
             return self._json(404, {"error": "not_found", "path": "/doc"})
-        raw = parse_qs(query).get("raw", [""])[0] == "1"
+        params = parse_qs(query)
+        # `?meta=1`: what the chat's overlay needs to draw this file — its
+        # name and whether this identity may write it — without the page
+        # HTML. Scope and existence were already checked above.
+        if params.get("meta", [""])[0] == "1":
+            who = self._identity() or {}
+            self._json(200, {
+                "name": resolved.name,
+                "editable": bool(_doc_scope(who)),
+            })
+            return
+        raw = params.get("raw", [""])[0] == "1"
         if raw:
             mime = {".md": "text/markdown", ".txt": "text/plain",
                     ".pdf": "application/pdf"}.get(resolved.suffix.lower())

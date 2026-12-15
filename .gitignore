@@ -38,3 +38,4 @@ config/qwen4.tiktoken
 
 # Scratch rigs are local test harnesses, not shipped code.
 scratch/
+projects/franky-code

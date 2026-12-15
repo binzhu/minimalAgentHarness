@@ -25,7 +25,6 @@ the open items exist in code yet.
 | 5 | Reminders + PWA notifications (in-page tier first) | 6 — builds on 4/cron | 250–400 | pywebpush+VAPID for push tier | planning doc |
 | 7 | Multi-chat sessions UI (switcher, per-chat views) | 7 — biggest, last | 500–900 | none | planning doc |
 | — | Browser credential prompt (sub-agent asks human; credential never touches model) | design done, unscheduled | 150–250 | none | `statusUpdate/2026-12-13T08-55-browser-credential-prompt-design.md` |
-| — | File viewer UX: back arrow (`history.back()`) now; inline rendering as follow-up | proposed 2026-12-13 | ~15 / ~150–220 | none | (chat discussion) |
 | — | README tree diagram: two stale root entries (`websearch/`, `browseruse/`) | trivial | 2 lines | none | — |
 | — | Scratch rig imports: 10 rigs import pre-refactor module paths (local-only, gitignored) | optional | ~10 files | none | — |
 

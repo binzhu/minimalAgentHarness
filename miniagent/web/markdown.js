@@ -208,6 +208,9 @@
       a.href = isUrl ? text : "/doc" + text;
       a.target = "_blank";
       a.rel = "noopener noreferrer";
+      // The chat intercepts these and draws the file in its overlay; the
+      // attribute names the path so the click handler needs no URL parsing.
+      if (!isUrl) a.dataset.docPath = text;
       a.textContent = text;
       out.append(a);
       const tail = raw.slice(text.length);  // trimmed sentence punctuation

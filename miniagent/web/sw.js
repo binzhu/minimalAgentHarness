@@ -7,7 +7,7 @@
    untouched: a cached answer there is a wrong answer, and an EventSource that
    a worker answers from disk never reconnects to the conversation. */
 
-const CACHE = "miniagent-shell-v24";
+const CACHE = "miniagent-shell-v25";
 const SHELL = [
   "/",
   // "/view/<id>" is templated per document, so it is never precached; the
@@ -16,6 +16,7 @@ const SHELL = [
   "/app.js",
   "/markdown.js",
   "/view.js",
+  "/docview.js",
   "/manifest.webmanifest",
   "/icons/icon-192.png",
   "/icons/icon-512.png",

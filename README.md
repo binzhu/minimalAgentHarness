@@ -38,7 +38,7 @@ miniagent/
 │   ├── registry.py  #   the format table, and /capabilities
 │   ├── store.py     #   ids, paths, caches — knows no format
 │   └── formats/     #   one module per kind; dropping one in registers it
-├── web/             # index.html, login.html, app.js, manifest, sw.js, icons/
+├── web/             # index.html, login.html, app.js, docview.js, manifest, sw.js, icons/
 config/
 ├── sample.local.json        # generic machine settings; copy to local.json
 ├── local.json               # this deployment's addresses and endpoint (gitignored)
