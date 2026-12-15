@@ -72,14 +72,18 @@ the block in use, so switching backends is a one-value edit.
 
 | Field | Meaning |
 | --- | --- |
-| `main` | Selected provider name: `ollama`, `openai` or `strata`. |
-| `ollama`, `openai`, `strata` | One block per provider: `base_url`, `model`, and optional `api_key`. |
+| `main` | Selected provider name: `ollama`, `openai`, `strata` or `opencode`. |
+| `ollama`, `openai`, `strata`, `opencode` | One block per provider: `base_url`, `model`, and optional `api_key`. |
 
 Precedence for a provider value is: CLI flag, `MINIAGENT_*` environment
 variable, the selected provider block's field, then the generic fallback.
 Each provider's API key belongs in that provider's own block. `ollama` and `strata` ignore a key but still
 need a bearer value, so the code supplies `ollama` or `strata` when none is set.
-`openai` requires a real key.
+`openai` requires a real key (`OPENAI_API_KEY`); `opencode` requires an OpenCode
+Console key (`OPENCODE_API_KEY`). For OpenCode, use
+`https://opencode.ai/inference/openai/v1` on pay-as-you-go or
+`https://opencode.ai/inference/go/openai/v1` on Go. Free-tier models are only
+served to the OpenCode client, so an API key needs a paid or Go workspace.
 
 ### `google`
 

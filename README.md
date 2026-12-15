@@ -712,7 +712,7 @@ starting under a window that is being moved, and the page already has the
 answer on screen. The window to plan against must therefore be smaller than
 what the model server really serves — that gap is the room a turn needs.
 
-### Providers: Ollama, OpenAI, Strata
+### Providers: Ollama, OpenAI, Strata, OpenCode
 
 `provider.main` in `config/server.json` names the block in use, the way
 `tools.websearch.provider` names a search backend. Every provider block stays
@@ -720,20 +720,29 @@ in the file, so switching backends is a one-value edit:
 
 ```json
 "provider": {
-  "main": "strata",
+  "main": "opencode",
   "ollama": { "base_url": "http://localhost:11434/v1", "model": "gemma4:12b" },
   "strata": { "base_url": "http://localhost:8080/v1",
-              "model": "qwen4-35b-a3b-balanced", "api_key": "..." }
+              "model": "qwen4-35b-a3b-balanced", "api_key": "..." },
+  "opencode": { "base_url": "https://opencode.ai/inference/openai/v1",
+                "model": "deepseek-v4.1-flash", "api_key": "oc_sk_..." }
 }
 ```
 
 `--provider` overrides the flag for one run, and `--model` / `--base-url`
 override the selected block. Without a config file the fallbacks are
 `http://localhost:11434/v1` (`gemma4:12b`), `https://api.openai.com/v1`
-(`gpt-4o-mini`) and `http://localhost:8080/v1` (`qwen4-35b-a3b-balanced`). All
-three are OpenAI-compatible `/v1` endpoints, which is why one provider class
-drives them. Ollama and Strata ignore the key, but the `Authorization` header
-must be present; OpenAI needs a real one:
+(`gpt-4o-mini`), `http://localhost:8080/v1` (`qwen4-35b-a3b-balanced`) and
+`https://opencode.ai/inference/openai/v1` (`deepseek-v4.1-flash`). All four are
+OpenAI-compatible `/v1` endpoints, which is why one provider class drives them.
+Ollama and Strata ignore the key, but the `Authorization` header must be
+present; OpenAI and OpenCode need a real one.
+
+For OpenCode Console, use the pay-as-you-go base URL above or
+`https://opencode.ai/inference/go/openai/v1` on a Go subscription. Any model id
+from the Console list works; free-tier models are only served to the OpenCode
+client, so an API key needs a paid or Go workspace. The key is
+`OPENCODE_API_KEY` or `provider.opencode.api_key`:
 
 ```bash
 python3 main.py "list this folder and summarise what it does"

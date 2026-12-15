@@ -664,8 +664,7 @@ def _add_server_args(parser: argparse.ArgumentParser, config: ServerConfig,
     parser.add_argument("--base-url",
                         default=default(os.environ.get("MINIAGENT_BASE_URL")))
     parser.add_argument("--api-key",
-                        default=default(os.environ.get("MINIAGENT_API_KEY")
-                                        or os.environ.get("OPENAI_API_KEY")))
+                        default=default(os.environ.get("MINIAGENT_API_KEY")))
     parser.add_argument("--max-steps", type=int, default=default(12))
     parser.add_argument("--context-tokens", type=int,
                         default=default(config.server.context_tokens

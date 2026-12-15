@@ -150,7 +150,7 @@ def main() -> int:
     parser.add_argument("--base-url",
                         default=os.environ.get("MINIAGENT_BASE_URL"),
                         help="Override the selected provider block's base URL")
-    parser.add_argument("--api-key", default=os.environ.get("MINIAGENT_API_KEY") or os.environ.get("OPENAI_API_KEY"))
+    parser.add_argument("--api-key", default=os.environ.get("MINIAGENT_API_KEY"))
     parser.add_argument("--max-steps", type=int, default=None,
                         help="Override the agent profile's step budget for this run")
     parser.add_argument("--workspace", default=".", help="Directory the tools are confined to")

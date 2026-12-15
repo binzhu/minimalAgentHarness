@@ -20,6 +20,11 @@
       "base_url": "http://localhost:8080/v1",
       "model": "qwen4-35b-a3b-balanced",
       "api_key": null
+    },
+    "opencode": {
+      "base_url": "https://opencode.ai/inference/openai/v1",
+      "model": "deepseek-v4.1-flash",
+      "api_key": null
     }
   },
   "google": {

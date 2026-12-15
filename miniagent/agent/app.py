@@ -47,6 +47,13 @@ OPENAI_MODEL = "gpt-4o-mini"
 STRATA_BASE_URL = "http://localhost:8080/v1"
 STRATA_MODEL = "qwen4-35b-a3b-balanced"
 
+# OpenCode Console's OpenAI-compatible gateway. Pay-as-you-go and Go use
+# different roots: `.../inference` and `.../inference/go`. Free-tier models are
+# only served to the OpenCode client, so an API key here needs a paid or Go
+# workspace. Any model id from Console works; this is just a cheap default.
+OPENCODE_BASE_URL = "https://opencode.ai/inference/openai/v1"
+OPENCODE_MODEL = "deepseek-v4.1-flash"
+
 
 @dataclass(frozen=True)
 class BuiltAgent:
@@ -202,4 +209,12 @@ def _connect(provider: str, model: str | None, base_url: str | None,
             raise ConfigError("no API key: set OPENAI_API_KEY or pass --api-key")
         return (resolved_base or OPENAI_BASE_URL,
                 resolved_model or OPENAI_MODEL, resolved_key)
+    if provider == "opencode":
+        resolved_key = resolved_key or os.environ.get("OPENCODE_API_KEY")
+        if not resolved_key:
+            raise ConfigError(
+                "no API key: set OPENCODE_API_KEY, put provider.opencode.api_key "
+                "in config/server.json, or pass --api-key")
+        return (resolved_base or OPENCODE_BASE_URL,
+                resolved_model or OPENCODE_MODEL, resolved_key)
     raise ConfigError("internal: no branch for provider " + repr(provider))

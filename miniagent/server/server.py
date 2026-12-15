@@ -1815,8 +1815,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--base-url",
                         default=os.environ.get("MINIAGENT_BASE_URL"))
     parser.add_argument("--api-key",
-                        default=os.environ.get("MINIAGENT_API_KEY")
-                        or os.environ.get("OPENAI_API_KEY"))
+                        default=os.environ.get("MINIAGENT_API_KEY"))
     parser.add_argument("--max-steps", type=int, default=None,
                         help="Model calls per turn (default from "
                              "config/server.json, else 50)")

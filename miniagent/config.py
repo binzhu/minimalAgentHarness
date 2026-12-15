@@ -37,7 +37,7 @@ SERVER_CONFIG_PATH = PROJECT_ROOT / "config" / "server.json"
 # OpenAI-compatible endpoint that differs only in its defaults, so a provider is
 # a block in server.json plus a branch in `app._connect` — not a new class.
 # `provider.main` names the block in use, like `tools.websearch.provider`.
-KNOWN_PROVIDERS = ("ollama", "openai", "strata")
+KNOWN_PROVIDERS = ("ollama", "openai", "strata", "opencode")
 
 
 class ConfigError(RuntimeError):
