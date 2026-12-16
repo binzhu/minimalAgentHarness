@@ -108,7 +108,8 @@ Mailbox poller settings. It reuses the `google` OAuth client.
 | Field | Meaning |
 | --- | --- |
 | `user` | Legacy owner of an old single-mailbox token file. Default `operator`. New connections are per signed-in user. |
-| `poll` | Poll interval, for example `5m`. Default every 5 minutes. |
+| `poll` | Poll interval, for example `5m`. Default every 5 minutes. A poll only runs regex checks and queues mail. |
+| `triage` | Model triage interval, for example `2h`. Default every 2 hours. The model drains queued mail on this tick. |
 | `redirect` | Registered Gmail redirect URI, for example `https://host/gmail/google`. |
 
 ### `records`

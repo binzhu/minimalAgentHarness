@@ -35,6 +35,7 @@
   "gmail": {
     "user": "operator",
     "poll": "5m",
+    "triage": "2h",
     "redirect": null
   },
   "records": {},

@@ -31,3 +31,10 @@ feature. Do not refactor old code just to match them unless the owner asks.
 - Edit an existing module before you add a new one.
 - When you move a module, update its imports, its docs and its entry points in
   the same change. Run a compile or import check after a move.
+
+## Configuration driven development
+
+- Any new feature development, expose a lever for control in the server.json
+  configuration where applicable. Good levers allow the user to tune the
+  application to how they need it: frequency, optional features and adjustable
+  levels should be tunable. Don't over-do it either.

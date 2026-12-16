@@ -85,13 +85,15 @@ class GmailSettings:
 
     Each signed-in user connects their own mailbox now, so `user` only names
     the owner of an old single-mailbox token file (absent means the operator).
-    `poll` is a duration like `5m`; absent means every 5 minutes. `redirect`
+    `poll` is a duration like `5m`; absent means every 5 minutes. `triage` is
+    the model pass interval like `2h`; absent means every 2 hours. `redirect`
     is the registered `/gmail/google` URI; absent rebuilds it from the Google
     client's redirect origin.
     """
 
     user: str | None = None
     poll: str | None = None
+    triage: str | None = None
     redirect: str | None = None
 
 
@@ -213,7 +215,7 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
     google = _settings_section(raw, "google", target,
                                ("client_id", "client_secret", "redirect"))
     gmail = _settings_section(raw, "gmail", target,
-                              ("user", "poll", "redirect"))
+                              ("user", "poll", "triage", "redirect"))
     knowledge_block = _settings_section(
         raw, "knowledge", target,
         ("enabled", "inject", "idle_minutes", "startup_catchup", "daily_at",
@@ -311,6 +313,7 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
         gmail=GmailSettings(
             user=_optional_str(gmail, "user", "gmail", target),
             poll=_optional_str(gmail, "poll", "gmail", target),
+            triage=_optional_str(gmail, "triage", "gmail", target),
             redirect=_optional_str(gmail, "redirect", "gmail", target),
         ),
         knowledge=KnowledgeSettings(

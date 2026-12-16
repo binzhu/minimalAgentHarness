@@ -20,6 +20,7 @@ from miniagent.server.oauth import Client
 from miniagent.gmail.clean import clean_text, html_to_text, strip_quoted
 from miniagent.gmail.message import parse_message
 from miniagent.gmail.prefilter import skip_reason
+from miniagent.gmail.queue import EmailQueue
 from miniagent.gmail.records import EmailRecords
 from miniagent.gmail.reminders import (
     apply_deadline,
@@ -132,6 +133,17 @@ class StateRecordsTest(unittest.TestCase):
         self.assertEqual(records.records()[0]["message_id"], "m1")
         self.assertEqual(records.orders()[0]["merchant"], "Shop")
         self.assertEqual(records.quarantined()[0]["reason"], "low_confidence")
+
+    def test_queue_round_trip_and_dedupe(self) -> None:
+        path = Path(tempfile.mkdtemp()) / "queue.json"
+        queue = EmailQueue(path)
+        self.assertTrue(queue.add({"message_id": "m1", "text": "Body"}))
+        self.assertFalse(queue.add({"message_id": "m1", "text": "Again"}))
+        reloaded = EmailQueue(path)
+        self.assertEqual(len(reloaded), 1)
+        self.assertEqual(reloaded.items()[0]["text"], "Body")
+        self.assertTrue(reloaded.remove("m1"))
+        self.assertEqual(len(EmailQueue(path)), 0)
 
 
 class ReminderTest(unittest.TestCase):
@@ -276,6 +288,7 @@ class ServiceTest(unittest.TestCase):
         self.schedule_path = self.dir / "task.json"
         self.state = GmailState(self.dir / "state.json")
         self.records = EmailRecords(self.dir / "memory" / "alice" / "email")
+        self.queue = EmailQueue(self.dir / "queue.json")
         self.sent: list[str] = []
         self.pushed: list[str] = []
         self.notifier = Notifier(
@@ -288,12 +301,12 @@ class ServiceTest(unittest.TestCase):
         })
         self.logs: list[str] = []
 
-    def _service(self, triager) -> EmailService:
+    def _service(self, triager, model_interval: float = 0.0) -> EmailService:
         return EmailService(
             client=self.client, state=self.state, records=self.records,
-            triager=triager, notifier=self.notifier,
+            queue=self.queue, triager=triager, notifier=self.notifier,
             schedule_path=self.schedule_path, user_id="alice",
-            log=self.logs.append,
+            model_interval=model_interval, log=self.logs.append,
         )
 
     def test_first_run_takes_current_history_id_without_backfill(self) -> None:
@@ -480,6 +493,80 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(self.client.history_calls, 2)
         self.assertEqual(triager.calls, [])
         self.assertFalse(any("cannot fetch m1" in line for line in self.logs), self.logs)
+
+    def test_default_interval_queues_mail_without_a_model_call(self) -> None:
+        triager = FakeTriager(outcome())
+        service = self._service(triager, model_interval=7200)
+        self.state.set_history_id("100")
+        self.client.history_response = {"history": [{"id": "105", "messagesAdded": [
+            {"message": {"id": "m1", "labelIds": ["INBOX"]}}]}]}
+
+        # First poll: regex keeps it, the queue holds it, no model call.
+        self.assertEqual(service.run_once(now=1000, today=self.TODAY), 0)
+        self.assertEqual(triager.calls, [])
+        self.assertTrue(self.state.is_processed("m1"))
+        self.assertEqual(self.state.history_id, "105")
+        self.assertEqual(len(self.queue), 1)
+        self.assertEqual(self.queue.items()[0]["text"], "Please sign up by Friday.")
+
+        # Another poll inside the 2-hour window still does not call the model.
+        self.assertEqual(service.run_once(now=1300, today=self.TODAY), 0)
+        self.assertEqual(triager.calls, [])
+        self.assertEqual(len(self.queue), 1)
+
+        # The interval has passed: the model drains the queue.
+        self.assertEqual(service.run_once(now=1000 + 7200, today=self.TODAY), 1)
+        self.assertEqual(len(triager.calls), 1)
+        self.assertEqual(len(self.queue), 0)
+        self.assertEqual(self.records.records()[0]["message_id"], "m1")
+
+    def test_queued_mail_survives_a_restart(self) -> None:
+        triager = FakeTriager(outcome())
+        service = self._service(triager, model_interval=7200)
+        self.state.set_history_id("100")
+        self.client.history_response = {"history": [{"id": "105", "messagesAdded": [
+            {"message": {"id": "m1", "labelIds": ["INBOX"]}}]}]}
+        service.run_once(now=1000, today=self.TODAY)
+        self.assertEqual(len(self.queue), 1)
+
+        state = GmailState(self.dir / "state.json")
+        queue = EmailQueue(self.dir / "queue.json")
+        triager2 = FakeTriager(outcome())
+        service2 = EmailService(
+            client=self.client, state=state, records=self.records,
+            queue=queue, triager=triager2, notifier=self.notifier,
+            schedule_path=self.schedule_path, user_id="alice",
+            model_interval=7200, log=self.logs.append,
+        )
+        self.assertEqual(service2.run_once(now=1000 + 7200,
+                                           today=self.TODAY), 1)
+        self.assertEqual(len(triager2.calls), 1)
+        self.assertEqual(len(queue), 0)
+
+    def test_empty_queue_tick_marks_time_without_a_model_call(self) -> None:
+        triager = FakeTriager(outcome())
+        service = self._service(triager, model_interval=7200)
+        self.state.set_history_id("100")
+        self.client.history_response = {"history": []}
+        self.assertEqual(service.run_once(now=1000, today=self.TODAY), 0)
+        self.assertEqual(service.run_once(now=1000 + 7200,
+                                           today=self.TODAY), 0)
+        self.assertEqual(triager.calls, [])
+        self.assertEqual(self.state.last_model_run, 1000 + 7200)
+
+    def test_triage_error_removes_mail_from_queue_and_quarantines(self) -> None:
+        def bad(email, text, existing):
+            raise TriageError("no JSON object in the reply")
+
+        service = self._service(FakeTriager(bad), model_interval=7200)
+        self.state.set_history_id("100")
+        self.client.history_response = {"history": [{"id": "106", "messagesAdded": [
+            {"message": {"id": "m1", "labelIds": ["INBOX"]}}]}]}
+        service.run_once(now=1000, today=self.TODAY)
+        self.assertEqual(len(self.queue), 1)
+        service.run_once(now=1000 + 7200, today=self.TODAY)
+        self.assertEqual(len(self.queue), 0)
+        self.assertEqual(self.records.quarantined()[0]["reason"], "triage_error")
 
     def test_notifier_queues_when_chat_busy_and_flushes_later(self) -> None:
         self.state.set_history_id("100")

@@ -11,6 +11,8 @@ One small JSON file holds what must survive a restart:
   repeated run cannot notify twice.
 * `pending` — notifications that could not be delivered (chat busy); the next
   tick retries them.
+* `last_model_run` — when the model triage pass last had its turn, so the
+  slower model interval survives a restart.
 
 The file is server-written state: a broken copy is recovered from, not fatal.
 """
@@ -40,6 +42,7 @@ class GmailState:
         self._processed: list[str] = []
         self._notified: list[str] = []
         self._pending: list[dict[str, str]] = []
+        self._last_model_run: float | None = None
         self._load()
 
     # -- storage ------------------------------------------------------------- #
@@ -61,6 +64,9 @@ class GmailState:
              "text": str(entry.get("text") or "")}
             for entry in pending if isinstance(entry, dict) and entry.get("key")
         ] if isinstance(pending, list) else []
+        last = payload.get("last_model_run")
+        if isinstance(last, (int, float)) and not isinstance(last, bool):
+            self._last_model_run = float(last)
 
     def _save(self) -> None:
         with self._lock:
@@ -70,6 +76,7 @@ class GmailState:
                 "processed": self._processed,
                 "notified": self._notified,
                 "pending": self._pending,
+                "last_model_run": self._last_model_run,
             }
             try:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -110,6 +117,18 @@ class GmailState:
             if key not in self._processed:
                 self._processed.append(key)
                 del self._processed[:-self.max_processed]
+            self._save()
+
+    # -- model pass ---------------------------------------------------------- #
+
+    @property
+    def last_model_run(self) -> float | None:
+        with self._lock:
+            return self._last_model_run
+
+    def set_last_model_run(self, value: float | None) -> None:
+        with self._lock:
+            self._last_model_run = float(value) if value is not None else None
             self._save()
 
     # -- notifications ------------------------------------------------------- #

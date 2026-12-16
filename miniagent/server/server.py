@@ -93,10 +93,12 @@ from ..gmail.auth import (
     with_redirect as gmail_with_redirect,
 )
 from ..gmail.manager import GmailManager
+from ..gmail.queue import EmailQueue
 from .knowledge_catchup import KnowledgeCatchup
 from .knowledge_history import read_chat_history
 from ..gmail.service import (
     DEFAULT_INTERVAL as GMAIL_DEFAULT_INTERVAL,
+    DEFAULT_MODEL_INTERVAL as GMAIL_MODEL_INTERVAL,
     EmailService,
     Notifier,
     build_default_records,
@@ -2304,6 +2306,8 @@ def main(argv: list[str] | None = None) -> int:
     if gmail_client is not None and gmail_accounts is not None:
         gmail_interval = (parse_interval(settings.gmail.poll)
                           or GMAIL_DEFAULT_INTERVAL)
+        gmail_triage_interval = (parse_interval(settings.gmail.triage)
+                                 or GMAIL_MODEL_INTERVAL)
         provider_factory = subagent_provider_factory(
             provider=args.provider, model=args.model,
             base_url=args.base_url, api_key=args.api_key)
@@ -2357,11 +2361,13 @@ def main(argv: list[str] | None = None) -> int:
                 client=GmailClient(tokens.access_token, tokens.expire_access),
                 state=state,
                 records=build_default_records(user_id, userdata.root),
+                queue=EmailQueue(state.path.with_name("queue.json")),
                 triager=triager,
                 notifier=notifier,
                 schedule_path=schedule_path,
                 user_id=user_id,
                 interval=gmail_interval,
+                model_interval=gmail_triage_interval,
                 log=log,
                 on_auth_error=email_auth_failed,
             )
@@ -2371,7 +2377,9 @@ def main(argv: list[str] | None = None) -> int:
         started = email_manager.start_connected()
         if started:
             print(f"gmail: polling {len(started)} mailbox(es) every "
-                  f"{int(gmail_interval)}s: {', '.join(started)}", flush=True)
+                  f"{int(gmail_interval)}s; model triage every "
+                  f"{int(gmail_triage_interval)}s: {', '.join(started)}",
+                  flush=True)
         else:
             print(f"gmail: no mailbox connected; a signed-in user can connect "
                   f"at {gmail_redirect}", flush=True)

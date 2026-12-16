@@ -42,7 +42,8 @@ miniagent/
 │   ├── api.py       #   Gmail REST: profile, history, messages
 │   ├── message.py   #   one Gmail message -> Email record
 │   ├── clean.py     #   HTML, quoted replies and signatures out of the body
-│   ├── prefilter.py #   one-time codes and ads, skipped before any model call
+│   ├── prefilter.py #   regex pass: one-time codes and ads, skipped at poll time
+│   ├── queue.py     #   durable queue of mail waiting for the model pass
 │   ├── state.py     #   historyId cursor, processed ids, pending notices
 │   ├── records.py   #   users/<user>/memory/email/: records, orders, quarantine
 │   ├── reminders.py #   reminder dates and edits to the cron schedule
@@ -309,9 +310,13 @@ Notes for the family:
 Each signed-in user can connect their own Gmail mailbox from the ✉ icon in the
 chat drawer. The server then watches each connected mailbox in the background
 with its own poller; every record, reminder and notification belongs to that
-user. New mail in INBOX is fetched through Gmail's history API, one-time codes and ads
-are dropped by regex, and everything else goes to a small email triager
-sub-agent (`agents/email_triager/`). The triager decides what the mail is; the
+user. New mail in INBOX is fetched through Gmail's history API. The 5-minute poll
+runs only regex checks: one-time codes and ads are dropped, and the other mail
+is saved to a durable queue `users/<user>/gmail/queue.json`. The model pass
+runs on its own interval (default 2 hours) and reads that queue with a small
+email triager sub-agent (`agents/email_triager/`). No model call happens when
+the queue is empty. A new mail can wait up to 2 hours for the model, so urgent
+notices can arrive that much later. The triager decides what the mail is; the
 Python side applies the result:
 
 - **urgent / deadline with action** → a short notification in the main chat
@@ -330,8 +335,9 @@ Python side applies the result:
 
 The first poll starts from the mailbox's current `historyId`; old mail is not
 backfilled. Each user has a token in `users/<user>/gmail/token.json` (mode 0600)
-and a cursor in `users/<user>/gmail/state.json`, so a restart or a failed
-poll never processes a message twice. The triager has no tools; it returns one
+and a cursor in `users/<user>/gmail/state.json` beside `queue.json`, so a
+restart or a failed poll never processes a message twice, and queued mail
+stays waiting for the next model pass. The triager has no tools; it returns one
 JSON object, and the poller sends a notification only when `notify.needed` is
 true. Its full transcript goes to `agents/email_triager/worklog/<user>/`. Old Gmail token files move into
 `users/<user>/gmail/` once on startup.
@@ -589,7 +595,7 @@ users/alice/                 # created on first sign-in; whole tree gitignored
 ├── transcripts/alice.json   # newest segment + live window
 ├── uploads/                 # uploaded files per chat
 ├── chats.json               # this user's chat list
-├── gmail/                   # token.json and state.json when connected
+├── gmail/                   # token.json, state.json and queue.json when connected
 ├── cron/                    # task.json and queue.json for this user's schedule
 └── push/                    # subscriptions.json and vapid.json for notifications
 

@@ -1,4 +1,4 @@
-"""The email service: poll Gmail's history, triage, and apply the outcome.
+"""The email service: poll Gmail cheaply, queue mail, and triage in batches.
 
 One thread, one mailbox. A poll does this, in order:
 
@@ -8,13 +8,15 @@ One thread, one mailbox. A poll does this, in order:
 3. ask Gmail's history for messages added to INBOX since the cursor (falling
    back to `messages.list` when the cursor has expired),
 4. for each message not already processed: fetch it, skip one-time codes and
-   ads with regexes, clean the body, run the triager sub-agent, and apply its
-   outcome in Python: records, orders, reminders, notifications, quarantine,
+   ads with regexes, clean the body, and append the rest to the durable queue,
 5. save the new historyId only after every message in the batch is recorded in
    `processed`.
 
-The triager's model call is the only slow step; a failure there quarantines
-that one message and does not block the cursor or the other messages.
+The model pass runs on its own slower interval (default 2 hours): it drains
+queued mail one message at a time through the triager sub-agent, and applies
+an outcome in Python: records, orders, reminders, notifications, quarantine.
+So a new mail every 5 minutes does not call the model every 5 minutes. A
+triage failure quarantines that one message and does not block the queue.
 """
 
 from __future__ import annotations
@@ -32,12 +34,14 @@ from .auth import RefreshRejected
 from .clean import clean_text
 from .message import Email, parse_message
 from .prefilter import skip_reason
+from .queue import EmailQueue, email_from, entry_for
 from .records import EmailRecords
 from .reminders import apply_deadline, apply_reminder_ops
 from .state import GmailState
 from .triage import CONFIDENCE_MIN, TriageError
 
 DEFAULT_INTERVAL = 300.0
+DEFAULT_MODEL_INTERVAL = 7200.0
 
 # Labels that mean this message is not incoming mail to handle. SENT is not
 # here: a message sent to the same mailbox has both INBOX and SENT, and the
@@ -109,19 +113,23 @@ class EmailService:
     """The Gmail poller. Built once by the server; off without a token."""
 
     def __init__(self, *, client: Any, state: GmailState,
-                 records: EmailRecords, triager: Any, notifier: Notifier,
+                 records: EmailRecords, queue: EmailQueue, triager: Any,
+                 notifier: Notifier,
                  schedule_path: Path | str, user_id: str,
                  interval: float = DEFAULT_INTERVAL,
+                 model_interval: float = DEFAULT_MODEL_INTERVAL,
                  log: Callable[[str], None] | None = None,
                  on_auth_error: Callable[[], None] | None = None) -> None:
         self.client = client
         self.state = state
         self.records = records
+        self.queue = queue
         self.triager = triager
         self.notifier = notifier
         self.schedule_path = Path(schedule_path)
         self.user_id = user_id
         self.interval = interval
+        self.model_interval = model_interval
         self.log = log or (lambda message: print(message, flush=True))
         self.on_auth_error = on_auth_error
         self._stop = threading.Event()
@@ -161,47 +169,51 @@ class EmailService:
 
     def run_once(self, now: float | None = None,
                  today: date | None = None) -> int:
-        """One poll. Returns how many new messages were handled."""
+        """One poll, then a model pass when its interval is due.
+
+        Returns how many queued messages the model pass triaged this call.
+        """
         now = time.time() if now is None else now
         today = today or date.fromtimestamp(now)
         with self._lock:
             self.notifier.flush()
             if not self.state.history_id:
-                return self._baseline()
-            try:
-                message_ids, cursor = self._collect()
-            except HistoryExpired:
-                return self._fallback(today)
-            except GmailError as exc:
-                self.log(f"gmail: cannot read history: {exc}")
-                return 0
-
-            handled = 0
-            aborted = False
-            for message_id in message_ids:
-                if self.state.is_processed(message_id):
-                    continue
+                self._baseline()
+            else:
                 try:
-                    if self._process(message_id, today):
-                        handled += 1
-                except MessageNotFound as exc:
-                    # The message is gone for good (deleted, trashed, or
-                    # expired): dropping it and moving on lets the cursor
-                    # advance past it, instead of retrying a dead message
-                    # forever and stalling every message behind it.
-                    self.log(f"gmail: message {message_id} is gone, skipping: {exc}")
-                    self.state.mark_processed(message_id)
-                    continue
+                    message_ids, cursor = self._collect()
+                except HistoryExpired:
+                    self._fallback(today)
+                    return self._maybe_triage(now, today)
                 except GmailError as exc:
-                    # A transient fetch failure: leave this message unprocessed
-                    # and do not move the cursor, so the next poll retries it
-                    # (already-processed messages are skipped by id).
-                    self.log(f"gmail: cannot fetch {message_id}: {exc}")
-                    aborted = True
-                    break
-            if cursor and not aborted and self._newer(cursor, self.state.history_id):
-                self.state.set_history_id(cursor)
-            return handled
+                    self.log(f"gmail: cannot read history: {exc}")
+                    return self._maybe_triage(now, today)
+
+                aborted = False
+                for message_id in message_ids:
+                    if self.state.is_processed(message_id):
+                        continue
+                    try:
+                        self._intake(message_id, today)
+                    except MessageNotFound as exc:
+                        # The message is gone for good (deleted, trashed, or
+                        # expired): dropping it and moving on lets the cursor
+                        # advance past it, instead of retrying a dead message
+                        # forever and stalling every message behind it.
+                        self.log(f"gmail: message {message_id} is gone, skipping: {exc}")
+                        self.state.mark_processed(message_id)
+                        continue
+                    except GmailError as exc:
+                        # A transient fetch failure: leave this message unprocessed
+                        # and do not move the cursor, so the next poll retries it
+                        # (already-processed messages are skipped by id).
+                        self.log(f"gmail: cannot fetch {message_id}: {exc}")
+                        aborted = True
+                        break
+                if (cursor and not aborted
+                        and self._newer(cursor, self.state.history_id)):
+                    self.state.set_history_id(cursor)
+            return self._maybe_triage(now, today)
 
     def _baseline(self) -> int:
         """First run: start from the mailbox's current historyId (no backfill)."""
@@ -256,7 +268,7 @@ class EmailService:
             if self.state.is_processed(message_id):
                 continue
             try:
-                if self._process(message_id, today):
+                if self._intake(message_id, today):
                     handled += 1
             except GmailError as exc:
                 self.log(f"gmail: cannot fetch {message_id}: {exc}")
@@ -281,9 +293,10 @@ class EmailService:
         except ValueError:
             return str(candidate) > str(current or "")
 
-    # -- one message -------------------------------------------------------- #
+    # -- one polled message ------------------------------------------------- #
 
-    def _process(self, message_id: str, today: date) -> bool:
+    def _intake(self, message_id: str, today: date) -> bool:
+        """Fetch, skip noise with regexes, and queue the rest for the model."""
         raw = self.client.get_message(message_id)  # GmailError -> retry next poll
         try:
             email = parse_message(raw)
@@ -309,6 +322,55 @@ class EmailService:
             self.state.mark_processed(message_id)
             return False
 
+        added = self.queue.add(entry_for(email, text))
+        self.state.mark_processed(message_id)
+        if added:
+            self.log(f"gmail: queued {message_id} for triage "
+                     f"({len(self.queue)} waiting)")
+        return added
+
+    # -- model pass --------------------------------------------------------- #
+
+    def _maybe_triage(self, now: float, today: date) -> int:
+        """Run one model pass when `model_interval` has passed.
+
+        The first poll starts the clock instead of calling the model at once.
+        A passed interval with an empty queue marks the tick without a call.
+        """
+        last = self.state.last_model_run
+        if self.model_interval <= 0:
+            due = True
+        elif last is None:
+            self.state.set_last_model_run(now)
+            due = False
+        else:
+            due = (now - last) >= self.model_interval
+        if not due:
+            return 0
+        if self.model_interval > 0:
+            self.state.set_last_model_run(now)
+        return self._triage_queue(today)
+
+    def _triage_queue(self, today: date) -> int:
+        queued = self.queue.items()
+        if not queued:
+            return 0
+        self.log(f"gmail: model triage over {len(queued)} queued mail(s)")
+        handled = 0
+        for entry in queued:
+            message_id = str(entry.get("message_id") or "")
+            try:
+                if self._triage_entry(entry, today):
+                    handled += 1
+            finally:
+                self.queue.remove(message_id)
+        return handled
+
+    def _triage_entry(self, entry: dict[str, Any], today: date) -> bool:
+        """Run the triager on one queued message and apply its outcome."""
+        email = email_from(entry)
+        text = str(entry.get("text") or "")
+        message_id = email.id
         try:
             existing = schedule.tasks_for_thread(self.schedule_path,
                                                  email.thread_id,
@@ -326,7 +388,6 @@ class EmailService:
                 "message_id": email.id, "thread_id": email.thread_id,
                 "from": email.sender, "subject": email.subject,
             })
-            self.state.mark_processed(message_id)
             return False
         except Exception as exc:  # noqa: BLE001 - one bad message, not the batch
             self.log(f"gmail: triage failed for {message_id}: "
@@ -337,7 +398,6 @@ class EmailService:
                 "message_id": email.id, "thread_id": email.thread_id,
                 "from": email.sender, "subject": email.subject,
             })
-            self.state.mark_processed(message_id)
             return False
 
         try:
@@ -352,7 +412,6 @@ class EmailService:
                 "from": email.sender, "subject": email.subject,
                 "summary": outcome.get("summary") or "",
             })
-        self.state.mark_processed(message_id)
         return True
 
     # -- outcome ------------------------------------------------------------ #
