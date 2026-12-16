@@ -10,12 +10,14 @@ from ..config import DEFAULT_TOOLS_PATH, ConfigError, load_tool_schemas
 
 
 def bind_knowledge_tools(toolbox: Toolbox, service: Any,
-                         schemas_path: str | Path | None = None) -> None:
+                         schemas_path: str | Path | None = None, *,
+                         allowed: frozenset[str] | None = None) -> None:
     """Register (or replace) `knowledge_write` and `search_knowledge`.
 
     The core toolbox skips these schemas when no implementation is supplied
     (the CLI and sub-agents have no user knowledge store). The server calls
-    this per chat once the user and chat identity are known.
+    this per chat once the user and chat identity are known. `allowed` is the
+    agent profile's tool list; None means it allows every tool.
     """
     path = Path(schemas_path) if schemas_path is not None else DEFAULT_TOOLS_PATH
     specs = {spec["name"]: spec for spec in load_tool_schemas(path)}
@@ -42,6 +44,8 @@ def bind_knowledge_tools(toolbox: Toolbox, service: Any,
         "search_knowledge": search_knowledge,
     }
     for name, fn in implementations.items():
+        if allowed is not None and name not in allowed:
+            continue
         spec = specs.get(name)
         if spec is None:
             raise ConfigError(f"tool {name!r} is missing from {path}")

@@ -72,6 +72,7 @@ def run_browser_task(
     extra_tools: Sequence[Any] = (),
     tool_names: Sequence[str] | None = None,
     announce_steps: int | None = None,
+    user_id: str | None = None,
     on_event: Callable[[str, dict[str, Any]], None] | None = None,
     on_transcript: Callable[[list[dict], str, int, str | None], None] | None = None,
 ) -> str:
@@ -93,6 +94,7 @@ def run_browser_task(
         extra_tools=extra_tools,
         tool_names=tool_names,
         announce_steps=announce_steps,
+        user_id=user_id,
         on_event=on_event,
         on_transcript=on_transcript,
     )

@@ -43,7 +43,7 @@ from tools.websearch import (
 )
 
 from .agents import AgentConfig, load_agent
-from .clock import today_line
+from .clock import now_line
 from ..config import (
     DEFAULT_MAX_STEPS,
     DEFAULT_TOOLS_PATH,
@@ -60,7 +60,7 @@ from .worklog import display_path, write_worklog
 # machine", not a broken install, so it is skipped rather than fatal.
 OPTIONAL_TOOLS = frozenset({"web_search", "browser", "coding_agent",
                             "knowledge_write", "search_knowledge",
-                            "save_record", "get_records"})
+                            "save_record", "get_records", "schedule_reminder"})
 
 
 class ToolError(RuntimeError):
@@ -91,6 +91,9 @@ class Toolbox:
     def __init__(self, workspace: Path, max_output: int = 4000):
         self.workspace = Path(workspace).resolve()
         self.max_output = max_output
+        # The signed-in user this toolbox acts for, when a server chat sets it.
+        # Sub-agents started through a tool read it for their live context.
+        self.user_id: str | None = None
         self._tools: dict[str, Tool] = {}
         # Set by the session once it owns the agent: a tool that runs a
         # sub-agent (browser) reports progress on the same channel the
@@ -360,6 +363,7 @@ def _browser_tool(
                 extra_tools=[search] if search is not None else (),
                 tool_names=profile.tools,
                 announce_steps=profile.max_steps,
+                user_id=box.user_id,
                 on_event=box.on_event,
                 on_transcript=record,
             )
@@ -445,6 +449,7 @@ def _coding_tool(
             specs = {}
         sub_box = Toolbox(workspace)
         sub_box.on_event = box.on_event
+        sub_box.user_id = box.user_id
         for name in sorted(hands):
             spec = specs.get(name)
             sub_box.register(Tool(
@@ -480,8 +485,8 @@ def _coding_tool(
             toolbox=sub_box,
             system_prompt=prompt,  # the policy; the task is the first user message
             max_steps=budget if budget is not None else DEFAULT_MAX_STEPS,
-            live_context=lambda: compose(date=today_line(), max_steps=budget,
-                                         scope="this task"),
+            live_context=lambda: compose(date=now_line(), user_id=box.user_id,
+                                         max_steps=budget, scope="this task"),
             on_event=forward,
         )
         try:

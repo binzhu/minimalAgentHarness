@@ -57,7 +57,9 @@ from datetime import date, datetime, time as clock_time, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
+from ..agent.context import append_live, user_line
 from ..agent.worklog import write_worklog
+from ..knowledge.prompt import compose_live
 from ..schedule import ScheduleError, remove as remove_task
 
 # Weekday names as people write them, to `datetime.weekday()`.
@@ -214,12 +216,17 @@ class Cron:
                  chats: Any, users: Any, operator: Any = None,
                  log: Callable[[str], None] | None = None,
                  chat_id_of: Callable[[str], str] | None = None,
-                 push: Any = None) -> None:
+                 push: Any = None,
+                 knowledge_injection: Callable[[str, Any], str | None] | None = None
+                 ) -> None:
         self.users_root = Path(users_root)
         self.state_path = Path(state_path)
         self.chats = chats
         self.users = users
         self.operator = operator
+        # Optional per-user knowledge block for the job's live context. The
+        # server passes it only when the cron profile sets inject_knowledge.
+        self.knowledge_injection = knowledge_injection
         # The server's `PushSender`, when there is one: a delivered job also
         # rings the recipient's phone. `None` keeps cron usable on its own.
         self.push = push
@@ -578,6 +585,23 @@ class Cron:
         # tool results, or "summarise the status folder" starts from whatever
         # answer was given an hour ago.
         del self.operator.messages[:]
+        had_live = hasattr(self.operator, "live_context")
+        base_live = getattr(self.operator, "live_context", None)
+
+        def live() -> str | None:
+            base = base_live() if base_live is not None else None
+            base = append_live(base, user_line(user_id))
+            if self.knowledge_injection is not None:
+                try:
+                    block = self.knowledge_injection(user_id, self.operator)
+                except Exception as exc:  # noqa: BLE001 - injection is best effort
+                    self.log(f"cron: knowledge injection failed for {user_id}: "
+                             f"{type(exc).__name__}: {exc}")
+                    block = None
+                base = compose_live(base, block)
+            return base
+
+        self.operator.live_context = live
         try:
             # No thinking: a job is one instruction, and a reasoning pass on it
             # is latency and, on a small model, invention.
@@ -588,6 +612,11 @@ class Cron:
             self.log(f"cron: {task_id} failed for {chat_id}: "
                      f"{type(exc).__name__}: {exc}")
             return "failed"
+        finally:
+            if had_live:
+                self.operator.live_context = base_live
+            else:
+                delattr(self.operator, "live_context")
 
         # The job's own context, kept out of the chat: only the reply is
         # delivered. A failed write is logged and never blocks the message.

@@ -51,8 +51,12 @@ def _as_bool(value: Any) -> bool:
 
 
 def bind_record_tools(toolbox: Toolbox, store: RecordStore,
-                      schemas_path: str | Path | None = None) -> None:
-    """Register (or replace) `save_record` and `get_records`."""
+                      schemas_path: str | Path | None = None, *,
+                      allowed: frozenset[str] | None = None) -> None:
+    """Register (or replace) `save_record` and `get_records`.
+
+    `allowed` is the agent profile's tool list; None means every tool.
+    """
     path = Path(schemas_path) if schemas_path is not None else DEFAULT_TOOLS_PATH
     specs = {spec["name"]: spec for spec in load_tool_schemas(path)}
 
@@ -150,6 +154,8 @@ def bind_record_tools(toolbox: Toolbox, store: RecordStore,
         "get_records": get_records,
     }
     for name, fn in implementations.items():
+        if allowed is not None and name not in allowed:
+            continue
         spec = specs.get(name)
         if spec is None:
             raise ConfigError(f"tool {name!r} is missing from {path}")

@@ -112,15 +112,19 @@ Mailbox poller settings. It reuses the `google` OAuth client.
 | `triage` | Model triage interval, for example `2h`. Default every 2 hours. The model drains queued mail on this tick. |
 | `redirect` | Registered Gmail redirect URI, for example `https://host/gmail/google`. |
 
-### `records`
+### `reminders`
 
-Per-user SQLite database of dated values and events (`users/<user>/memory/records.db`),
-read and written by the `save_record` and `get_records` tools. There is no
-prompt injection and no scheduled model call.
+Chat reminders, written by the `schedule_reminder` tool to the user's own
+`users/<user>/cron/task.json`. A one-off reminder has a date and is removed
+after delivery; a recurring reminder has weekdays and repeats.
+
+The tool is offered only when the chat agent's `agents/<name>/agent.json` tool
+list includes `schedule_reminder` (or is `"*"`).
 
 | Field | Meaning |
 | --- | --- |
-| `enabled` | Bind the two record tools to each chat. Default `true`. |
+| `default_time` | Local `HH:MM` used when the model omits the reminder time. Default `09:00`. |
+| `push` | Also send a phone notification unless the tool call overrides it. Default `true`. |
 
 ### `knowledge`
 
@@ -129,10 +133,12 @@ transcript, from the last successful per-chat checkpoint, after it has been idle
 for `idle_minutes`, once at startup, and at `daily_at`. The first run for a chat
 processes its whole history once. No extraction model call runs during a turn.
 
+The knowledge tools are offered only when the chat agent's
+`agents/<name>/agent.json` tool list includes them (or is `"*"`). Knowledge
+injection is controlled by `"inject_knowledge": true` in that profile.
+
 | Field | Meaning |
 | --- | --- |
-| `enabled` | Master switch for extraction, prompt injection and the knowledge tools. Default `true`. |
-| `inject` | Add the hot/relevant knowledge block to the live context. Default `true`. |
 | `idle_minutes` | Minutes without a turn before that chat is extracted. `0` disables the idle pass. Default `5`. |
 | `startup_catchup` | Scan live chats on server start and process anything after their checkpoints. Default `true`. |
 | `daily_at` | Daily safety-net time in 24-hour `HH:MM`, or `""` to disable it. Default `03:00`. |
@@ -151,6 +157,7 @@ optional; an absent or empty block reuses the main chat provider.
 | `base_url` | OpenAI-compatible endpoint. Default: from that provider block (`knowledge.extract.provider` or the main provider). |
 | `model` | Model name. Default: from that provider block. |
 | `api_key` | Optional bearer value. Default: from that provider block. |
+| `_comment` | Optional note for humans. The loader ignores it. |
 
 `knowledge.embed` adds an optional embedding layer for ranking. Entries stay
 the source of truth; the vectors are a derived cache in

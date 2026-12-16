@@ -15,7 +15,7 @@ asked to derive it. `miniagent/context.py` appends it to each request.
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 
 
 def today_line() -> str:
@@ -27,3 +27,10 @@ def today_line() -> str:
     """
     today = date.today()
     return f"Current date: {today.isoformat()} ({today.strftime('%A')}, local time)."
+
+
+def now_line() -> str:
+    """`Current date and time: 2026-12-16 14:30 (Wednesday, local time).`"""
+    now = datetime.now()
+    return (f"Current date and time: {now.strftime('%Y-%m-%d %H:%M')} "
+            f"({now.strftime('%A')}, local time).")

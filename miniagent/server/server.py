@@ -45,7 +45,7 @@ from dataclasses import dataclass
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from . import oauth
@@ -67,6 +67,7 @@ from ..attachments import (
 )
 from ..attachments.limits import MAX_TEXT_BYTES
 from ..agent.compaction import DEFAULT_CONTEXT_TOKENS, Compactor
+from ..agent.context import append_live, user_line
 from ..agent.titling import suggest_title
 from ..knowledge.checkpoint import CheckpointStore
 from ..knowledge.prompt import compose_live
@@ -75,6 +76,7 @@ from ..knowledge.store import KnowledgeStore
 from ..knowledge.tools import bind_knowledge_tools
 from ..records.store import RecordStore
 from ..records.tools import bind_record_tools
+from ..reminders.tools import bind_reminder_tool
 from ..config import (
     KNOWN_PROVIDERS,
     PROJECT_ROOT,
@@ -2015,10 +2017,11 @@ def main(argv: list[str] | None = None) -> int:
         # (`agents/cron/agent.json`), because a job is one instruction to carry
         # out and the chat persona gets in the way of that. Same provider, no
         # streaming (nobody is watching a background job).
-        cron_agent = build_agent(
+        cron_built = build_agent(
             **{**agent_kwargs, "agent": "cron", "system_prompt": None,
                "stream": False}
-        ).agent
+        )
+        cron_agent = cron_built.agent
     except ConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
         lock.close()
@@ -2082,6 +2085,18 @@ def main(argv: list[str] | None = None) -> int:
         # list, `alice/3f9a1c2b` for one made since. Everything that is per
         # person (context budget, reasoning level) reads the owner.
         user_id = owner_of(chat_id)
+        # Tell the model which signed-in user it is acting for. The id is
+        # derived from the chat id, not from model output, and travels in the
+        # live context so it never enters the saved transcript.
+        base_live = agent.live_context
+
+        def live_with_user_id():
+            base = base_live() if base_live is not None else None
+            return append_live(base, user_line(user_id))
+
+        agent.live_context = live_with_user_id
+        # Sub-agents started from this chat's toolbox get the same user id.
+        agent.toolbox.user_id = user_id
         # Everything personal lives in users/<owner>/; uploads are per chat,
         # so an id from one user is not even a filename in another's.
         uploads = UploadStore(userdata.uploads(chat_id))
@@ -2089,34 +2104,42 @@ def main(argv: list[str] | None = None) -> int:
         # only while building a request, where base64 is unavoidable.
         agent.image_data = uploads.data_url
         agent.document_parts = uploads.document_parts
+        # The agent profile's tool list decides which per-chat tools the
+        # toolbox gets; None means it allows every tool.
+        allowed = source.allowed_tools
         # User-global knowledge: the store is shared by every chat of this
         # user, while the service carries this chat's id for provenance and
-        # binds the two knowledge tools to the current chat's toolbox. The
-        # enabled/inject switches are independent so a user can keep writing
-        # memory without putting it into every prompt.
-        knowledge = None
-        if settings.knowledge.enabled:
-            knowledge = KnowledgeService(
-                KnowledgeStore(userdata.knowledge(user_id)),
-                extract_factory(), chat_id, agent,
-                settings=settings.knowledge,
-                history=lambda: read_chat_history(userdata, chat_id),
-                checkpoints=CheckpointStore(userdata.knowledge(user_id)),
-            )
-            bind_knowledge_tools(agent.toolbox, knowledge)
-            if settings.knowledge.inject:
-                base_live = agent.live_context
+        # binds the knowledge tools the profile allows. The profile's
+        # `inject_knowledge` flag controls the prompt block.
+        knowledge = KnowledgeService(
+            KnowledgeStore(userdata.knowledge(user_id)),
+            extract_factory(), chat_id, agent,
+            settings=settings.knowledge,
+            history=lambda: read_chat_history(userdata, chat_id),
+            checkpoints=CheckpointStore(userdata.knowledge(user_id)),
+        )
+        bind_knowledge_tools(agent.toolbox, knowledge, allowed=allowed)
+        if source.inject_knowledge:
+            base_live = agent.live_context
 
-                def live_with_knowledge():
-                    base = base_live() if base_live is not None else None
-                    return compose_live(base, knowledge.injection())
+            def live_with_knowledge():
+                base = base_live() if base_live is not None else None
+                return compose_live(base, knowledge.injection())
 
-                agent.live_context = live_with_knowledge
+            agent.live_context = live_with_knowledge
         # Dated records live in one SQLite file per user, beside knowledge.
         # They have no prompt injection; the agent reads them through tools.
-        if settings.records.enabled:
-            bind_record_tools(agent.toolbox,
-                              RecordStore(userdata.records(user_id)))
+        bind_record_tools(agent.toolbox,
+                          RecordStore(userdata.records(user_id)),
+                          allowed=allowed)
+        # Chat reminders are tasks in this user's cron schedule; the tool
+        # writes only to that user's file and never touches another's.
+        if allowed is None or "schedule_reminder" in allowed:
+            bind_reminder_tool(
+                agent.toolbox, userdata.cron(user_id) / "task.json",
+                user_id=user_id, chat_id=chat_id,
+                settings=settings.reminders,
+            )
         transcript_store = FileTranscriptStore(userdata.transcripts(user_id))
         conversation = Conversation(agent, chat_id, transcript_store)
         limit, why = context_budget(user_id, agent.provider)
@@ -2274,11 +2297,24 @@ def main(argv: list[str] | None = None) -> int:
         return (chats_index.main_id(user_id)
                 or chats_index.list(user_id)[0]["id"])
 
+    def knowledge_block(user_id: str, agent: Any, scope: str) -> str | None:
+        """Read-only knowledge injection for a background agent run."""
+        service = KnowledgeService(
+            KnowledgeStore(userdata.knowledge(user_id)), None,
+            f"{user_id}/{scope}", agent, settings=settings.knowledge,
+        )
+        return service.injection()
+
+    cron_knowledge = (
+        (lambda user_id, agent: knowledge_block(user_id, agent, "cron"))
+        if cron_built.inject_knowledge else None
+    )
     cron = Cron(userdata.root,
                 runtime.dir / "cron-state.json", chats, httpd.users,
                 operator=cron_agent,
                 chat_id_of=main_chat_id,
-                push=httpd.push_sender)
+                push=httpd.push_sender,
+                knowledge_injection=cron_knowledge)
     cron.start()
 
     # Knowledge catch-up is server-owned: it has no chat reply to deliver and
@@ -2286,9 +2322,7 @@ def main(argv: list[str] | None = None) -> int:
     # process that stopped before an idle timer fired; the daily pass is the
     # safety net for chats that never go quiet.
     catchup = None
-    if (settings.knowledge.enabled
-            and (settings.knowledge.startup_catchup
-                 or settings.knowledge.daily_at)):
+    if settings.knowledge.startup_catchup or settings.knowledge.daily_at:
         catchup = KnowledgeCatchup(
             userdata=userdata,
             chats_index=chats_index,
@@ -2320,6 +2354,8 @@ def main(argv: list[str] | None = None) -> int:
                 provider_factory=provider_factory,
                 workspace=Path(args.workspace),
                 user_id=user_id,
+                knowledge_injection=lambda agent, uid=user_id:
+                    knowledge_block(uid, agent, "email"),
                 log=log,
             )
 

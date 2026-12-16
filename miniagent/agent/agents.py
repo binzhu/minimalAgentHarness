@@ -26,7 +26,7 @@ from typing import Any
 from ..config import AGENTS_DIR, ConfigError, load_text
 
 _PROFILE_NAME = "agent.json"
-_KEYS = ("prompt", "max_steps", "tools")
+_KEYS = ("prompt", "max_steps", "tools", "inject_knowledge")
 ALL_TOOLS = "*"
 
 
@@ -44,6 +44,7 @@ class AgentConfig:
     prompt_path: Path
     max_steps: int | None = None
     tools: frozenset[str] | None = None
+    inject_knowledge: bool = False
 
     def prompt(self) -> str:
         """The system prompt text. Empty or missing is a `ConfigError`."""
@@ -114,10 +115,15 @@ def load_agent(name: str, root: str | Path | None = None) -> AgentConfig:
             f'{target}: tools must be "*", null, or a non-empty list of names'
         )
 
+    inject_knowledge = raw.get("inject_knowledge", False)
+    if not isinstance(inject_knowledge, bool):
+        raise ConfigError(f"{target}: inject_knowledge must be true or false")
+
     return AgentConfig(
         name=name,
         source=target,
         prompt_path=prompt_path,
         max_steps=max_steps,
         tools=tools,
+        inject_knowledge=inject_knowledge,
     )

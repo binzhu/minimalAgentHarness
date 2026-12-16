@@ -22,7 +22,7 @@ from datetime import date
 from typing import Any, Callable
 
 from ..agent.agents import load_agent
-from ..agent.clock import today_line
+from ..agent.clock import now_line
 from ..agent.context import compose
 from ..agent.harness import Agent
 from ..agent.tools import Toolbox
@@ -236,11 +236,13 @@ class EmailTriager:
     def __init__(self, *, provider_factory: Callable[[], Any], workspace: Any,
                  profile_name: str = "email_triager",
                  user_id: str | None = None,
+                 knowledge_injection: Callable[[Any], str | None] | None = None,
                  log: Callable[[str], None] | None = None) -> None:
         self.provider_factory = provider_factory
         self.workspace = workspace
         self.profile_name = profile_name
         self.user_id = user_id
+        self.knowledge_injection = knowledge_injection
         self.log = log or (lambda message: None)
 
     def triage(self, email: Any, text: str,
@@ -255,9 +257,24 @@ class EmailTriager:
             toolbox=box,
             system_prompt=prompt,
             max_steps=budget,
-            live_context=lambda: compose(date=today_line(), max_steps=budget,
-                                         scope="this task"),
         )
+
+        def live_context() -> str | None:
+            base = compose(date=now_line(), user_id=self.user_id,
+                           max_steps=budget, scope="this task")
+            if profile.inject_knowledge and self.knowledge_injection is not None:
+                try:
+                    block = self.knowledge_injection(agent)
+                except Exception as exc:  # noqa: BLE001 - injection is best effort
+                    self.log(f"gmail: knowledge injection failed: "
+                             f"{type(exc).__name__}: {exc}")
+                    block = None
+                block = (block or "").strip()
+                if block:
+                    base = f"{base}\n\n{block}" if base else block
+            return base
+
+        agent.live_context = live_context
         task = build_task_text(email, text, existing, date.today())
         started = time.monotonic()
         result = agent.run(task)

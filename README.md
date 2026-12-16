@@ -572,7 +572,8 @@ The database is created on first use and needs no setup. The rule of thumb
 lives in the tool descriptions: stable facts and decisions go to
 `knowledge_write`, changing values and dated events go to `save_record`. The
 scheduled knowledge extractor skips changing values too. The agent has no
-separate prompt text for this. Turn it off with `records.enabled` in
+separate prompt text for this. Give or remove `save_record` and `get_records`
+with the tool list in `agents/<name>/agent.json`; there is no switch in
 `config/server.json`.
 
 ### Users: one conversation each
@@ -951,11 +952,12 @@ Each request carries one extra message at the very end, after the conversation:
 
 ```
 [live context — generated for this request, not part of the conversation]
-Current date: 2026-11-30 (Monday, local time).
+Current date and time: 2026-11-30 14:30 (Monday, local time).
+Active user id: alice.
 Be mindful of your resources: you have at most 50 tool-call steps for this turn.
 ```
 
-`miniagent/agent/context.py` builds it. The date comes from `miniagent/agent/clock.py`; the
+`miniagent/agent/context.py` builds it. The date and time come from `miniagent/agent/clock.py`; the user id comes from the server when a run belongs to a user.
 step line appears only when the agent's profile sets `max_steps` (the main agent
 says "this turn", sub-agents say "this task"). The harness appends it in
 `_wire_messages()`, so the system prompt is never rewritten and the stored

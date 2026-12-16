@@ -78,8 +78,7 @@ class KnowledgeService:
             "status": "ok", "messages": 0, "batches": 0, "written": 0,
             "failed": 0, "chat_id": self.chat_id, "source": source,
         }
-        if (not self.settings.enabled or self.provider is None
-                or self.history is None):
+        if (self.provider is None or self.history is None):
             stats["status"] = "disabled"
             return stats
         if not self._flush_lock.acquire(blocking=False):
@@ -264,8 +263,6 @@ class KnowledgeService:
 
     def injection(self) -> str | None:
         """The memory block for this request, or None when there is nothing."""
-        if not self.settings.enabled or not self.settings.inject:
-            return None
         try:
             hot = self.store.hot_lines()
             entries = self.store.entries()

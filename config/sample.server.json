@@ -38,14 +38,13 @@
     "triage": "2h",
     "redirect": null
   },
-  "records": {},
+  "reminders": {},
   "knowledge": {
-    "enabled": true,
-    "inject": true,
     "idle_minutes": 5,
     "startup_catchup": true,
     "daily_at": "03:00",
     "extract": {
+      "_comment": "Knowledge extraction model. Leave all fields null to use the main chat model (provider.main). provider names a provider block; base_url, model and api_key override it.",
       "provider": null,
       "base_url": null,
       "model": null,

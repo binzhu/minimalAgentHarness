@@ -24,6 +24,7 @@ STEPS_TEMPLATE = (
     "Be mindful of your resources: you have at most {max_steps} "
     "tool-call steps for {scope}."
 )
+USER_TEMPLATE = "Active user id: {user_id}."
 
 
 def steps_line(max_steps: int, scope: str = "this turn") -> str:
@@ -31,17 +32,35 @@ def steps_line(max_steps: int, scope: str = "this turn") -> str:
     return STEPS_TEMPLATE.format(max_steps=max_steps, scope=scope)
 
 
-def compose(*, date: str | None = None, max_steps: int | None = None,
+def user_line(user_id: str) -> str:
+    """The signed-in user this request belongs to, e.g. `Active user id: alice.`"""
+    return USER_TEMPLATE.format(user_id=user_id.strip())
+
+
+def append_live(base: str | None, line: str | None) -> str | None:
+    """Add one line to an existing live context, or start one when empty."""
+    base = (base or "").strip()
+    line = (line or "").strip()
+    if base and line:
+        return base + "\n" + line
+    return base or (HEADER + "\n" + line if line else None)
+
+
+def compose(*, date: str | None = None, user_id: str | None = None,
+            max_steps: int | None = None,
             scope: str = "this turn") -> str | None:
     """The trailing message for one request, or None when it has nothing.
 
-    Callers pass `clock.today_line()` and the agent's resolved budget. A
-    profile without `max_steps` still gets the date; that is why this returns
-    a string rather than taking both values as required.
+    Callers pass `clock.today_line()`, the active user's id when there is one,
+    and the agent's resolved budget. A profile without `max_steps` still gets
+    the date; that is why this returns a string rather than taking both values
+    as required.
     """
     lines: list[str] = []
     if date and date.strip():
         lines.append(date.strip())
+    if user_id and user_id.strip():
+        lines.append(user_line(user_id))
     if max_steps is not None:
         lines.append(steps_line(max_steps, scope))
     if not lines:

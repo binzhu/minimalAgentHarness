@@ -1,5 +1,6 @@
 {
   "prompt": "system_prompt.md",
   "max_steps": 8,
-  "tools": ["notify_user"]
+  "tools": ["notify_user"],
+  "inject_knowledge": true
 }

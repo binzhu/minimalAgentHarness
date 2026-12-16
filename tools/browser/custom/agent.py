@@ -17,7 +17,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
-from miniagent.agent.clock import today_line
+from miniagent.agent.clock import now_line
 from miniagent.agent.context import compose
 from miniagent.agent.harness import Agent
 from miniagent.agent.providers import Provider
@@ -172,6 +172,7 @@ def run_browser_task(
     extra_tools: Sequence[Tool] = (),
     tool_names: Sequence[str] | None = None,
     announce_steps: int | None = None,
+    user_id: str | None = None,
     on_event: Callable[[str, dict[str, Any]], None] | None = None,
     on_transcript: Callable[[list[dict], str, int, str | None], None] | None = None,
 ) -> str:
@@ -241,7 +242,7 @@ def run_browser_task(
                 toolbox=toolbox,
                 system_prompt=system_prompt,
                 max_steps=config.custom.max_steps,
-                live_context=lambda: compose(date=today_line(),
+                live_context=lambda: compose(date=now_line(), user_id=user_id,
                                              max_steps=announce_steps,
                                              scope="this task"),
                 on_event=forward,

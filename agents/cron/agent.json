@@ -1,5 +1,6 @@
 {
   "prompt": "system_prompt.md",
   "max_steps": 50,
-  "tools": "*"
+  "tools": "*",
+  "inject_knowledge": true
 }

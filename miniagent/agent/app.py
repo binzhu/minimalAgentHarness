@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .agents import load_agent
-from .clock import today_line
+from .clock import now_line
 from ..config import (
     DEFAULT_TOOLS_PATH,
     KNOWN_PROVIDERS,
@@ -65,6 +65,8 @@ class BuiltAgent:
     base_url: str
     prompt_path: Path
     tools_path: Path
+    allowed_tools: frozenset[str] | None
+    inject_knowledge: bool
 
 
 def build_agent(
@@ -99,7 +101,7 @@ def build_agent(
     # The budget is announced as live context, not pasted into the prompt:
     # it sits at the end of each request and never enters the transcript.
     def live_context() -> str | None:
-        return compose(date=today_line(), max_steps=budget, scope="this turn")
+        return compose(date=now_line(), max_steps=budget, scope="this turn")
 
     provider = provider or config.main_provider or "ollama"
     base_url, model, api_key = _connect(provider, model, base_url, api_key, config)
@@ -141,6 +143,8 @@ def build_agent(
         base_url=base_url,
         prompt_path=prompt_path,
         tools_path=tools_path,
+        allowed_tools=profile.tools,
+        inject_knowledge=profile.inject_knowledge,
     )
 
 

@@ -8,5 +8,6 @@
     "write_file",
     "run_python",
     "run_terminal_command"
-  ]
+  ],
+  "inject_knowledge": false
 }

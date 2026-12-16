@@ -316,18 +316,6 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(stats["status"], "failed")
         self.assertIsNone(failure_cps.get("binzhu"))
 
-    def test_inject_and_enabled_switches(self):
-        provider = FakeProvider("[]")
-        disabled = KnowledgeService(
-            self.store, provider, "binzhu",
-            settings=KnowledgeSettings(enabled=False))
-        self.assertIsNone(disabled.injection())
-        self.assertEqual(disabled.extract_chat()["status"], "disabled")
-        no_inject = KnowledgeService(
-            self.store, provider, "binzhu",
-            settings=KnowledgeSettings(inject=False))
-        self.assertIsNone(no_inject.injection())
-
     def test_backfill_reads_summaries_and_skips_done(self):
         memory = self.root / "user" / "memory"
         (memory / "summaries").mkdir(parents=True)
@@ -506,18 +494,16 @@ class ConfigTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         path = Path(tmp.name) / "server.json"
         path.write_text(json.dumps({"knowledge": {
-            "enabled": True, "inject": False, "idle_minutes": 0,
+            "idle_minutes": 0,
             "startup_catchup": False, "daily_at": "",
         }}), encoding="utf-8")
         settings = load_server_config(path).knowledge
-        self.assertTrue(settings.enabled)
-        self.assertFalse(settings.inject)
         self.assertEqual(settings.idle_minutes, 0)
         self.assertFalse(settings.startup_catchup)
         self.assertEqual(settings.daily_at, "")
 
         for block in ({"idle_minutes": True}, {"daily_at": "3am"},
-                      {"enabled": "yes"}):
+                      {"enabled": True}, {"inject": True}):
             path.write_text(json.dumps({"knowledge": block}),
                             encoding="utf-8")
             with self.assertRaises(ConfigError):

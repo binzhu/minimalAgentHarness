@@ -360,6 +360,41 @@
       }
     },
     {
+      "name": "schedule_reminder",
+      "description": "Create a reminder that the assistant sends to the user later: a one-off reminder on a date, or a recurring reminder on chosen weekdays. Use the current date from live context to turn phrases like 'coming Saturday' into an ISO date. If the user gave no time, omit 'at' to use the default time. Give exactly one of 'date' (one-off) or 'days' (recurring).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "The reminder text to send, e.g. 'Take the bins out'."
+          },
+          "at": {
+            "type": "string",
+            "description": "Local time to fire, HH:MM (24-hour), e.g. '09:00'. Omit to use the default time (09:00 unless configured otherwise)."
+          },
+          "date": {
+            "type": "string",
+            "description": "One-off reminder date as YYYY-MM-DD, e.g. '2026-12-19'. Cannot be used with days."
+          },
+          "days": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Recurring weekdays, e.g. ['sat'] or ['mon', 'wed', 'fri']. Full names also work. Cannot be used with date."
+          },
+          "push": {
+            "type": "boolean",
+            "description": "Also send a phone notification. Default true."
+          }
+        },
+        "required": [
+          "message"
+        ]
+      }
+    },
+    {
       "name": "search_knowledge",
       "description": "Search the user's saved long-term knowledge (facts, preferences, decisions, lessons from earlier chats). Use when you need something that may have been established before and is not in the current conversation. Returns matching entries with ids and provenance.",
       "parameters": {

@@ -139,8 +139,6 @@ class KnowledgeSettings:
     turn. `daily_at` is 24-hour ``HH:MM``; an empty string disables that pass.
     """
 
-    enabled: bool = True
-    inject: bool = True
     idle_minutes: int = 5
     startup_catchup: bool = True
     daily_at: str = "03:00"
@@ -149,10 +147,11 @@ class KnowledgeSettings:
 
 
 @dataclass(frozen=True)
-class RecordsSettings:
-    """Per-user records database (save_record / get_records tools)."""
+class RemindersSettings:
+    """Chat reminder tool settings."""
 
-    enabled: bool = True
+    default_time: str = "09:00"
+    push: bool = True
 
 
 @dataclass(frozen=True)
@@ -182,7 +181,7 @@ class ServerConfig:
     google: GoogleSettings = field(default_factory=GoogleSettings)
     gmail: GmailSettings = field(default_factory=GmailSettings)
     knowledge: KnowledgeSettings = field(default_factory=KnowledgeSettings)
-    records: RecordsSettings = field(default_factory=RecordsSettings)
+    reminders: RemindersSettings = field(default_factory=RemindersSettings)
     tools: ToolsSettings = field(default_factory=ToolsSettings)
 
     def provider_settings(self, name: str | None = None) -> ProviderSettings:
@@ -218,11 +217,11 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
                               ("user", "poll", "triage", "redirect"))
     knowledge_block = _settings_section(
         raw, "knowledge", target,
-        ("enabled", "inject", "idle_minutes", "startup_catchup", "daily_at",
+        ("idle_minutes", "startup_catchup", "daily_at",
          "extract", "embed"))
     extract_block = _settings_section(
         knowledge_block, "extract", target,
-        ("provider", "base_url", "model", "api_key"))
+        ("_comment", "provider", "base_url", "model", "api_key"))
     extract_provider = _optional_str(extract_block, "provider",
                                      "knowledge.extract", target)
     extract = ExtractSettings(
@@ -248,12 +247,17 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
     if embed.enabled and not (embed.base_url and embed.model):
         raise ConfigError(
             f"{target}: knowledge.embed needs base_url and model when enabled")
-    records_block = _settings_section(raw, "records", target, ("enabled",))
+    reminders_block = _settings_section(
+        raw, "reminders", target, ("default_time", "push"))
+    reminders_time = _clock_setting(reminders_block, "default_time",
+                                    "reminders", target, "09:00")
+    if not reminders_time:
+        raise ConfigError(f"{target}: reminders.default_time must be HH:MM")
     tools_block = _settings_section(raw, "tools", target,
                                     ("websearch", "browser"))
     _reject_unknown(
         raw, ("server", "provider", "google", "gmail", "knowledge",
-              "records", "tools"),
+              "reminders", "tools"),
         target)
 
     # Every provider block stays in the file, credentials included; only
@@ -317,10 +321,6 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
             redirect=_optional_str(gmail, "redirect", "gmail", target),
         ),
         knowledge=KnowledgeSettings(
-            enabled=_bool_setting(knowledge_block, "enabled", "knowledge",
-                                  target, True),
-            inject=_bool_setting(knowledge_block, "inject", "knowledge",
-                                 target, True),
             idle_minutes=_int_setting(knowledge_block, "idle_minutes",
                                       "knowledge", target, 5, minimum=0),
             startup_catchup=_bool_setting(
@@ -330,9 +330,10 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
             extract=extract,
             embed=embed,
         ),
-        records=RecordsSettings(
-            enabled=_bool_setting(records_block, "enabled", "records",
-                                  target, True),
+        reminders=RemindersSettings(
+            default_time=reminders_time,
+            push=_bool_setting(reminders_block, "push", "reminders",
+                               target, True),
         ),
         tools=ToolsSettings(
             websearch=_optional_object(tools_block, "websearch", "tools",

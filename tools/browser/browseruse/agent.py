@@ -25,6 +25,9 @@ import tempfile
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
+from miniagent.agent.clock import now_line
+from miniagent.agent.context import compose
+
 from ..config import BrowserConfig
 from ..errors import BrowserError
 from ..summary import compose_summary
@@ -47,6 +50,7 @@ def run_browser_task(
     extra_tools: Sequence[Any] = (),
     tool_names: Sequence[str] | None = None,
     announce_steps: int | None = None,
+    user_id: str | None = None,
     on_event: Callable[[str, dict[str, Any]], None] | None = None,
     on_transcript: Callable[[list[dict], str, int, str | None], None] | None = None,
 ) -> str:
@@ -111,6 +115,9 @@ def run_browser_task(
         # browser-use opens URLs itself; a URL in the task is its normal way
         # to start there, and it can decide how to get past an interstitial.
         prompt = f"{task}\n\nStart at this URL: {start_url}"
+    live = compose(date=now_line(), user_id=user_id)
+    if live:
+        prompt = f"{live}\n\n{prompt}"
 
     # A throwaway workspace: the REPL can write scripts and downloads here,
     # and none of it should outlive the call or litter the agent's workspace.
