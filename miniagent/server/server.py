@@ -2088,10 +2088,10 @@ def main(argv: list[str] | None = None) -> int:
         # Tell the model which signed-in user it is acting for. The id is
         # derived from the chat id, not from model output, and travels in the
         # live context so it never enters the saved transcript.
-        base_live = agent.live_context
+        before_user = agent.live_context
 
         def live_with_user_id():
-            base = base_live() if base_live is not None else None
+            base = before_user() if before_user is not None else None
             return append_live(base, user_line(user_id))
 
         agent.live_context = live_with_user_id
@@ -2120,10 +2120,10 @@ def main(argv: list[str] | None = None) -> int:
         )
         bind_knowledge_tools(agent.toolbox, knowledge, allowed=allowed)
         if source.inject_knowledge:
-            base_live = agent.live_context
+            before_knowledge = agent.live_context
 
             def live_with_knowledge():
-                base = base_live() if base_live is not None else None
+                base = before_knowledge() if before_knowledge is not None else None
                 return compose_live(base, knowledge.injection())
 
             agent.live_context = live_with_knowledge
