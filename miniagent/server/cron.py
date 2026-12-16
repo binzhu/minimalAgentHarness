@@ -217,9 +217,10 @@ class Cron:
                  log: Callable[[str], None] | None = None,
                  chat_id_of: Callable[[str], str] | None = None,
                  push: Any = None,
-                 knowledge_injection: Callable[[str, Any], str | None] | None = None
-                 ) -> None:
+                 knowledge_injection: Callable[[str, Any], str | None] | None = None,
+                 activity: Any | None = None) -> None:
         self.users_root = Path(users_root)
+        self.activity = activity
         self.state_path = Path(state_path)
         self.chats = chats
         self.users = users
@@ -570,6 +571,10 @@ class Cron:
              send_push: bool = True) -> str:
         """Run one job and deliver its reply. Returns delivered/busy/failed."""
         chat_id = self.chat_id_of(user_id)
+        if self.activity is not None and not self.activity.is_quiet():
+            self.log(f"cron: {task_id} skipped {chat_id} "
+                     f"(recent chat turn)")
+            return "busy"
         chat = self.chats.get(chat_id)
         # Skipping a busy conversation is the point of "best effort": a turn
         # already running may be the user's, and injecting into it would put a

@@ -49,6 +49,7 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from . import oauth
+from ..activity import TurnActivity
 from ..agent.app import (
     BuiltAgent,
     build_agent,
@@ -1996,6 +1997,10 @@ def main(argv: list[str] | None = None) -> int:
     except RuntimeError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+    activity = TurnActivity(
+        quiet_seconds=settings.server.quiet_minutes * 60.0,
+        state_path=runtime.dir / "activity-state.json",
+    )
 
     agent_kwargs = dict(
         provider=args.provider,
@@ -2117,6 +2122,7 @@ def main(argv: list[str] | None = None) -> int:
             settings=settings.knowledge,
             history=lambda: read_chat_history(userdata, chat_id),
             checkpoints=CheckpointStore(userdata.knowledge(user_id)),
+            activity=activity,
         )
         bind_knowledge_tools(agent.toolbox, knowledge, allowed=allowed)
         if source.inject_knowledge:
@@ -2188,7 +2194,7 @@ def main(argv: list[str] | None = None) -> int:
                           # Use moves the chat to the top of the list.
                           on_turn=lambda: chats_index.touch(user_id, chat_id),
                           on_first_turn=name_first_chat,
-                          knowledge=knowledge)
+                          knowledge=knowledge, activity=activity)
         # Keep the bytes the record still names and drop what a previous run
         # left behind. The record is the live window, the newest sealed segment
         # in the transcript file, and every older segment in the archive: an
@@ -2314,7 +2320,8 @@ def main(argv: list[str] | None = None) -> int:
                 operator=cron_agent,
                 chat_id_of=main_chat_id,
                 push=httpd.push_sender,
-                knowledge_injection=cron_knowledge)
+                knowledge_injection=cron_knowledge,
+                activity=activity)
     cron.start()
 
     # Knowledge catch-up is server-owned: it has no chat reply to deliver and
@@ -2330,6 +2337,7 @@ def main(argv: list[str] | None = None) -> int:
             provider_factory=extract_factory,
             settings=settings.knowledge,
             state_path=runtime.dir / "knowledge-state.json",
+            activity=activity,
         )
         catchup.start()
 
@@ -2406,6 +2414,7 @@ def main(argv: list[str] | None = None) -> int:
                 model_interval=gmail_triage_interval,
                 log=log,
                 on_auth_error=email_auth_failed,
+                activity=activity,
             )
 
         email_manager = GmailManager(gmail_accounts, build_email_service, log=log)

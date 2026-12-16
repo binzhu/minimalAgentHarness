@@ -59,6 +59,9 @@ class ServerSettings:
     # own record overrides it (see users.json's `reasoning_effort`). One of
     # Qwen4's four template levels; absent keeps the code default, `low`.
     reasoning_effort: str | None = None
+    # Minutes after any chat turn ends before background model calls
+    # (Gmail triage, knowledge extraction, cron) may start. 0 disables.
+    quiet_minutes: int = 15
 
 
 @dataclass(frozen=True)
@@ -208,7 +211,7 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
 
     server = _settings_section(raw, "server", target,
                                ("host", "port", "allow_hosts", "context_tokens",
-                                "reasoning_effort"))
+                                "reasoning_effort", "quiet_minutes"))
     provider_block = _settings_section(
         raw, "provider", target, ("main", *KNOWN_PROVIDERS))
     google = _settings_section(raw, "google", target,
@@ -305,6 +308,8 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
             context_tokens=_optional_int(server, "context_tokens", "server",
                                          target, minimum=0),
             reasoning_effort=_optional_effort(server, "server", target),
+            quiet_minutes=_int_setting(server, "quiet_minutes", "server",
+                                       target, 15, minimum=0),
         ),
         main_provider=main_provider,
         providers=providers,

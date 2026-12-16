@@ -106,8 +106,10 @@ class Session:
                  reasoning_effort: str | None = None,
                  on_turn: Callable[[], None] | None = None,
                  on_first_turn: Callable[[str, str], None] | None = None,
-                 knowledge: KnowledgeService | None = None) -> None:
+                 knowledge: KnowledgeService | None = None,
+                 activity: Any | None = None) -> None:
         self.agent = agent
+        self.activity = activity
         self.conversation = conversation or Conversation(agent)
         # The harness logs doom-loop trips with the chat id; it does not know
         # the conversation, so the session tells it.
@@ -349,6 +351,11 @@ class Session:
             # this turn replaces them (or leaves none).
             self._last_suggest = []
             self._busy = True
+            if self.activity is not None:
+                try:
+                    self.activity.start_turn()
+                except Exception:  # noqa: BLE001 - bookkeeping must not fail a turn
+                    pass
             self._cancel_knowledge_timer()
             self._turns += 1
             self._turn_seq = self.events.seq
@@ -377,6 +384,16 @@ class Session:
             return {"ok": True, "stopping": True}
 
     def _turn(self, text: str, images: list[str], files: list[dict]) -> None:
+        try:
+            self._run_turn(text, images, files)
+        finally:
+            if self.activity is not None:
+                try:
+                    self.activity.end_turn()
+                except Exception:  # noqa: BLE001 - bookkeeping must not hide a turn
+                    pass
+
+    def _run_turn(self, text: str, images: list[str], files: list[dict]) -> None:
         turn_start = self._turn_msg_start
         ok = True
         stop_reason = "final_answer"
@@ -501,8 +518,11 @@ class Session:
             self._knowledge_timer = None
         if old is not None:
             old.cancel()
+        self._arm_knowledge_timer(knowledge.idle_seconds, generation)
+
+    def _arm_knowledge_timer(self, delay: float, generation: int) -> None:
         timer = threading.Timer(
-            knowledge.idle_seconds, self._run_knowledge_idle, args=(generation,))
+            max(0.01, delay), self._run_knowledge_idle, args=(generation,))
         timer.daemon = True
         with self._lock:
             if generation != self._knowledge_generation or self._shutting_down:
@@ -519,24 +539,36 @@ class Session:
             timer.cancel()
 
     def _run_knowledge_idle(self, generation: int) -> None:
+        activity = self.activity
         with self._lock:
             if generation != self._knowledge_generation or self._shutting_down:
                 return
             self._knowledge_timer = None
             if self._busy or self._compacting or self._distilling:
                 return
-            self._distilling = True
+            if activity is not None and not activity.is_quiet():
+                delay = max(1.0, activity.quiet_remaining())
+            else:
+                self._distilling = True
+                delay = 0.0
+        if delay:
+            self._arm_knowledge_timer(delay, generation)
+            return
         knowledge = self.knowledge
 
         def run() -> None:
+            deferred = False
             try:
-                knowledge.extract_chat(source="idle")
+                stats = knowledge.extract_chat(source="idle")
+                deferred = str(stats.get("status") or "") == "deferred"
             except Exception as exc:  # noqa: BLE001 - memory is best-effort
                 log(f"knowledge: {self._where()} idle extraction failed: "
                     f"{type(exc).__name__}: {exc}")
             finally:
                 with self._lock:
                     self._distilling = False
+            if deferred:
+                self._schedule_knowledge()
 
         threading.Thread(target=run, name="knowledge", daemon=True).start()
 

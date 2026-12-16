@@ -40,11 +40,13 @@ class KnowledgeService:
                  agent: Any | None = None, *,
                  settings: KnowledgeSettings | None = None,
                  history: Callable[[], list[dict]] | None = None,
-                 checkpoints: CheckpointStore | None = None) -> None:
+                 checkpoints: CheckpointStore | None = None,
+                 activity: Any | None = None) -> None:
         self.store = store
         self.provider = provider
         self.chat_id = str(chat_id)
         self.agent = agent
+        self.activity = activity
         self.settings = settings or KnowledgeSettings()
         self.history = history
         self.checkpoints = checkpoints or CheckpointStore(store.root)
@@ -97,6 +99,10 @@ class KnowledgeService:
             for index, batch in enumerate(chunks, 1):
                 if max_batches is not None and stats["batches"] >= max_batches:
                     stats["status"] = "partial"
+                    break
+                if (self.activity is not None
+                        and not self.activity.is_quiet()):
+                    stats["status"] = "deferred"
                     break
                 text = render_messages(batch)
                 candidates: list[dict] = []
@@ -172,6 +178,8 @@ class KnowledgeService:
     def _refresh_vectors(self) -> None:
         """Embed any active entry that has no current vector (best effort)."""
         if self.embedder is None or self.vectors is None:
+            return
+        if self.activity is not None and not self.activity.is_quiet():
             return
         try:
             self.vectors.ensure(self.store.entries(), self.embedder)

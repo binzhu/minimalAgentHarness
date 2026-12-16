@@ -38,12 +38,15 @@ class KnowledgeCatchup:
                  provider_factory: Callable[[], Any],
                  settings: KnowledgeSettings,
                  state_path: Path | str,
-                 poll_seconds: float = 30.0) -> None:
+                 poll_seconds: float = 30.0,
+                 activity: Any | None = None) -> None:
         self.userdata = userdata
         self.chats_index = chats_index
         self.chats = chats
         self.provider_factory = provider_factory
         self.settings = settings
+        self.activity = activity
+        self._deferred: set[str] = set()
         self.state_path = Path(state_path)
         self.poll_seconds = max(1.0, float(poll_seconds))
         self._stop = threading.Event()
@@ -69,25 +72,37 @@ class KnowledgeCatchup:
 
     def _run(self) -> None:
         try:
-            if self.settings.startup_catchup:
-                self._catch_up("startup")
+            startup_pending = bool(self.settings.startup_catchup)
             while not self._stop.is_set():
-                if self._daily_due():
-                    self._catch_up("daily")
+                if startup_pending and self._catch_up("startup"):
+                    startup_pending = False
+                if self._daily_due() and self._catch_up("daily"):
                     self._mark_daily()
                 self._stop.wait(self.poll_seconds)
         except Exception as exc:  # noqa: BLE001 - the worker must not kill the server
             log(f"knowledge: catch-up worker stopped: "
                 f"{type(exc).__name__}: {exc}")
 
-    def _catch_up(self, source: str) -> None:
+    def _quiet(self) -> bool:
+        return self.activity is None or self.activity.is_quiet()
+
+    def _catch_up(self, source: str) -> bool:
+        if not self._quiet():
+            if source not in self._deferred:
+                self._deferred.add(source)
+                log(f"knowledge: {source} catch-up delayed "
+                    f"(recent chat turn)")
+            return False
+        self._deferred.discard(source)
         entries = self.chats_index.all_live()
         if not entries:
-            return
+            return True
         log(f"knowledge: {source} catch-up over {len(entries)} chat(s)")
         for entry in entries:
             if self._stop.is_set():
-                return
+                return False
+            if not self._quiet():
+                return False
             chat_id = str(entry.get("id") or "")
             if not chat_id:
                 continue
@@ -101,11 +116,14 @@ class KnowledgeCatchup:
                     f"{type(exc).__name__}: {exc}")
                 continue
             status = stats.get("status")
+            if status == "deferred":
+                return False
             if status not in {"empty", "disabled"}:
                 log(f"knowledge: {chat_id} {source} {status}: "
                     f"{stats.get('messages', 0)} message(s), "
                     f"{stats.get('batches', 0)} batch(es), "
                     f"{stats.get('written', 0)} entries")
+        return True
 
     def _service(self, chat_id: str) -> KnowledgeService:
         owner = owner_of(chat_id)
@@ -115,6 +133,7 @@ class KnowledgeCatchup:
             settings=self.settings,
             history=lambda: read_chat_history(self.userdata, chat_id),
             checkpoints=CheckpointStore(root),
+            activity=self.activity,
         )
 
     def _get_provider(self) -> Any:

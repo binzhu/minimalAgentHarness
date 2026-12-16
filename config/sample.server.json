@@ -4,7 +4,8 @@
     "port": 8765,
     "allow_hosts": [],
     "context_tokens": 262144,
-    "reasoning_effort": "low"
+    "reasoning_effort": "low",
+    "quiet_minutes": 15
   },
   "provider": {
     "main": "ollama",

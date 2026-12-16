@@ -119,7 +119,8 @@ class EmailService:
                  interval: float = DEFAULT_INTERVAL,
                  model_interval: float = DEFAULT_MODEL_INTERVAL,
                  log: Callable[[str], None] | None = None,
-                 on_auth_error: Callable[[], None] | None = None) -> None:
+                 on_auth_error: Callable[[], None] | None = None,
+                 activity: Any | None = None) -> None:
         self.client = client
         self.state = state
         self.records = records
@@ -132,6 +133,8 @@ class EmailService:
         self.model_interval = model_interval
         self.log = log or (lambda message: print(message, flush=True))
         self.on_auth_error = on_auth_error
+        self.activity = activity
+        self._quiet_logged = False
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
@@ -347,9 +350,16 @@ class EmailService:
             due = (now - last) >= self.model_interval
         if not due:
             return 0
-        if self.model_interval > 0:
+        if self.activity is not None and not self.activity.is_quiet(now):
+            if not self._quiet_logged:
+                self._quiet_logged = True
+                self.log("gmail: model triage delayed until chat is quiet")
+            return 0
+        self._quiet_logged = False
+        handled = self._triage_queue(today)
+        if self.model_interval > 0 and not self.queue.items():
             self.state.set_last_model_run(now)
-        return self._triage_queue(today)
+        return handled
 
     def _triage_queue(self, today: date) -> int:
         queued = self.queue.items()
@@ -358,6 +368,9 @@ class EmailService:
         self.log(f"gmail: model triage over {len(queued)} queued mail(s)")
         handled = 0
         for entry in queued:
+            if self.activity is not None and not self.activity.is_quiet():
+                self.log("gmail: model triage paused (chat turn started)")
+                break
             message_id = str(entry.get("message_id") or "")
             try:
                 if self._triage_entry(entry, today):

@@ -66,6 +66,7 @@ Server-wide runtime settings.
 | `allow_hosts` | Extra `Host` header names the server accepts, for a proxy in front. |
 | `context_tokens` | Context window compaction plans against. `0` turns compaction off. |
 | `reasoning_effort` | New sessions' thinking level: `off`, `low`, `high` or `xhigh`. |
+| `quiet_minutes` | Minutes after any chat turn ends before background model calls (Gmail triage, knowledge extraction, cron) may start. `0` disables. Default `15`. |
 
 ### `provider`
 
