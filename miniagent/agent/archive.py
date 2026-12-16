@@ -151,6 +151,12 @@ class Archive:
         with self._lock:
             return self._seqs()
 
+    def segment(self, seq: int) -> list[dict]:
+        """The messages of one sealed segment, oldest first (empty if absent)."""
+        with self._lock:
+            page = self._load(seq)
+        return list(page["messages"]) if page else []
+
     def has_before(self, seq: int) -> bool:
         """Is there a segment older than `seq`?"""
         with self._lock:

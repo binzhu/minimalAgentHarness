@@ -37,6 +37,13 @@
     "poll": "5m",
     "redirect": null
   },
+  "knowledge": {
+    "enabled": true,
+    "inject": true,
+    "idle_minutes": 5,
+    "startup_catchup": true,
+    "daily_at": "03:00"
+  },
   "tools": {
     "websearch": {
       "provider": "searxng",

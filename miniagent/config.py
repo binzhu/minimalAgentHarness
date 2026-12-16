@@ -12,6 +12,7 @@ No file is allowed to fail silently: a missing or malformed file raises
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -95,6 +96,22 @@ class GmailSettings:
 
 
 @dataclass(frozen=True)
+class KnowledgeSettings:
+    """Scheduled knowledge extraction and prompt injection.
+
+    Extraction is checkpointed per chat and runs only after a chat has been
+    idle, at startup, or on the daily pass. No model call happens during a
+    turn. `daily_at` is 24-hour ``HH:MM``; an empty string disables that pass.
+    """
+
+    enabled: bool = True
+    inject: bool = True
+    idle_minutes: int = 5
+    startup_catchup: bool = True
+    daily_at: str = "03:00"
+
+
+@dataclass(frozen=True)
 class ToolsSettings:
     """The `tools` blocks from config/server.json, still unparsed.
 
@@ -120,6 +137,7 @@ class ServerConfig:
     providers: dict[str, ProviderSettings] = field(default_factory=dict)
     google: GoogleSettings = field(default_factory=GoogleSettings)
     gmail: GmailSettings = field(default_factory=GmailSettings)
+    knowledge: KnowledgeSettings = field(default_factory=KnowledgeSettings)
     tools: ToolsSettings = field(default_factory=ToolsSettings)
 
     def provider_settings(self, name: str | None = None) -> ProviderSettings:
@@ -153,10 +171,14 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
                                ("client_id", "client_secret", "redirect"))
     gmail = _settings_section(raw, "gmail", target,
                               ("user", "poll", "redirect"))
+    knowledge_block = _settings_section(
+        raw, "knowledge", target,
+        ("enabled", "inject", "idle_minutes", "startup_catchup", "daily_at"))
     tools_block = _settings_section(raw, "tools", target,
                                     ("websearch", "browser"))
     _reject_unknown(
-        raw, ("server", "provider", "google", "gmail", "tools"), target)
+        raw, ("server", "provider", "google", "gmail", "knowledge", "tools"),
+        target)
 
     # Every provider block stays in the file, credentials included; only
     # `provider.main` picks the one in use, so switching backends is a one-value
@@ -207,6 +229,18 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
             user=_optional_str(gmail, "user", "gmail", target),
             poll=_optional_str(gmail, "poll", "gmail", target),
             redirect=_optional_str(gmail, "redirect", "gmail", target),
+        ),
+        knowledge=KnowledgeSettings(
+            enabled=_bool_setting(knowledge_block, "enabled", "knowledge",
+                                  target, True),
+            inject=_bool_setting(knowledge_block, "inject", "knowledge",
+                                 target, True),
+            idle_minutes=_int_setting(knowledge_block, "idle_minutes",
+                                      "knowledge", target, 5, minimum=0),
+            startup_catchup=_bool_setting(
+                knowledge_block, "startup_catchup", "knowledge", target, True),
+            daily_at=_clock_setting(knowledge_block, "daily_at", "knowledge",
+                                    target, "03:00"),
         ),
         tools=ToolsSettings(
             websearch=_optional_object(tools_block, "websearch", "tools",
@@ -288,6 +322,45 @@ def _optional_effort(block: dict, section: str, target: Path) -> str | None:
             f"{target}: \"{section}.reasoning_effort\" must be one of "
             f"{', '.join(EFFORT_LEVELS)}")
     return value.strip().lower()
+
+
+def _optional_bool(section: dict, key: str, where: str,
+                   target: Path) -> bool | None:
+    value = section.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, bool):
+        raise ConfigError(f"{target}: {where}.{key} must be true or false")
+    return value
+
+
+def _bool_setting(section: dict, key: str, where: str, target: Path,
+                  default: bool) -> bool:
+    value = _optional_bool(section, key, where, target)
+    return default if value is None else value
+
+
+def _int_setting(section: dict, key: str, where: str, target: Path,
+                 default: int, *, minimum: int | None = None) -> int:
+    value = _optional_int(section, key, where, target, minimum=minimum)
+    return default if value is None else value
+
+
+def _clock_setting(section: dict, key: str, where: str, target: Path,
+                   default: str) -> str:
+    """A 24-hour ``HH:MM`` value, or an empty string to disable the clock."""
+    if key not in section:
+        return default
+    value = section.get(key)
+    if value is None or value == "":
+        return ""
+    if not isinstance(value, str):
+        raise ConfigError(f"{target}: {where}.{key} must be HH:MM or empty")
+    text = value.strip()
+    if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", text):
+        raise ConfigError(f"{target}: {where}.{key} must be HH:MM or empty")
+    return text
+
 
 def _str_list(section: dict, key: str, where: str,
               target: Path) -> tuple[str, ...]:

@@ -4,7 +4,7 @@ Where the project stands: current state and the shipped record. For what is
 pending, see `projectTracker.md`. Status docs under `statusUpdate/` are the
 historical record — one per change, implementation detail.
 
-Last updated: 2026-12-14
+Last updated: 2026-12-15
 
 
 ## Current state
@@ -16,6 +16,9 @@ Last updated: 2026-12-14
     archive, per-agent config (`agents.py`, `context.py`).
   - `miniagent/server/` — HTTP: server, session, users, conversation, cron,
     events, lease, oauth. `python -m miniagent.server` works.
+  - `miniagent/knowledge/` — user-global durable knowledge: append-only
+    entries, derived index, capped hot tier, tools, per-chat checkpoints,
+    scheduled whole-chat extraction, backfill CLI.
   - `tools/` — `browser/` (custom CDP engine + optional browser-use
     adapter) and `websearch/` (searxng, serpapi, serper, context.dev).
   - `agents/<name>/` — per-agent prompt folders: `system_prompt.md`,
@@ -82,4 +85,6 @@ Last updated: 2026-12-14
 | 2026-12-14 | Doc viewer opens over the chat (overlay, shared `docview.js`, `/doc?meta=1`) | `statusUpdate/2026-12-14T16-18-doc-viewer-overlay-in-chat.md` |
 | 2026-12-14 | 40 MB upload caps, no page limit, HEIC, tag-based suggestion cards | `statusUpdate/2026-12-14T09-30-uploads-40mb-heic-and-tag-suggestions.md` |
 | 2026-12-14 | Multi-chat per user: `chats.py` index, `?chat=` on every route, drawer (`chatlist.js`) | `statusUpdate/2026-12-14T16-45-multi-chat-per-user.md` |
+| 2026-12-15 | Memory knowledge distillation: user-global store, hot tier, write/search tools, backfill CLI | `statusUpdate/2026-12-15T19-18-memory-knowledge-distillation-design.md`, `statusUpdate/2026-12-15T19-21-knowledge-distillation-shipped.md` |
+| 2026-12-15 | Knowledge scheduling: per-chat checkpoints, 5-minute idle extraction, startup catch-up, daily 03:00 safety net; compaction distiller removed | `statusUpdate/2026-12-15T20-45-knowledge-scheduling-shipped.md` |
 

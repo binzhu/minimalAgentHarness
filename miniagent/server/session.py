@@ -42,6 +42,7 @@ from ..agent.compaction import Compactor
 from .conversation import Conversation, active_window
 from .events import EventBus
 from ..agent.harness import Agent
+from ..knowledge.service import KnowledgeService
 from .lease import LEASE_TTL, Lease
 from ..log import log
 
@@ -104,7 +105,8 @@ class Session:
                  archive: Archive | None = None,
                  reasoning_effort: str | None = None,
                  on_turn: Callable[[], None] | None = None,
-                 on_first_turn: Callable[[str, str], None] | None = None) -> None:
+                 on_first_turn: Callable[[str, str], None] | None = None,
+                 knowledge: KnowledgeService | None = None) -> None:
         self.agent = agent
         self.conversation = conversation or Conversation(agent)
         # The harness logs doom-loop trips with the chat id; it does not know
@@ -126,6 +128,14 @@ class Session:
         # to wire both.
         self.archive = (archive if archive is not None
                         else getattr(compactor, "archive", None))
+        # Optional user-global knowledge memory. When present it distils
+        # finished turns/segments on a background thread and never blocks a
+        # turn or compaction; the server wraps the live context for injection.
+        self.knowledge = knowledge
+        self._distilling = False
+        self._knowledge_timer: threading.Timer | None = None
+        self._knowledge_generation = 0
+        self._turns = 0
 
         self._lock = threading.RLock()
         self._idle = threading.Condition(self._lock)
@@ -237,6 +247,7 @@ class Session:
 
     def close(self) -> None:
         """Tell every subscriber the process is going away, then hang up."""
+        self._cancel_knowledge_timer()
         self._shutting_down = True
         self.emit("shutdown",
                   message="server stopped; reopen the page to continue")
@@ -338,6 +349,8 @@ class Session:
             # this turn replaces them (or leaves none).
             self._last_suggest = []
             self._busy = True
+            self._cancel_knowledge_timer()
+            self._turns += 1
             self._turn_seq = self.events.seq
             self._turn_msg_start = len(self.agent.messages)
         if self._on_turn is not None:
@@ -465,10 +478,73 @@ class Session:
                 self._compacting = False
                 self._idle.notify_all()
 
+        # Proactive memory: a quiet timer, not a call during the turn. Every
+        # new turn resets it, so extraction only sees a chat that has stopped.
+        self._schedule_knowledge()
+
         # The chat has an answer to be named after, so ask (off this thread: a
         # naming call must not delay the next turn). Only the first turn does
         # this — a later turn says nothing new about what the chat is for.
         self._name_first_turn(text, kept=kept and stop_reason == "final_answer")
+
+    def _schedule_knowledge(self) -> None:
+        """Reset the idle timer; extraction runs only after the chat goes quiet."""
+        knowledge = self.knowledge
+        if knowledge is None or knowledge.idle_seconds <= 0:
+            return
+        with self._lock:
+            if self._shutting_down:
+                return
+            self._knowledge_generation += 1
+            generation = self._knowledge_generation
+            old = self._knowledge_timer
+            self._knowledge_timer = None
+        if old is not None:
+            old.cancel()
+        timer = threading.Timer(
+            knowledge.idle_seconds, self._run_knowledge_idle, args=(generation,))
+        timer.daemon = True
+        with self._lock:
+            if generation != self._knowledge_generation or self._shutting_down:
+                return
+            self._knowledge_timer = timer
+        timer.start()
+
+    def _cancel_knowledge_timer(self) -> None:
+        with self._lock:
+            self._knowledge_generation += 1
+            timer = self._knowledge_timer
+            self._knowledge_timer = None
+        if timer is not None:
+            timer.cancel()
+
+    def _run_knowledge_idle(self, generation: int) -> None:
+        with self._lock:
+            if generation != self._knowledge_generation or self._shutting_down:
+                return
+            self._knowledge_timer = None
+            if self._busy or self._compacting or self._distilling:
+                return
+            self._distilling = True
+        knowledge = self.knowledge
+
+        def run() -> None:
+            try:
+                knowledge.extract_chat(source="idle")
+            except Exception as exc:  # noqa: BLE001 - memory is best-effort
+                log(f"knowledge: {self._where()} idle extraction failed: "
+                    f"{type(exc).__name__}: {exc}")
+            finally:
+                with self._lock:
+                    self._distilling = False
+
+        threading.Thread(target=run, name="knowledge", daemon=True).start()
+
+    def can_extract_knowledge(self) -> bool:
+        """Could a catch-up worker safely extract this chat now?"""
+        with self._lock:
+            return not (self._shutting_down or self._busy
+                        or self._compacting or self._distilling)
 
     def _name_first_turn(self, question: str, kept: bool) -> None:
         """Give the server the first exchange, once, if a namer is wired.
@@ -794,6 +870,7 @@ class Session:
         return ids
 
     def begin_shutdown(self) -> None:
+        self._cancel_knowledge_timer()
         with self._lock:
             self._shutting_down = True
 

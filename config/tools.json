@@ -227,6 +227,72 @@
         },
         "required": []
       }
+    },
+    {
+      "name": "knowledge_write",
+      "description": "Save a durable fact, preference, decision or lesson to the user's long-term memory so it is available in every future chat. Use when the user says to remember something, states a lasting preference, gives a stable number/date/identifier, or makes a decision. Do not store transient chat details, secrets, passwords or tokens.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["fact", "preference", "decision", "lesson"],
+            "description": "What sort of note this is."
+          },
+          "topic": {
+            "type": "string",
+            "description": "Short label, e.g. 'hardware', 'books', 'git-policy'."
+          },
+          "text": {
+            "type": "string",
+            "description": "One concise sentence with exact numbers, dates, names or identifiers."
+          },
+          "key": {
+            "type": "string",
+            "description": "Optional stable upsert handle such as 'entity.attribute'; reuse it to reinforce or update the same fact."
+          },
+          "value": {
+            "type": "string",
+            "description": "Optional structured value for a number or identifier."
+          },
+          "unit": {
+            "type": "string",
+            "description": "Optional unit for value, e.g. 'GB' or 'months'."
+          },
+          "as_of": {
+            "type": "string",
+            "description": "Optional date or time qualifier for time-bound facts."
+          }
+        },
+        "required": ["kind", "topic", "text"]
+      }
+    },
+    {
+      "name": "search_knowledge",
+      "description": "Search the user's saved long-term knowledge (facts, preferences, decisions, lessons from earlier chats). Use when you need something that may have been established before and is not in the current conversation. Returns matching entries with ids and provenance.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "What to look for, phrased as keywords."
+          },
+          "topic": {
+            "type": "string",
+            "description": "Optional topic filter."
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["fact", "preference", "decision", "lesson"],
+            "description": "Optional kind filter."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Maximum entries to return, 1-20. Default 10."
+          }
+        },
+        "required": ["query"]
+      }
     }
   ]
 }

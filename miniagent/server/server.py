@@ -63,6 +63,11 @@ from ..attachments import (
 from ..attachments.limits import MAX_TEXT_BYTES
 from ..agent.compaction import DEFAULT_CONTEXT_TOKENS, Compactor
 from ..agent.titling import suggest_title
+from ..knowledge.checkpoint import CheckpointStore
+from ..knowledge.prompt import compose_live
+from ..knowledge.service import KnowledgeService
+from ..knowledge.store import KnowledgeStore
+from ..knowledge.tools import bind_knowledge_tools
 from ..config import (
     KNOWN_PROVIDERS,
     PROJECT_ROOT,
@@ -81,6 +86,8 @@ from ..gmail.auth import (
     with_redirect as gmail_with_redirect,
 )
 from ..gmail.manager import GmailManager
+from .knowledge_catchup import KnowledgeCatchup
+from .knowledge_history import read_chat_history
 from ..gmail.service import (
     DEFAULT_INTERVAL as GMAIL_DEFAULT_INTERVAL,
     EmailService,
@@ -2070,6 +2077,29 @@ def main(argv: list[str] | None = None) -> int:
         # only while building a request, where base64 is unavoidable.
         agent.image_data = uploads.data_url
         agent.document_parts = uploads.document_parts
+        # User-global knowledge: the store is shared by every chat of this
+        # user, while the service carries this chat's id for provenance and
+        # binds the two knowledge tools to the current chat's toolbox. The
+        # enabled/inject switches are independent so a user can keep writing
+        # memory without putting it into every prompt.
+        knowledge = None
+        if settings.knowledge.enabled:
+            knowledge = KnowledgeService(
+                KnowledgeStore(userdata.knowledge(user_id)),
+                agent.provider, chat_id, agent,
+                settings=settings.knowledge,
+                history=lambda: read_chat_history(userdata, chat_id),
+                checkpoints=CheckpointStore(userdata.knowledge(user_id)),
+            )
+            bind_knowledge_tools(agent.toolbox, knowledge)
+            if settings.knowledge.inject:
+                base_live = agent.live_context
+
+                def live_with_knowledge():
+                    base = base_live() if base_live is not None else None
+                    return compose_live(base, knowledge.injection())
+
+                agent.live_context = live_with_knowledge
         transcript_store = FileTranscriptStore(userdata.transcripts(user_id))
         conversation = Conversation(agent, chat_id, transcript_store)
         limit, why = context_budget(user_id, agent.provider)
@@ -2117,7 +2147,8 @@ def main(argv: list[str] | None = None) -> int:
                           archive=archive, reasoning_effort=effort,
                           # Use moves the chat to the top of the list.
                           on_turn=lambda: chats_index.touch(user_id, chat_id),
-                          on_first_turn=name_first_chat)
+                          on_first_turn=name_first_chat,
+                          knowledge=knowledge)
         # Keep the bytes the record still names and drop what a previous run
         # left behind. The record is the live window, the newest sealed segment
         # in the transcript file, and every older segment in the archive: an
@@ -2233,6 +2264,27 @@ def main(argv: list[str] | None = None) -> int:
                 push=httpd.push_sender)
     cron.start()
 
+    # Knowledge catch-up is server-owned: it has no chat reply to deliver and
+    # must not run as a cron agent turn. A startup pass covers messages from a
+    # process that stopped before an idle timer fired; the daily pass is the
+    # safety net for chats that never go quiet.
+    catchup = None
+    if (settings.knowledge.enabled
+            and (settings.knowledge.startup_catchup
+                 or settings.knowledge.daily_at)):
+        catchup_factory = subagent_provider_factory(
+            provider=args.provider, model=args.model,
+            base_url=args.base_url, api_key=args.api_key)
+        catchup = KnowledgeCatchup(
+            userdata=userdata,
+            chats_index=chats_index,
+            chats=chats,
+            provider_factory=catchup_factory,
+            settings=settings.knowledge,
+            state_path=runtime.dir / "knowledge-state.json",
+        )
+        catchup.start()
+
     # The email pollers: one thread per connected user, off until a mailbox
     # connects. Each user has their own token, cursor, records, reminders and
     # main-chat notification target.
@@ -2331,6 +2383,8 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         if email_manager is not None:
             email_manager.stop_all()
+        if catchup is not None:
+            catchup.stop()
         cron.stop()
         chats.close()
         httpd.server_close()

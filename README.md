@@ -485,6 +485,54 @@ is always valid to send: no assistant message is left waiting for a tool result
 that never arrived. Nothing is saved mid-turn, so a killed server loses at most
 the turn it was running.
 
+### Durable knowledge (cross-chat memory)
+
+Each user has one knowledge store shared by all their chats:
+`users/<user>/memory/knowledge/`.
+
+```
+knowledge/
+  entries.jsonl      # append-only raw log, one entry per line, never edited
+  index.jsonl        # derived snapshot: active/superseded, counters, last_used
+  hot.md             # small always-injected tier + manually pinned lines
+  checkpoints.json   # per-chat position of the last completed extraction pass
+```
+
+Entries are `fact`, `preference`, `decision` or `lesson`, with a short `text`,
+topic, optional stable `key`/`value`/`unit`/`as_of`, and provenance (`chat_id`,
+`from_seg`/`to_seg`, `source`). `chat_id` records where an entry came from; it
+does not restrict which chat sees it. A repeated observation reinforces an
+entry and a conflicting one supersedes it through a `previous` chain, so the
+raw log stays append-only and `index.jsonl` can be rebuilt from it.
+
+Writes happen two ways: the agent can call `knowledge_write` during a turn, or
+a scheduled pass reads the whole chat (archived segments plus the live
+transcript) from that chat's last successful checkpoint. There is no model call
+during a turn. A pass runs after 5 minutes without a turn, once at server
+startup, and daily at 03:00; the first pass for a chat covers its whole history
+once. A completed pass advances the checkpoint even when it saves nothing, and
+a failed model call leaves it unchanged for the next pass. Compaction has no
+separate knowledge hook: sealed segments are part of the next scheduled read.
+`hot.md` auto-promotes explicit, reinforced or preference/decision entries
+(capped at 1,600 characters); the request's trailing live-context message gets
+those bullets plus a few keyword-matched entries from the store, with the total
+memory block capped at 2 KB. The agent can also call `search_knowledge`.
+
+The schedule is configured under `knowledge` in `config/server.json`; see
+`config/README.md`.
+
+Existing summaries can be distilled once (skipping segments already done):
+
+```bash
+python3 -m miniagent.knowledge backfill --user binzhu
+python3 -m miniagent.knowledge list --user binzhu
+python3 -m miniagent.knowledge rebuild-hot --user binzhu
+```
+
+There are no embeddings: matching is cheap keyword overlap, which is enough at
+this size. Pruning/expiry is not built yet; `updated`, `as_of` and `last_used`
+are stored so it can be added later without migrating entries.
+
 ### Users: one conversation each
 
 The web UI starts at `/login` and asks you to sign in. With no Google client
@@ -495,10 +543,12 @@ cookie, and every request after that acts as that user:
 ```
 users/alice/                 # created on first sign-in; whole tree gitignored
 ├── documents/               # personal files served by /doc
-├── memory/                  # compaction archive (see Auto compaction)
+├── memory/                  # compaction archive + durable knowledge
 │   ├── archive/0001.jsonl   #   one numbered segment per compaction
 │   ├── summaries/0001.md    #   that compaction's summary
-│   └── index.jsonl          #   one line per segment: seq, from, to, messages
+│   ├── index.jsonl          #   one line per segment: seq, from, to, messages
+│   └── knowledge/           #   cross-chat memory (see Durable knowledge)
+│       └── checkpoints.json #     per-chat extraction position
 ├── transcripts/alice.json   # newest segment + live window
 ├── uploads/                 # uploaded files per chat
 ├── chats.json               # this user's chat list

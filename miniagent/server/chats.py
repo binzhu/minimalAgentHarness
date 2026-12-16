@@ -121,6 +121,32 @@ class ChatIndex:
             return [{**entry, "main": entry["id"] == main}
                     for entry in entries]
 
+    def all_live(self) -> list[dict]:
+        """Every live chat across users, adopting legacy transcripts.
+
+        Used by the knowledge catch-up worker. It does not create a chat for a
+        user who has neither a list entry nor a legacy transcript; only users
+        with a real record are returned.
+        """
+        with self._lock:
+            users = set(self._users)
+            try:
+                users.update(folder.name for folder in self.root.iterdir()
+                             if folder.is_dir())
+            except OSError:
+                pass
+            out: list[dict] = []
+            for user_id in sorted(users):
+                entries = self._live(user_id)
+                if not entries and self._has_legacy(user_id):
+                    entries = [self.create(user_id, chat_id=user_id, main=True)]
+                if not entries:
+                    continue
+                main = self._main_id(user_id, entries)
+                out.extend({**entry, "main": entry["id"] == main}
+                           for entry in entries)
+            return out
+
     def get(self, user_id: str, chat_id: str) -> dict | None:
         """One live chat, or `None` — which is also how a deleted one reads."""
         with self._lock:

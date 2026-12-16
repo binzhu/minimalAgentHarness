@@ -62,6 +62,10 @@ class UserData:
         base = self._path(owner) / "memory"
         return base / tail if tail else base
 
+    def knowledge(self, user_id: str) -> Path:
+        """One user-global knowledge store, shared by all their chats."""
+        return self._path(user_id) / "memory" / "knowledge"
+
     def transcripts(self, user_id: str) -> Path:
         return self._path(user_id) / "transcripts"
 

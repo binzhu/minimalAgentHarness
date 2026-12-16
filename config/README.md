@@ -43,6 +43,7 @@ chmod 600 config/server.json
   },
   "google": {},
   "gmail": {},
+  "knowledge": {},
   "tools": {
     "websearch": {},
     "browser": {}
@@ -109,6 +110,25 @@ Mailbox poller settings. It reuses the `google` OAuth client.
 | `user` | Legacy owner of an old single-mailbox token file. Default `operator`. New connections are per signed-in user. |
 | `poll` | Poll interval, for example `5m`. Default every 5 minutes. |
 | `redirect` | Registered Gmail redirect URI, for example `https://host/gmail/google`. |
+
+### `knowledge`
+
+Scheduled knowledge extraction. A chat is read from its archive plus live
+transcript, from the last successful per-chat checkpoint, after it has been idle
+for `idle_minutes`, once at startup, and at `daily_at`. The first run for a chat
+processes its whole history once. No extraction model call runs during a turn.
+
+| Field | Meaning |
+| --- | --- |
+| `enabled` | Master switch for extraction, prompt injection and the knowledge tools. Default `true`. |
+| `inject` | Add the hot/relevant knowledge block to the live context. Default `true`. |
+| `idle_minutes` | Minutes without a turn before that chat is extracted. `0` disables the idle pass. Default `5`. |
+| `startup_catchup` | Scan live chats on server start and process anything after their checkpoints. Default `true`. |
+| `daily_at` | Daily safety-net time in 24-hour `HH:MM`, or `""` to disable it. Default `03:00`. |
+
+Compaction does not run a separate knowledge model call: archived segments are
+part of the next idle, startup or daily pass. A failed model call leaves the
+checkpoint unchanged, so the same messages are retried later.
 
 ### `tools.websearch`
 

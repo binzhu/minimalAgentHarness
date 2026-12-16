@@ -58,7 +58,8 @@ from .worklog import display_path, write_worklog
 # Tools that are declared in config/tools.json but whose implementation depends
 # on machine-local configuration. Declared and absent means "not set up on this
 # machine", not a broken install, so it is skipped rather than fatal.
-OPTIONAL_TOOLS = frozenset({"web_search", "browser", "coding_agent"})
+OPTIONAL_TOOLS = frozenset({"web_search", "browser", "coding_agent",
+                            "knowledge_write", "search_knowledge"})
 
 
 class ToolError(RuntimeError):
@@ -100,6 +101,11 @@ class Toolbox:
     def register(self, tool: Tool) -> Tool:
         if tool.name in self._tools:
             raise ValueError(f"duplicate tool name: {tool.name}")
+        self._tools[tool.name] = tool
+        return tool
+
+    def replace(self, tool: Tool) -> Tool:
+        """Replace a tool with the same name, or add it when absent."""
         self._tools[tool.name] = tool
         return tool
 
