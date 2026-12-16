@@ -73,6 +73,8 @@ from ..knowledge.prompt import compose_live
 from ..knowledge.service import KnowledgeService
 from ..knowledge.store import KnowledgeStore
 from ..knowledge.tools import bind_knowledge_tools
+from ..records.store import RecordStore
+from ..records.tools import bind_record_tools
 from ..config import (
     KNOWN_PROVIDERS,
     PROJECT_ROOT,
@@ -2108,6 +2110,11 @@ def main(argv: list[str] | None = None) -> int:
                     return compose_live(base, knowledge.injection())
 
                 agent.live_context = live_with_knowledge
+        # Dated records live in one SQLite file per user, beside knowledge.
+        # They have no prompt injection; the agent reads them through tools.
+        if settings.records.enabled:
+            bind_record_tools(agent.toolbox,
+                              RecordStore(userdata.records(user_id)))
         transcript_store = FileTranscriptStore(userdata.transcripts(user_id))
         conversation = Conversation(agent, chat_id, transcript_store)
         limit, why = context_budget(user_id, agent.provider)

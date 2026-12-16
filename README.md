@@ -48,6 +48,9 @@ miniagent/
 │   ├── reminders.py #   reminder dates and edits to the cron schedule
 │   ├── triage.py    #   the email triager sub-agent and its JSON outcome
 │   └── service.py   #   the poll loop and the outcome handlers
+├── records/         # dated records per user in one SQLite file
+│   ├── store.py     #   records + entity aliases: records.db (users/<user>/memory/)
+│   └── tools.py     #   save_record and get_records tool bindings
 ├── attachments/     # what a turn may carry besides text
 │   ├── protocol.py  #   what a format is
 │   ├── limits.py    #   byte, page and per-turn caps
@@ -538,6 +541,34 @@ demand). A failed embed call falls back to keyword only. Pruning/expiry is not
 built yet; `updated`, `as_of` and `last_used` are stored so it can be added
 later without migrating entries.
 
+### Dated records (values and events over time)
+
+Lasting facts live in knowledge; values and events that change or repeat live
+in one SQLite file per user: `users/<user>/memory/records.db`.
+
+```
+records.db
+  records    one row per dated value or event: entity, attribute, numeric or
+             text value, unit, date (YYYY-MM-DD), note
+  entities   canonical names with kind, display label and aliases, plus `me`
+```
+
+Two tools read and write it. `save_record` saves a dated record and tells the
+agent which entity matched. It resolves entity names and aliases in code. If a
+phrase matches nothing, it creates nothing and returns the known entity list
+with aliases; the agent picks the right name (or asks the user) and retries,
+and the phrase is saved as an alias. A new entity needs a second call with
+`kind`. `get_records` returns the latest value per attribute, or the history
+newest first with the change between numbers. On a miss it returns the entity
+list.
+
+The database is created on first use and needs no setup. The rule of thumb
+lives in the tool descriptions: stable facts and decisions go to
+`knowledge_write`, changing values and dated events go to `save_record`. The
+scheduled knowledge extractor skips changing values too. The agent has no
+separate prompt text for this. Turn it off with `records.enabled` in
+`config/server.json`.
+
 ### Users: one conversation each
 
 The web UI starts at `/login` and asks you to sign in. With no Google client
@@ -552,8 +583,9 @@ users/alice/                 # created on first sign-in; whole tree gitignored
 │   ├── archive/0001.jsonl   #   one numbered segment per compaction
 │   ├── summaries/0001.md    #   that compaction's summary
 │   ├── index.jsonl          #   one line per segment: seq, from, to, messages
-│   └── knowledge/           #   cross-chat memory (see Durable knowledge)
-│       └── checkpoints.json #     per-chat extraction position
+│   ├── knowledge/           #   cross-chat memory (see Durable knowledge)
+│   │   └── checkpoints.json #     per-chat extraction position
+│   └── records.db           #   SQLite: dated records + entity aliases
 ├── transcripts/alice.json   # newest segment + live window
 ├── uploads/                 # uploaded files per chat
 ├── chats.json               # this user's chat list

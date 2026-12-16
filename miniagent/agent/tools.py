@@ -59,7 +59,8 @@ from .worklog import display_path, write_worklog
 # on machine-local configuration. Declared and absent means "not set up on this
 # machine", not a broken install, so it is skipped rather than fatal.
 OPTIONAL_TOOLS = frozenset({"web_search", "browser", "coding_agent",
-                            "knowledge_write", "search_knowledge"})
+                            "knowledge_write", "search_knowledge",
+                            "save_record", "get_records"})
 
 
 class ToolError(RuntimeError):

@@ -3,7 +3,7 @@
 Layout under `users/<user>/`:
 
     documents/    the user's files, served by /doc
-    memory/       compaction archives per chat, plus email records
+    memory/       compaction archives per chat, records.db, plus email records
     transcripts/  one JSON file per chat
     uploads/      uploaded files per chat
     chats.json    that user's chat list
@@ -65,6 +65,10 @@ class UserData:
     def knowledge(self, user_id: str) -> Path:
         """One user-global knowledge store, shared by all their chats."""
         return self._path(user_id) / "memory" / "knowledge"
+
+    def records(self, user_id: str) -> Path:
+        """One user-global SQLite file of dated records."""
+        return self._path(user_id) / "memory" / "records.db"
 
     def transcripts(self, user_id: str) -> Path:
         return self._path(user_id) / "transcripts"

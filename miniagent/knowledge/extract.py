@@ -22,7 +22,10 @@ INSTRUCTION = (
     "accounts, places; lasting preferences; decisions made; and lessons or "
     "gotchas learned the hard way. Keep exact numbers, dates, units, names, "
     "paths and identifiers. Do not save transient chatter, one-off questions, "
-    "raw tool output, secrets, passwords or tokens, or anything uncertain.\n\n"
+    "raw tool output, secrets, passwords or tokens, or anything uncertain. "
+    "Do not extract values or events that change or repeat over time "
+    "(measurements like weight or height, maintenance done, illness, project "
+    "status); those belong to the records store, not knowledge.\n\n"
     "Reply with a JSON array only (no prose, no code fence). Each item:\n"
     '{"kind": "fact|preference|decision|lesson", "topic": "short-label", '
     '"key": "entity.attribute (optional stable handle)", '

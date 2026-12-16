@@ -111,6 +111,16 @@ Mailbox poller settings. It reuses the `google` OAuth client.
 | `poll` | Poll interval, for example `5m`. Default every 5 minutes. |
 | `redirect` | Registered Gmail redirect URI, for example `https://host/gmail/google`. |
 
+### `records`
+
+Per-user SQLite database of dated values and events (`users/<user>/memory/records.db`),
+read and written by the `save_record` and `get_records` tools. There is no
+prompt injection and no scheduled model call.
+
+| Field | Meaning |
+| --- | --- |
+| `enabled` | Bind the two record tools to each chat. Default `true`. |
+
 ### `knowledge`
 
 Scheduled knowledge extraction. A chat is read from its archive plus live

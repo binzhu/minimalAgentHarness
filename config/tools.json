@@ -230,13 +230,18 @@
     },
     {
       "name": "knowledge_write",
-      "description": "Save a durable fact, preference, decision or lesson to the user's long-term memory so it is available in every future chat. Use when the user says to remember something, states a lasting preference, gives a stable number/date/identifier, or makes a decision. Do not store transient chat details, secrets, passwords or tokens.",
+      "description": "Save a durable fact, preference, decision or lesson to the user's long-term memory so it is available in every future chat. Use for lasting things that do not change over time: names, identifiers, addresses, policies, preferences and choices. For values or events that change or repeat over time (weight, maintenance dates, illness, project status) use save_record instead. Do not store transient chat details, secrets, passwords or tokens.",
       "parameters": {
         "type": "object",
         "properties": {
           "kind": {
             "type": "string",
-            "enum": ["fact", "preference", "decision", "lesson"],
+            "enum": [
+              "fact",
+              "preference",
+              "decision",
+              "lesson"
+            ],
             "description": "What sort of note this is."
           },
           "topic": {
@@ -264,7 +269,94 @@
             "description": "Optional date or time qualifier for time-bound facts."
           }
         },
-        "required": ["kind", "topic", "text"]
+        "required": [
+          "kind",
+          "topic",
+          "text"
+        ]
+      }
+    },
+    {
+      "name": "save_record",
+      "description": "Save a dated record for one entity: a measurement, maintenance date, illness, project status and so on. Use this whenever the user states something that changes or repeats over time or happened on a date, even if they did not ask you to save it. Do not save these with knowledge_write. The tool matches entity names and aliases; if it cannot match, it returns the known entity list so you can pick the right one or ask the user.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "entity": {
+            "type": "string",
+            "description": "Entity name or the phrase the user said, e.g. 'me', 'the Tundra', 'my truck', 'person.first_son'. Aliases are matched."
+          },
+          "attribute": {
+            "type": "string",
+            "description": "What was measured or happened, lowercase, e.g. 'weight', 'oil_change', 'illness', 'project_status'."
+          },
+          "value": {
+            "type": "string",
+            "description": "The number or short text. A number is kept for trends and changes; text for events."
+          },
+          "unit": {
+            "type": "string",
+            "description": "Optional unit, e.g. 'lb', 'cm', 'days'."
+          },
+          "date": {
+            "type": "string",
+            "description": "Date the value is true for, YYYY-MM-DD. Omit for today."
+          },
+          "note": {
+            "type": "string",
+            "description": "Optional short note with details."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "person",
+              "vehicle",
+              "device",
+              "property",
+              "place",
+              "item",
+              "other"
+            ],
+            "description": "Only to create a new entity after the tool returned the known entity list: its kind, e.g. 'vehicle' makes vehicle.tundra."
+          },
+          "alias": {
+            "type": "string",
+            "description": "Optional: the user's phrase to save as an alias for this entity, e.g. 'my truck'. Pass it when you retry with a known entity name after a no-match reply."
+          }
+        },
+        "required": [
+          "entity",
+          "attribute",
+          "value"
+        ]
+      }
+    },
+    {
+      "name": "get_records",
+      "description": "Read saved records for one entity from the user's tracking database: the latest value per attribute, or the full history newest first. Use when the user asks about past measurements, maintenance, illness, project status and so on, or before saving a new value. If the entity is unknown, it returns the known entities with their aliases so you can match the user's words.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "entity": {
+            "type": "string",
+            "description": "Entity name or phrase from the user, e.g. 'me', 'the Tundra', 'my truck'. Aliases are matched."
+          },
+          "attribute": {
+            "type": "string",
+            "description": "Optional attribute filter, e.g. 'weight' or 'oil_change'."
+          },
+          "history": {
+            "type": "boolean",
+            "description": "true returns all records newest first with changes; false returns the latest value per attribute. Default false."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Maximum records in history mode, 1-50. Default 10."
+          }
+        },
+        "required": [
+          "entity"
+        ]
       }
     },
     {
@@ -283,7 +375,12 @@
           },
           "kind": {
             "type": "string",
-            "enum": ["fact", "preference", "decision", "lesson"],
+            "enum": [
+              "fact",
+              "preference",
+              "decision",
+              "lesson"
+            ],
             "description": "Optional kind filter."
           },
           "limit": {
@@ -291,7 +388,9 @@
             "description": "Maximum entries to return, 1-20. Default 10."
           }
         },
-        "required": ["query"]
+        "required": [
+          "query"
+        ]
       }
     }
   ]

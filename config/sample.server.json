@@ -37,6 +37,7 @@
     "poll": "5m",
     "redirect": null
   },
+  "records": {},
   "knowledge": {
     "enabled": true,
     "inject": true,

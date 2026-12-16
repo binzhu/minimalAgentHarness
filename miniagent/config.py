@@ -147,6 +147,13 @@ class KnowledgeSettings:
 
 
 @dataclass(frozen=True)
+class RecordsSettings:
+    """Per-user records database (save_record / get_records tools)."""
+
+    enabled: bool = True
+
+
+@dataclass(frozen=True)
 class ToolsSettings:
     """The `tools` blocks from config/server.json, still unparsed.
 
@@ -173,6 +180,7 @@ class ServerConfig:
     google: GoogleSettings = field(default_factory=GoogleSettings)
     gmail: GmailSettings = field(default_factory=GmailSettings)
     knowledge: KnowledgeSettings = field(default_factory=KnowledgeSettings)
+    records: RecordsSettings = field(default_factory=RecordsSettings)
     tools: ToolsSettings = field(default_factory=ToolsSettings)
 
     def provider_settings(self, name: str | None = None) -> ProviderSettings:
@@ -238,10 +246,12 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
     if embed.enabled and not (embed.base_url and embed.model):
         raise ConfigError(
             f"{target}: knowledge.embed needs base_url and model when enabled")
+    records_block = _settings_section(raw, "records", target, ("enabled",))
     tools_block = _settings_section(raw, "tools", target,
                                     ("websearch", "browser"))
     _reject_unknown(
-        raw, ("server", "provider", "google", "gmail", "knowledge", "tools"),
+        raw, ("server", "provider", "google", "gmail", "knowledge",
+              "records", "tools"),
         target)
 
     # Every provider block stays in the file, credentials included; only
@@ -316,6 +326,10 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
                                     target, "03:00"),
             extract=extract,
             embed=embed,
+        ),
+        records=RecordsSettings(
+            enabled=_bool_setting(records_block, "enabled", "records",
+                                  target, True),
         ),
         tools=ToolsSettings(
             websearch=_optional_object(tools_block, "websearch", "tools",
