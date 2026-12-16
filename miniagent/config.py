@@ -110,6 +110,25 @@ class EmbedSettings:
 
 
 @dataclass(frozen=True)
+class ExtractSettings:
+    """Optional separate chat model for knowledge extraction.
+
+    `provider` names a provider block to take defaults from; `base_url`,
+    `model` and `api_key` override that block. With all four fields empty,
+    extraction reuses the main chat provider.
+    """
+
+    provider: str | None = None
+    base_url: str | None = None
+    model: str | None = None
+    api_key: str | None = None
+
+    @property
+    def configured(self) -> bool:
+        return any((self.provider, self.base_url, self.model, self.api_key))
+
+
+@dataclass(frozen=True)
 class KnowledgeSettings:
     """Scheduled knowledge extraction and prompt injection.
 
@@ -123,6 +142,7 @@ class KnowledgeSettings:
     idle_minutes: int = 5
     startup_catchup: bool = True
     daily_at: str = "03:00"
+    extract: ExtractSettings = field(default_factory=ExtractSettings)
     embed: EmbedSettings = field(default_factory=EmbedSettings)
 
 
@@ -189,7 +209,21 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
     knowledge_block = _settings_section(
         raw, "knowledge", target,
         ("enabled", "inject", "idle_minutes", "startup_catchup", "daily_at",
-         "embed"))
+         "extract", "embed"))
+    extract_block = _settings_section(
+        knowledge_block, "extract", target,
+        ("provider", "base_url", "model", "api_key"))
+    extract_provider = _optional_str(extract_block, "provider",
+                                     "knowledge.extract", target)
+    extract = ExtractSettings(
+        provider=extract_provider,
+        base_url=_optional_str(extract_block, "base_url",
+                               "knowledge.extract", target),
+        model=_optional_str(extract_block, "model", "knowledge.extract",
+                            target),
+        api_key=_optional_str(extract_block, "api_key", "knowledge.extract",
+                              target),
+    )
     embed_block = _settings_section(knowledge_block, "embed", target,
                                     ("enabled", "base_url", "model", "api_key"))
     embed = EmbedSettings(
@@ -236,6 +270,15 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
         if main_provider not in providers:
             raise ConfigError(
                 f"{target}: no provider.{main_provider} block to configure it")
+    if extract.provider is not None:
+        if extract.provider not in KNOWN_PROVIDERS:
+            raise ConfigError(
+                f"{target}: unknown knowledge.extract.provider "
+                f"{extract.provider!r}. Known: {', '.join(KNOWN_PROVIDERS)}")
+        if extract.provider not in providers:
+            raise ConfigError(
+                f"{target}: no provider.{extract.provider} block to configure "
+                f"knowledge.extract")
 
     return ServerConfig(
         server=ServerSettings(
@@ -271,6 +314,7 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
                 knowledge_block, "startup_catchup", "knowledge", target, True),
             daily_at=_clock_setting(knowledge_block, "daily_at", "knowledge",
                                     target, "03:00"),
+            extract=extract,
             embed=embed,
         ),
         tools=ToolsSettings(

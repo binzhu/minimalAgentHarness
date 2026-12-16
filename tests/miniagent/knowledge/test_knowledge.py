@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from miniagent.agent.archive import Archive
+from miniagent.agent.app import extract_provider_factory
 from miniagent.config import (
     ConfigError, EmbedSettings, KnowledgeSettings, load_server_config,
 )
@@ -518,6 +519,40 @@ class ConfigTests(unittest.TestCase):
         for block in ({"idle_minutes": True}, {"daily_at": "3am"},
                       {"enabled": "yes"}):
             path.write_text(json.dumps({"knowledge": block}),
+                            encoding="utf-8")
+            with self.assertRaises(ConfigError):
+                load_server_config(path)
+
+    def test_extract_provider_config(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "server.json"
+        path.write_text(json.dumps({
+            "provider": {
+                "main": "strata",
+                "strata": {"base_url": "http://main/v1",
+                           "model": "big"},
+                "ollama": {"base_url": "http://small:11434/v1",
+                           "model": "small"},
+            },
+            "knowledge": {"extract": {
+                "provider": "ollama", "model": "tiny"}},
+        }), encoding="utf-8")
+        config = load_server_config(path)
+        self.assertTrue(config.knowledge.extract.configured)
+        provider = extract_provider_factory(config)()
+        self.assertEqual(provider.base_url, "http://small:11434/v1")
+        self.assertEqual(provider.model, "tiny")
+        self.assertFalse(provider.stream)
+
+        path.write_text(json.dumps({"knowledge": {"extract": {}}}),
+                        encoding="utf-8")
+        self.assertFalse(load_server_config(path).knowledge.extract.configured)
+
+        for extract in ({"provider": "nope"},
+                        {"provider": "opencode"},
+                        {"bogus": 1}):
+            path.write_text(json.dumps({"knowledge": {"extract": extract}}),
                             encoding="utf-8")
             with self.assertRaises(ConfigError):
                 load_server_config(path)

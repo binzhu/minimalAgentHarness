@@ -49,7 +49,12 @@ from typing import Callable
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from . import oauth
-from ..agent.app import BuiltAgent, build_agent, subagent_provider_factory
+from ..agent.app import (
+    BuiltAgent,
+    build_agent,
+    extract_provider_factory,
+    subagent_provider_factory,
+)
 from .chats import ChatIndex, MAX_TITLE, owner_of
 from ..agent.archive import Archive
 from ..attachments import (
@@ -1999,6 +2004,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     try:
         built = build_agent(**agent_kwargs)
+        extract_factory = extract_provider_factory(
+            settings, provider=args.provider, model=args.model,
+            base_url=args.base_url, api_key=args.api_key)
         # The scheduler's agent, and only the scheduler's: its own profile
         # (`agents/cron/agent.json`), because a job is one instruction to carry
         # out and the chat persona gets in the way of that. Same provider, no
@@ -2086,7 +2094,7 @@ def main(argv: list[str] | None = None) -> int:
         if settings.knowledge.enabled:
             knowledge = KnowledgeService(
                 KnowledgeStore(userdata.knowledge(user_id)),
-                agent.provider, chat_id, agent,
+                extract_factory(), chat_id, agent,
                 settings=settings.knowledge,
                 history=lambda: read_chat_history(userdata, chat_id),
                 checkpoints=CheckpointStore(userdata.knowledge(user_id)),
@@ -2272,14 +2280,11 @@ def main(argv: list[str] | None = None) -> int:
     if (settings.knowledge.enabled
             and (settings.knowledge.startup_catchup
                  or settings.knowledge.daily_at)):
-        catchup_factory = subagent_provider_factory(
-            provider=args.provider, model=args.model,
-            base_url=args.base_url, api_key=args.api_key)
         catchup = KnowledgeCatchup(
             userdata=userdata,
             chats_index=chats_index,
             chats=chats,
-            provider_factory=catchup_factory,
+            provider_factory=extract_factory,
             settings=settings.knowledge,
             state_path=runtime.dir / "knowledge-state.json",
         )

@@ -171,6 +171,45 @@ def subagent_provider_factory(
     return make
 
 
+def extract_provider_factory(
+    config: ServerConfig | None = None, *,
+    provider: str | None = None,
+    model: str | None = None,
+    base_url: str | None = None,
+    api_key: str | None = None,
+) -> Callable[[], OpenAICompatibleProvider]:
+    """A factory for the model that runs knowledge extraction.
+
+    `knowledge.extract` in config/server.json wins when any of its fields is
+    set; unset fields come from the provider block it names. With no extract
+    block, the main provider is used with the same explicit overrides as the
+    chat (the server's CLI flags pass theirs here).
+    """
+    config = config or load_server_config()
+    extract = config.knowledge.extract
+    main_provider = provider or config.main_provider or "ollama"
+    if extract.configured:
+        chosen = extract.provider or main_provider
+        block = config.provider_settings(chosen)
+        resolved_base, resolved_model, resolved_key = _connect(
+            chosen,
+            extract.model or block.model,
+            extract.base_url or block.base_url,
+            extract.api_key or block.api_key,
+            config,
+        )
+    else:
+        resolved_base, resolved_model, resolved_key = _connect(
+            main_provider, model, base_url, api_key, config)
+
+    def make() -> OpenAICompatibleProvider:
+        return OpenAICompatibleProvider(
+            model=resolved_model, api_key=resolved_key,
+            base_url=resolved_base, stream=False)
+
+    return make
+
+
 def _connect(provider: str, model: str | None, base_url: str | None,
              api_key: str | None,
              config: ServerConfig) -> tuple[str, str, str | None]:

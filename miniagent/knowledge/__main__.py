@@ -13,7 +13,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from ..agent.app import subagent_provider_factory
+from ..agent.app import extract_provider_factory, subagent_provider_factory
 from ..config import USERS_DATA_ROOT, ConfigError, load_server_config
 from .embed import EmbeddingClient
 from .service import backfill
@@ -73,9 +73,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "backfill":
             user_dir = _user_dir(args.user)
             config = load_server_config()
-            chosen = args.provider or config.main_provider or "ollama"
-            factory = subagent_provider_factory(
-                provider=chosen, model=args.model, base_url=args.base_url)
+            if args.provider or args.model or args.base_url:
+                chosen = args.provider or config.main_provider or "ollama"
+                factory = subagent_provider_factory(
+                    provider=chosen, model=args.model, base_url=args.base_url)
+            else:
+                factory = extract_provider_factory(config)
             stats = backfill(user_dir, args.user, factory(),
                              max_entries=args.max_entries,
                              settings=config.knowledge)

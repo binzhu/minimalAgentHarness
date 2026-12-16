@@ -130,6 +130,17 @@ Compaction does not run a separate knowledge model call: archived segments are
 part of the next idle, startup or daily pass. A failed model call leaves the
 checkpoint unchanged, so the same messages are retried later.
 
+`knowledge.extract` points extraction at a separate chat model provider, so
+background distillation does not share the main chat model. Every field is
+optional; an absent or empty block reuses the main chat provider.
+
+| Field | Meaning |
+| --- | --- |
+| `provider` | Provider block name for defaults: `ollama`, `openai`, `strata` or `opencode`. Default: the main provider. |
+| `base_url` | OpenAI-compatible endpoint. Default: from that provider block (`knowledge.extract.provider` or the main provider). |
+| `model` | Model name. Default: from that provider block. |
+| `api_key` | Optional bearer value. Default: from that provider block. |
+
 `knowledge.embed` adds an optional embedding layer for ranking. Entries stay
 the source of truth; the vectors are a derived cache in
 `users/<user>/memory/knowledge/vectors.jsonl` that can be deleted and rebuilt.

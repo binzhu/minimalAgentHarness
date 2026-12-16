@@ -43,6 +43,12 @@
     "idle_minutes": 5,
     "startup_catchup": true,
     "daily_at": "03:00",
+    "extract": {
+      "provider": null,
+      "base_url": null,
+      "model": null,
+      "api_key": null
+    },
     "embed": {
       "enabled": false,
       "base_url": "http://localhost:11434/v1",
