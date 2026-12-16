@@ -18,7 +18,8 @@ Last updated: 2026-12-15
     events, lease, oauth. `python -m miniagent.server` works.
   - `miniagent/knowledge/` — user-global durable knowledge: append-only
     entries, derived index, capped hot tier, tools, per-chat checkpoints,
-    scheduled whole-chat extraction, backfill CLI.
+    scheduled whole-chat extraction, optional embeddings (derived vector
+    cache, hybrid ranking), backfill CLI.
   - `tools/` — `browser/` (custom CDP engine + optional browser-use
     adapter) and `websearch/` (searxng, serpapi, serper, context.dev).
   - `agents/<name>/` — per-agent prompt folders: `system_prompt.md`,
@@ -87,4 +88,6 @@ Last updated: 2026-12-15
 | 2026-12-14 | Multi-chat per user: `chats.py` index, `?chat=` on every route, drawer (`chatlist.js`) | `statusUpdate/2026-12-14T16-45-multi-chat-per-user.md` |
 | 2026-12-15 | Memory knowledge distillation: user-global store, hot tier, write/search tools, backfill CLI | `statusUpdate/2026-12-15T19-18-memory-knowledge-distillation-design.md`, `statusUpdate/2026-12-15T19-21-knowledge-distillation-shipped.md` |
 | 2026-12-15 | Knowledge scheduling: per-chat checkpoints, 5-minute idle extraction, startup catch-up, daily 03:00 safety net; compaction distiller removed | `statusUpdate/2026-12-15T20-45-knowledge-scheduling-shipped.md` |
+| 2026-12-15 | Knowledge embeddings: optional unraid Ollama embeddings, derived vector cache, hybrid keyword+meaning ranking with keyword fallback | `statusUpdate/2026-12-15T21-20-knowledge-embeddings-shipped.md` |
+| 2026-12-15 | Knowledge embedding model switched nomic-embed-text → embeddinggemma; SEMANTIC_MIN 0.55 → 0.40; vectors rebuilt | `statusUpdate/2026-12-15T21-39-knowledge-embeddinggemma.md` |
 

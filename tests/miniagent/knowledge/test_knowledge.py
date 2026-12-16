@@ -9,13 +9,19 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from miniagent.agent.archive import Archive
-from miniagent.config import ConfigError, KnowledgeSettings, load_server_config
+from miniagent.config import (
+    ConfigError, EmbedSettings, KnowledgeSettings, load_server_config,
+)
 from miniagent.knowledge.checkpoint import CheckpointStore
+from miniagent.knowledge.embed import EmbeddingClient, EmbedError, cosine
 from miniagent.knowledge.extract import parse_candidates, should_extract
 from miniagent.knowledge.history import batches, message_key, messages_after
-from miniagent.knowledge.prompt import build_injection, compose_live, rank
+from miniagent.knowledge.prompt import (
+    build_injection, compose_live, hybrid_rank, rank,
+)
 from miniagent.knowledge.service import KnowledgeService, backfill
 from miniagent.knowledge.store import HOT_MAX_CHARS, KnowledgeStore
+from miniagent.knowledge.vectors import VectorStore
 from miniagent.server.conversation import FileTranscriptStore
 from miniagent.server.knowledge_catchup import KnowledgeCatchup
 from miniagent.server.knowledge_history import read_chat_history
@@ -419,6 +425,78 @@ class CatchupTests(unittest.TestCase):
         provider.calls.clear()
         worker._catch_up("daily")
         self.assertEqual(provider.calls, [])
+
+
+class EmbedTests(unittest.TestCase):
+    def test_cosine_and_hybrid_rank(self):
+        self.assertAlmostEqual(cosine([1.0, 0.0], [1.0, 0.0]), 1.0)
+        self.assertAlmostEqual(cosine([1.0, 0.0], [0.0, 1.0]), 0.0)
+        entries = [
+            {"id": "k-1", "active": True, "topic": "hardware",
+             "text": "Graphics card has 16 GB VRAM."},
+            {"id": "k-2", "active": True, "topic": "family",
+             "text": "User has a wife and a son."},
+        ]
+        # Semantic-only match clears the threshold; a weak one does not.
+        hits = hybrid_rank(entries, "gpu", {"k-2": 0.8}, limit=2)
+        self.assertEqual([entry["id"] for entry in hits], ["k-2"])
+        weak = hybrid_rank(entries, "gpu", {"k-2": 0.3}, limit=2)
+        self.assertEqual(weak, [])
+        self.assertEqual(hybrid_rank(entries, "", {}, limit=2), [])
+
+    def test_vector_cache_embeds_missing_and_handles_failure(self):
+        class FakeClient:
+            model = "fake"
+            calls = 0
+
+            def embed(self, texts):
+                FakeClient.calls += 1
+                return [[1.0 if "gpu" in text.lower() else 0.0, 1.0]
+                        for text in texts]
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name) / "knowledge"
+        store = KnowledgeStore(root)
+        store.write("fact", "User's GPU is an RX 6800.", topic="hardware")
+        store.write("fact", "User has a wife.", topic="family")
+        vectors = VectorStore(root)
+        client = FakeClient()
+        cache = vectors.ensure(store.entries(), client)
+        self.assertEqual(len(cache), 2)
+        self.assertEqual(FakeClient.calls, 1)
+        vectors.ensure(store.entries(), client)
+        self.assertEqual(FakeClient.calls, 1)  # cached, no second call
+
+        class BrokenClient:
+            model = "fake"
+
+            def embed(self, texts):
+                raise EmbedError("down")
+
+        store.write("fact", "New entry after breakage.", topic="misc")
+        cache = vectors.ensure(store.entries(), BrokenClient())
+        self.assertEqual(len(cache), 2)  # old vectors kept, keyword fallback
+
+    def test_embed_config_validation(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "server.json"
+        path.write_text(json.dumps({"knowledge": {"embed": {
+            "enabled": True, "base_url": "http://host:11434/v1",
+            "model": "nomic-embed-text"}}}), encoding="utf-8")
+        settings = load_server_config(path).knowledge
+        self.assertTrue(settings.embed.enabled)
+        self.assertEqual(settings.embed.model, "nomic-embed-text")
+        self.assertIsInstance(EmbedSettings(), EmbedSettings)
+
+        for block in ({"embed": {"enabled": True}},
+                      {"embed": {"enabled": "yes"}},
+                      {"embed": {"bogus": 1}}):
+            path.write_text(json.dumps({"knowledge": block}),
+                            encoding="utf-8")
+            with self.assertRaises(ConfigError):
+                load_server_config(path)
 
 
 class ConfigTests(unittest.TestCase):

@@ -16,10 +16,12 @@ from typing import Any, Callable
 from ..config import KnowledgeSettings
 from ..log import log
 from .checkpoint import CheckpointStore
+from .embed import EmbeddingClient
 from .extract import extract, render_messages
 from .history import batches, messages_after
-from .prompt import build_injection, rank
+from .prompt import build_injection, hybrid_rank, rank
 from .store import KINDS, KnowledgeStore
+from .vectors import VectorStore
 
 _SUMMARY_FILE = re.compile(r"^(\d{4})\.md$")
 
@@ -47,6 +49,15 @@ class KnowledgeService:
         self.history = history
         self.checkpoints = checkpoints or CheckpointStore(store.root)
         self._flush_lock = _flush_lock(store.root, self.chat_id)
+        embed = getattr(self.settings, "embed", None)
+        self.embedder: EmbeddingClient | None = None
+        if (embed is not None and getattr(embed, "enabled", False)
+                and getattr(embed, "base_url", None)
+                and getattr(embed, "model", None)):
+            self.embedder = EmbeddingClient(
+                embed.base_url, embed.model,
+                api_key=getattr(embed, "api_key", None))
+        self.vectors = VectorStore(store.root) if self.embedder is not None else None
 
     @property
     def idle_seconds(self) -> float:
@@ -153,10 +164,31 @@ class KnowledgeService:
                 continue
             applied.append({"entry": entry, "action": action})
         if applied:
+            self._refresh_vectors()
             log(f"knowledge: {chat_id} {source} wrote "
                 f"{len(applied)} entr{'y' if len(applied) == 1 else 'ies'}: "
                 + ", ".join(item["entry"]["id"] for item in applied))
         return applied
+
+    def _refresh_vectors(self) -> None:
+        """Embed any active entry that has no current vector (best effort)."""
+        if self.embedder is None or self.vectors is None:
+            return
+        try:
+            self.vectors.ensure(self.store.entries(), self.embedder)
+        except Exception as exc:  # noqa: BLE001 - keyword fallback handles it
+            log(f"knowledge: vector refresh failed "
+                f"({type(exc).__name__}: {exc})")
+
+    def _similarities(self, entries: list[dict], query: str) -> dict[str, float]:
+        if self.embedder is None or self.vectors is None or not query:
+            return {}
+        try:
+            return self.vectors.similarities(entries, query, self.embedder)
+        except Exception as exc:  # noqa: BLE001 - keyword fallback handles it
+            log(f"knowledge: similarity lookup failed "
+                f"({type(exc).__name__}: {exc})")
+            return {}
 
     # -- tool methods -------------------------------------------------------- #
 
@@ -169,6 +201,7 @@ class KnowledgeService:
             unit=unit, as_of=as_of, chat_id=self.chat_id,
             from_seg=None, to_seg=None, source="tool", explicit=True,
         )
+        self._refresh_vectors()
         return (f"{action}: [{entry['id']}] ({entry['kind']} / {entry['topic']}) "
                 f"{entry['text']}")
 
@@ -186,8 +219,20 @@ class KnowledgeService:
         except (TypeError, ValueError):
             raise ValueError(f"limit must be a number, got {limit!r}") from None
         wanted = max(1, min(wanted, 20))
-        entries = self.store.search(text, topic=topic, kind=kind or None,
-                                    limit=wanted)
+        if self.embedder is not None:
+            topic_value = str(topic).strip().lower() if topic else None
+            candidates = [
+                dict(entry) for entry in self.store.entries()
+                if (topic_value is None
+                    or str(entry.get("topic", "")).lower() == topic_value)
+                and (kind is None or entry.get("kind") == kind)
+            ]
+            entries = hybrid_rank(candidates, text,
+                                  self._similarities(candidates, text),
+                                  limit=wanted)
+        else:
+            entries = self.store.search(text, topic=topic, kind=kind or None,
+                                        limit=wanted)
         if not entries:
             return "No matching knowledge entries."
         self.store.record_use(entry["id"] for entry in entries)
@@ -223,8 +268,13 @@ class KnowledgeService:
             return None
         try:
             hot = self.store.hot_lines()
+            entries = self.store.entries()
             query = self._query()
-            relevant = rank(self.store.entries(), query, limit=4) if query else []
+            if self.embedder is not None:
+                relevant = hybrid_rank(
+                    entries, query, self._similarities(entries, query), limit=4)
+            else:
+                relevant = rank(entries, query, limit=4) if query else []
             return build_injection(hot, relevant)
         except Exception as exc:  # noqa: BLE001 - fall back to no memory
             log(f"knowledge: injection failed ({type(exc).__name__}: {exc})")
@@ -256,7 +306,8 @@ class KnowledgeService:
 
 
 def backfill(user_dir: Path | str, user_id: str, provider: Any, *,
-             max_entries: int = 5) -> dict:
+             max_entries: int = 5,
+             settings: KnowledgeSettings | None = None) -> dict:
     """Distil every not-yet-backfilled summary file under one user's memory.
 
     Summaries live in `memory/summaries/` (legacy chat, chat id = user) and
@@ -265,7 +316,7 @@ def backfill(user_dir: Path | str, user_id: str, provider: Any, *,
     """
     memory = Path(user_dir) / "memory"
     store = KnowledgeStore(memory / "knowledge")
-    service = KnowledgeService(store, provider, user_id)
+    service = KnowledgeService(store, provider, user_id, settings=settings)
     seen = {
         (entry.get("chat_id"), entry.get("from_seg"))
         for entry in store.entries(active_only=False)

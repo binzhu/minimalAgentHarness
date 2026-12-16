@@ -496,6 +496,7 @@ knowledge/
   index.jsonl        # derived snapshot: active/superseded, counters, last_used
   hot.md             # small always-injected tier + manually pinned lines
   checkpoints.json   # per-chat position of the last completed extraction pass
+  vectors.jsonl      # derived embedding cache (only when knowledge.embed is on)
 ```
 
 Entries are `fact`, `preference`, `decision` or `lesson`, with a short `text`,
@@ -527,11 +528,15 @@ Existing summaries can be distilled once (skipping segments already done):
 python3 -m miniagent.knowledge backfill --user binzhu
 python3 -m miniagent.knowledge list --user binzhu
 python3 -m miniagent.knowledge rebuild-hot --user binzhu
+python3 -m miniagent.knowledge embed --user binzhu
 ```
 
-There are no embeddings: matching is cheap keyword overlap, which is enough at
-this size. Pruning/expiry is not built yet; `updated`, `as_of` and `last_used`
-are stored so it can be added later without migrating entries.
+Matching is keyword overlap plus, when `knowledge.embed` is enabled in
+`config/server.json`, meaning similarity from an embeddings endpoint (one call
+per new entry and per query; the derived `vectors.jsonl` cache is rebuilt on
+demand). A failed embed call falls back to keyword only. Pruning/expiry is not
+built yet; `updated`, `as_of` and `last_used` are stored so it can be added
+later without migrating entries.
 
 ### Users: one conversation each
 

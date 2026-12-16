@@ -130,6 +130,22 @@ Compaction does not run a separate knowledge model call: archived segments are
 part of the next idle, startup or daily pass. A failed model call leaves the
 checkpoint unchanged, so the same messages are retried later.
 
+`knowledge.embed` adds an optional embedding layer for ranking. Entries stay
+the source of truth; the vectors are a derived cache in
+`users/<user>/memory/knowledge/vectors.jsonl` that can be deleted and rebuilt.
+Search and injection become keyword plus meaning; if the endpoint fails, they
+fall back to keyword only.
+
+| Field | Meaning |
+| --- | --- |
+| `enabled` | Turn semantic ranking on. Default `false`. |
+| `base_url` | OpenAI-compatible endpoint; an Ollama server uses `http://host:11434/v1`. |
+| `model` | Embedding model name, e.g. `embeddinggemma`. |
+| `api_key` | Optional bearer value; defaults to `ollama`. |
+
+When `enabled` is true, both `base_url` and `model` are required, or startup
+fails with a `ConfigError`.
+
 ### `tools.websearch`
 
 Web search provider selection. Every provider block stays enabled, credentials

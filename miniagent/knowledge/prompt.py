@@ -13,6 +13,12 @@ import re
 HEADER = ("[memory — durable notes about the user, kept across chats; use them "
           "when relevant, do not recite them unless asked]")
 MAX_INJECT_CHARS = 2048
+# Semantic matches below this cosine score are noise, not a hint.
+# Tuned for embeddinggemma on short notes: related pairs score ~0.38-0.60,
+# unrelated text ~0.30-0.35.
+SEMANTIC_MIN = 0.40
+# How much a cosine point is worth against one keyword match.
+SEMANTIC_WEIGHT = 2.0
 
 _TOKEN = re.compile(r"[a-z0-9]+")
 _ID_IN_LINE = re.compile(r"\[(k-\d+)\]")
@@ -23,12 +29,12 @@ def tokens(text: str) -> set[str]:
             if len(token) >= 2 or token.isdigit()}
 
 
-def rank(entries: list[dict], query: str | None, limit: int = 4) -> list[dict]:
-    """Best keyword matches for a query, active entries only (caller filters)."""
+def keyword_scores(entries: list[dict], query: str | None) -> dict[str, float]:
+    """Keyword score per active entry id; no entry when no word overlaps."""
     terms = tokens(query or "")
-    if not terms or limit <= 0:
-        return []
-    scored: list[tuple[float, dict]] = []
+    if not terms:
+        return {}
+    scores: dict[str, float] = {}
     for entry in entries:
         if not entry.get("active", True):
             continue
@@ -44,6 +50,51 @@ def rank(entries: list[dict], query: str | None, limit: int = 4) -> list[dict]:
                 score += 1.0
             elif term in meta_tokens:
                 score += 2.0
+        entry_id = str(entry.get("id") or "")
+        if entry_id:
+            scores[entry_id] = score
+    return scores
+
+
+def rank(entries: list[dict], query: str | None, limit: int = 4) -> list[dict]:
+    """Best keyword matches for a query, active entries only (caller filters)."""
+    if limit <= 0:
+        return []
+    scores = keyword_scores(entries, query)
+    if not scores:
+        return []
+    scored = [(scores[entry_id], entry) for entry in entries
+              if entry.get("active", True)
+              and (entry_id := str(entry.get("id") or "")) in scores]
+    scored.sort(key=lambda pair: (pair[0], pair[1].get("updated") or "",
+                                  pair[1].get("id") or ""), reverse=True)
+    return [entry for _, entry in scored[:limit]]
+
+
+def hybrid_rank(entries: list[dict], query: str | None,
+                similarities: dict[str, float] | None = None,
+                limit: int = 4, *,
+                min_similarity: float = SEMANTIC_MIN,
+                weight: float = SEMANTIC_WEIGHT) -> list[dict]:
+    """Keyword plus meaning: an entry can match by words or by closeness.
+
+    A semantic-only match needs `min_similarity` so weak neighbours do not
+    fill the slots. Without `similarities` this is exactly `rank`.
+    """
+    if limit <= 0:
+        return []
+    keyword = keyword_scores(entries, query)
+    semantic = similarities or {}
+    scored: list[tuple[float, dict]] = []
+    for entry in entries:
+        if not entry.get("active", True):
+            continue
+        entry_id = str(entry.get("id") or "")
+        words = keyword.get(entry_id, 0.0)
+        closeness = float(semantic.get(entry_id, 0.0) or 0.0)
+        if not words and closeness < min_similarity:
+            continue
+        score = words + (weight * closeness if closeness > 0 else 0.0)
         scored.append((score, entry))
     scored.sort(key=lambda pair: (pair[0], pair[1].get("updated") or "",
                                   pair[1].get("id") or ""), reverse=True)
@@ -112,5 +163,6 @@ def compose_live(base: str | None, injection: str | None) -> str | None:
     return base or injection or None
 
 
-__all__ = ["HEADER", "MAX_INJECT_CHARS", "build_injection", "bullet",
-           "compose_live", "rank", "tokens"]
+__all__ = ["HEADER", "MAX_INJECT_CHARS", "SEMANTIC_MIN", "SEMANTIC_WEIGHT",
+           "build_injection", "bullet", "compose_live", "hybrid_rank",
+           "keyword_scores", "rank", "tokens"]

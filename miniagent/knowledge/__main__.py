@@ -1,8 +1,10 @@
-"""CLI for the knowledge store: backfill summaries, list entries, rebuild hot.
+"""CLI for the knowledge store: backfill summaries, list entries, rebuild hot,
+and build the derived vector cache.
 
     python3 -m miniagent.knowledge backfill --user binzhu
     python3 -m miniagent.knowledge list --user binzhu
     python3 -m miniagent.knowledge rebuild-hot --user binzhu
+    python3 -m miniagent.knowledge embed --user binzhu
 """
 
 from __future__ import annotations
@@ -13,8 +15,10 @@ from pathlib import Path
 
 from ..agent.app import subagent_provider_factory
 from ..config import USERS_DATA_ROOT, ConfigError, load_server_config
+from .embed import EmbeddingClient
 from .service import backfill
 from .store import KnowledgeStore
+from .vectors import VectorStore
 
 
 def _store(user: str) -> KnowledgeStore:
@@ -48,6 +52,9 @@ def main(argv: list[str] | None = None) -> int:
     hot = sub.add_parser("rebuild-hot", help="regenerate hot.md from entries")
     hot.add_argument("--user", required=True)
 
+    embed = sub.add_parser("embed", help="build the vector cache for active entries")
+    embed.add_argument("--user", required=True)
+
     args = parser.parse_args(argv)
     try:
         if args.command == "list":
@@ -70,9 +77,24 @@ def main(argv: list[str] | None = None) -> int:
             factory = subagent_provider_factory(
                 provider=chosen, model=args.model, base_url=args.base_url)
             stats = backfill(user_dir, args.user, factory(),
-                             max_entries=args.max_entries)
+                             max_entries=args.max_entries,
+                             settings=config.knowledge)
             print(f"files={stats['files']} skipped={stats['skipped']} "
                   f"written={stats['written']} failed={stats['failed']}")
+            return 0
+        if args.command == "embed":
+            config = load_server_config()
+            embed_settings = config.knowledge.embed
+            if not (embed_settings.enabled and embed_settings.base_url
+                    and embed_settings.model):
+                raise ConfigError(
+                    "knowledge.embed is not enabled with base_url and model")
+            store = _store(args.user)
+            client = EmbeddingClient(
+                embed_settings.base_url, embed_settings.model,
+                api_key=embed_settings.api_key)
+            vectors = VectorStore(store.root).ensure(store.entries(), client)
+            print(f"embedded={len(vectors)} entries")
             return 0
     except ConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)

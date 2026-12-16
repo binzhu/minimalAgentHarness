@@ -42,7 +42,12 @@
     "inject": true,
     "idle_minutes": 5,
     "startup_catchup": true,
-    "daily_at": "03:00"
+    "daily_at": "03:00",
+    "embed": {
+      "enabled": false,
+      "base_url": "http://localhost:11434/v1",
+      "model": "embeddinggemma"
+    }
   },
   "tools": {
     "websearch": {

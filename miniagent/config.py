@@ -96,6 +96,20 @@ class GmailSettings:
 
 
 @dataclass(frozen=True)
+class EmbedSettings:
+    """Optional embeddings endpoint for knowledge ranking.
+
+    Off by default: ranking is keyword-only until `enabled` is true and both
+    `base_url` and `model` are set. Any failure falls back to keywords.
+    """
+
+    enabled: bool = False
+    base_url: str | None = None
+    model: str | None = None
+    api_key: str | None = None
+
+
+@dataclass(frozen=True)
 class KnowledgeSettings:
     """Scheduled knowledge extraction and prompt injection.
 
@@ -109,6 +123,7 @@ class KnowledgeSettings:
     idle_minutes: int = 5
     startup_catchup: bool = True
     daily_at: str = "03:00"
+    embed: EmbedSettings = field(default_factory=EmbedSettings)
 
 
 @dataclass(frozen=True)
@@ -173,7 +188,22 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
                               ("user", "poll", "redirect"))
     knowledge_block = _settings_section(
         raw, "knowledge", target,
-        ("enabled", "inject", "idle_minutes", "startup_catchup", "daily_at"))
+        ("enabled", "inject", "idle_minutes", "startup_catchup", "daily_at",
+         "embed"))
+    embed_block = _settings_section(knowledge_block, "embed", target,
+                                    ("enabled", "base_url", "model", "api_key"))
+    embed = EmbedSettings(
+        enabled=_bool_setting(embed_block, "enabled", "knowledge.embed",
+                              target, False),
+        base_url=_optional_str(embed_block, "base_url", "knowledge.embed",
+                               target),
+        model=_optional_str(embed_block, "model", "knowledge.embed", target),
+        api_key=_optional_str(embed_block, "api_key", "knowledge.embed",
+                              target),
+    )
+    if embed.enabled and not (embed.base_url and embed.model):
+        raise ConfigError(
+            f"{target}: knowledge.embed needs base_url and model when enabled")
     tools_block = _settings_section(raw, "tools", target,
                                     ("websearch", "browser"))
     _reject_unknown(
@@ -241,6 +271,7 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
                 knowledge_block, "startup_catchup", "knowledge", target, True),
             daily_at=_clock_setting(knowledge_block, "daily_at", "knowledge",
                                     target, "03:00"),
+            embed=embed,
         ),
         tools=ToolsSettings(
             websearch=_optional_object(tools_block, "websearch", "tools",
