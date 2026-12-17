@@ -5,13 +5,18 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from miniagent.agent.archive import Archive
 from miniagent.agent.app import extract_provider_factory
+from miniagent.agent.providers import AssistantMessage, ToolCall
+from miniagent.agent.tools import Tool, Toolbox
 from miniagent.config import (
-    ConfigError, EmbedSettings, KnowledgeSettings, load_server_config,
+    ConfigError, EmbedSettings, KnowledgeSettings, ToolsSettings,
+    load_server_config,
 )
 from miniagent.knowledge.checkpoint import CheckpointStore
 from miniagent.knowledge.embed import EmbeddingClient, EmbedError, cosine
@@ -23,6 +28,8 @@ from miniagent.knowledge.prompt import (
 from miniagent.knowledge.service import KnowledgeService, backfill
 from miniagent.knowledge.store import HOT_MAX_CHARS, KnowledgeStore
 from miniagent.knowledge.vectors import VectorStore
+from miniagent.knowledge.verify import parse_verdict, verify_store
+from miniagent.knowledge.verify_agent import build_verify_toolbox
 from miniagent.server.conversation import FileTranscriptStore
 from miniagent.server.knowledge_catchup import KnowledgeCatchup
 from miniagent.server.knowledge_history import read_chat_history
@@ -42,6 +49,20 @@ class FakeProvider:
 class BrokenProvider:
     def complete(self, messages, tools=None, **kwargs):
         raise RuntimeError("model is down")
+
+
+class ScriptedProvider:
+    """Replays prebuilt assistant replies, one per model call."""
+
+    def __init__(self, *replies):
+        self.replies = list(replies)
+        self.calls: list[dict] = []
+
+    def complete(self, messages, tools=None, **kwargs):
+        self.calls.append({"messages": messages, "tools": tools, **kwargs})
+        if not self.replies:
+            raise AssertionError("unexpected model call")
+        return self.replies.pop(0)
 
 
 def reply(*entries: dict) -> str:
@@ -412,8 +433,319 @@ class CatchupTests(unittest.TestCase):
         self.assertEqual(checkpoint["hash"], message_key(messages[-1]))
 
         provider.calls.clear()
-        worker._catch_up("daily")
+        with patch("miniagent.agent.worklog.AGENTS_DIR",
+                   Path(tmp.name) / "agents"):
+            worker._catch_up("daily")
         self.assertEqual(provider.calls, [])
+
+    def test_daily_catchup_writes_one_line_worklog(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name) / "users"
+        agents = Path(tmp.name) / "agents"
+        userdata = UserData(root)
+        chat_id = "user/abc"
+        messages = [
+            {"role": "user", "content": "Remember my GPU is an RX 6800.",
+             "time": 100.0},
+        ]
+        FileTranscriptStore(userdata.transcripts("user")).save(
+            chat_id, messages, seal=0, base_seq=None)
+        provider = FakeProvider(reply({
+            "kind": "fact", "topic": "hardware", "key": "hardware.gpu",
+            "text": "User's GPU is an RX 6800."}))
+        worker = KnowledgeCatchup(
+            userdata=userdata,
+            chats_index=SimpleNamespace(all_live=lambda: [{"id": chat_id}]),
+            chats=SimpleNamespace(peek=lambda _chat_id: None),
+            provider_factory=lambda: provider,
+            settings=KnowledgeSettings(),
+            state_path=Path(tmp.name) / "state.json",
+        )
+        with patch("miniagent.agent.worklog.AGENTS_DIR", agents):
+            self.assertTrue(worker._catch_up("daily"))
+        files = list((agents / "knowledge_qa" / "worklog" / "user").glob(
+            "*.jsonl"))
+        self.assertEqual(len(files), 1)
+        lines = files[0].read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(lines), 1)
+        header = json.loads(lines[0])
+        self.assertEqual(header["agent"], "knowledge_qa")
+        self.assertEqual(header["source"], "daily")
+        self.assertEqual(header["written"], 1)
+        self.assertEqual(header["messages"], 0)
+
+    def test_weekly_verify_updates_contradicted_entry(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name) / "users"
+        userdata = UserData(root)
+        chat_id = "user/abc"
+        messages = [
+            {"role": "user", "content": "Remember my GPU is an RX 6800.",
+             "time": 100.0},
+            {"role": "assistant", "content": "Noted.", "time": 101.0},
+            {"role": "user", "content": "I swapped the GPU to an RTX 4090.",
+             "time": 5000.0},
+        ]
+        FileTranscriptStore(userdata.transcripts("user")).save(
+            chat_id, messages, seal=0, base_seq=None)
+        store = KnowledgeStore(userdata.knowledge("user"))
+        old, _ = store.write(
+            "fact", "User's GPU is an RX 6800 with 16 GB VRAM.",
+            topic="hardware", key="hardware.gpu", chat_id=chat_id,
+            source="startup", now=200.0)
+        reason = "User said the GPU was swapped to an RTX 4090."
+        provider = FakeProvider(json.dumps({
+            "verdict": "contradicted", "kind": "fact", "topic": "hardware",
+            "text": "User's GPU is an RTX 4090.", "reason": reason}))
+        agents = Path(tmp.name) / "agents"
+        worker = KnowledgeCatchup(
+            userdata=userdata,
+            chats_index=SimpleNamespace(all_live=lambda: [{"id": chat_id}]),
+            chats=SimpleNamespace(peek=lambda _chat_id: None),
+            provider_factory=lambda: provider,
+            settings=KnowledgeSettings(verify_day="sunday",
+                                       daily_at="03:00"),
+            state_path=Path(tmp.name) / "state.json",
+        )
+        sunday = datetime(2026, 12, 13, 3, 0)
+        self.assertTrue(worker._verify_due(sunday))
+        self.assertFalse(worker._verify_due(datetime(2026, 12, 14, 3, 0)))
+        self.assertFalse(worker._verify_due(datetime(2026, 12, 13, 2, 59)))
+        with patch("miniagent.agent.worklog.AGENTS_DIR", agents):
+            self.assertTrue(worker._verify())
+        files = list((agents / "knowledge_qa" / "worklog" / "user").glob(
+            "*.jsonl"))
+        self.assertEqual(len(files), 1)
+        lines = files[0].read_text(encoding="utf-8").splitlines()
+        header = json.loads(lines[0])
+        self.assertEqual(header["agent"], "knowledge_qa")
+        self.assertEqual(header["updated"], 1)
+        self.assertEqual(header["changes"][0]["old_id"], old["id"])
+        self.assertEqual(header["changes"][0]["new_text"],
+                         "User's GPU is an RTX 4090.")
+        self.assertEqual(header["changes"][0]["reason"], reason)
+        result = json.loads(lines[1])
+        self.assertEqual(result["entry_id"], old["id"])
+        self.assertEqual(result["verdict"], "contradicted")
+        self.assertEqual(result["reason"], reason)
+        self.assertTrue(result["applied"])
+        active = KnowledgeStore(userdata.knowledge("user")).entries()
+        self.assertEqual(active[0]["text"], "User's GPU is an RTX 4090.")
+        self.assertEqual(active[0]["source"], "verify")
+        self.assertFalse(store.get(old["id"])["active"])
+        self.assertEqual(store.get(old["id"])["superseded_by"], active[0]["id"])
+        worker._mark_daily()
+        worker._mark_verify()
+        state = json.loads((Path(tmp.name) / "state.json").read_text(
+            encoding="utf-8"))
+        self.assertIn("last_daily", state)
+        self.assertIn("last_verify", state)
+
+    def test_weekly_verify_checks_workspace_when_enabled(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name) / "users"
+        userdata = UserData(root)
+        chat_id = "user/abc"
+        FileTranscriptStore(userdata.transcripts("user")).save(
+            chat_id, [{"role": "user", "content": "old note", "time": 100.0}],
+            seal=0, base_seq=None)
+        workspace = Path(tmp.name) / "workspace"
+        workspace.mkdir()
+        (workspace / "fix.txt").write_text(
+            "gmail_attachment download works now", encoding="utf-8")
+        store = KnowledgeStore(userdata.knowledge("user"))
+        store.write(
+            "lesson", "gmail_attachment download does not work.",
+            topic="gmail", key="gmail.attachment_download", chat_id=chat_id,
+            source="turn", now=200.0)
+        provider = ScriptedProvider(
+            AssistantMessage(tool_calls=[ToolCall(
+                id="call-1", name="read_file",
+                arguments=json.dumps({"path": "fix.txt"}))]),
+            AssistantMessage(content=json.dumps({
+                "verdict": "contradicted", "kind": "lesson",
+                "topic": "gmail",
+                "text": "gmail_attachment download works now."})),
+        )
+        worker = KnowledgeCatchup(
+            userdata=userdata,
+            chats_index=SimpleNamespace(all_live=lambda: [{"id": chat_id}]),
+            chats=SimpleNamespace(peek=lambda _chat_id: None),
+            provider_factory=lambda: provider,
+            settings=KnowledgeSettings(verify_web=False, verify_checks=True,
+                                       verify_max_steps=4),
+            state_path=Path(tmp.name) / "state.json",
+            workspace=workspace,
+            tool_settings=ToolsSettings(),
+        )
+        with patch("miniagent.agent.worklog.AGENTS_DIR",
+                   Path(tmp.name) / "agents"):
+            self.assertTrue(worker._verify())
+        active = store.entries()
+        self.assertEqual(active[0]["text"], "gmail_attachment download works now.")
+        self.assertEqual(active[0]["source"], "verify")
+        self.assertTrue(any(
+            msg.get("role") == "tool"
+            and "gmail_attachment download works now" in str(msg.get("content"))
+            for msg in provider.calls[1]["messages"]))
+
+
+class VerifyTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / "knowledge"
+        self.store = KnowledgeStore(self.root)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_verify_store_supersedes_only_with_newer_evidence(self):
+        old, _ = self.store.write(
+            "fact", "User's GPU is an RX 6800 with 16 GB VRAM.",
+            topic="hardware", key="hardware.gpu", chat_id="user",
+            source="tool", explicit=True, now=1000.0)
+        messages = [
+            {"role": "user", "content": "My GPU is an RX 6800.",
+             "time": 900.0},
+            {"role": "user", "content": "I swapped the GPU to an RTX 4090.",
+             "time": 2000.0},
+        ]
+        provider = FakeProvider(json.dumps({
+            "verdict": "contradicted", "kind": "fact", "topic": "hardware",
+            "text": "User's GPU is an RTX 4090."}))
+        stats = verify_store(self.store, provider, messages)
+        self.assertEqual(stats["checked"], 1)
+        self.assertEqual(stats["updated"], 1)
+        active = self.store.entries()
+        self.assertEqual(len(active), 1)
+        self.assertEqual(active[0]["text"], "User's GPU is an RTX 4090.")
+        self.assertEqual(active[0]["source"], "verify")
+        self.assertEqual(active[0]["key"], "hardware.gpu")
+        self.assertTrue(active[0]["explicit"])
+        self.assertFalse(self.store.get(old["id"])["active"])
+        prompt = provider.calls[0]["messages"][1]["content"]
+        self.assertIn("RTX 4090", prompt)
+        self.assertNotIn("My GPU is an RX 6800.", prompt)
+
+    def test_verify_store_confirmed_and_no_newer_messages(self):
+        self.store.write("fact", "User has a dog.", topic="pets",
+                         key="pets.dog", now=1000.0)
+        messages = [{"role": "user", "content": "My dog is fine.",
+                     "time": 2000.0}]
+        provider = FakeProvider(json.dumps({"verdict": "confirmed",
+                                            "text": ""}))
+        stats = verify_store(self.store, provider, messages)
+        self.assertEqual(stats["checked"], 1)
+        self.assertEqual(stats["confirmed"], 1)
+        self.assertEqual(stats["updated"], 0)
+        entry = self.store.entries()[0]
+        self.assertEqual(entry["text"], "User has a dog.")
+        self.assertEqual(entry["source"], "turn")
+
+        provider = FakeProvider(json.dumps({"verdict": "contradicted",
+                                            "text": "x"}))
+        old_only = [{"role": "user", "content": "old", "time": 500.0}]
+        stats = verify_store(self.store, provider, old_only)
+        self.assertEqual(stats["checked"], 0)
+        self.assertEqual(provider.calls, [])
+
+    def test_parse_verdict_tolerates_fences_and_prose(self):
+        raw = '```json\n{"verdict": "no_evidence", "text": ""}\n```'
+        self.assertEqual(parse_verdict(raw)["verdict"], "no_evidence")
+        self.assertEqual(parse_verdict('ok: {"verdict": "confirmed"}')["verdict"],
+                         "confirmed")
+        self.assertIsNone(parse_verdict("nothing here"))
+
+
+class ToolVerifyTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.workspace = Path(self.tmp.name) / "workspace"
+        self.workspace.mkdir()
+        self.store = KnowledgeStore(Path(self.tmp.name) / "knowledge")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_verify_store_actively_checks_agent_capability(self):
+        old, _ = self.store.write(
+            "lesson", "gmail_attachment download fails with no attachment id.",
+            topic="gmail", key="gmail.attachment_download", source="turn",
+            now=1000.0)
+        box = Toolbox(self.workspace)
+        ran: list[str] = []
+        box.register(Tool(
+            "run_terminal_command", "run a command",
+            {"type": "object", "properties": {}},
+            lambda command: ran.append(command) or "exit code 0\n50 tests pass",
+        ))
+        provider = ScriptedProvider(
+            AssistantMessage(tool_calls=[ToolCall(
+                id="call-1", name="run_terminal_command",
+                arguments=json.dumps({
+                    "command": "python3 -m unittest tests.miniagent.gmail.test_gmail"}))]),
+            AssistantMessage(content=json.dumps({
+                "verdict": "contradicted", "kind": "lesson",
+                "topic": "gmail",
+                "text": "gmail_attachment download works; attachment ids resolve.",
+                "reason": "gmail attachment tests pass"})),
+        )
+        stats = verify_store(self.store, provider, [], toolbox=box)
+        self.assertEqual(stats["checked"], 1)
+        self.assertEqual(stats["updated"], 1)
+        self.assertEqual(
+            ran, ["python3 -m unittest tests.miniagent.gmail.test_gmail"])
+        active = self.store.entries()
+        self.assertEqual(active[0]["source"], "verify")
+        self.assertIn("works", active[0]["text"])
+        self.assertFalse(self.store.get(old["id"])["active"])
+        system = provider.calls[0]["messages"][0]["content"]
+        self.assertIn("run_terminal_command", system)
+        self.assertTrue(any(
+            msg.get("role") == "tool" and "50 tests pass" in str(msg.get("content"))
+            for msg in provider.calls[1]["messages"]))
+
+    def test_verify_store_uses_web_search_for_external_fact(self):
+        self.store.write(
+            "fact", "The current price of the widget is $10.",
+            topic="prices", key="widget.price", source="turn", now=1000.0)
+        box = Toolbox(self.workspace)
+        queries: list[str] = []
+        box.register(Tool(
+            "web_search", "search the web",
+            {"type": "object", "properties": {}},
+            lambda query: queries.append(query) or "1 result(s): widget price $12",
+        ))
+        provider = ScriptedProvider(
+            AssistantMessage(tool_calls=[ToolCall(
+                id="call-1", name="web_search",
+                arguments=json.dumps({"query": "widget price"}))]),
+            AssistantMessage(content=json.dumps({
+                "verdict": "contradicted", "kind": "fact",
+                "topic": "prices", "text": "The widget costs $12."})),
+        )
+        stats = verify_store(self.store, provider, [], toolbox=box)
+        self.assertEqual(queries, ["widget price"])
+        self.assertEqual(stats["updated"], 1)
+        self.assertEqual(self.store.entries()[0]["text"],
+                         "The widget costs $12.")
+        self.assertIn("web_search", provider.calls[0]["messages"][0]["content"])
+
+    def test_verify_toolbox_respects_switches(self):
+        box = build_verify_toolbox(self.workspace, ToolsSettings(),
+                                   web=False, checks=True)
+        self.assertIsNotNone(box)
+        self.assertEqual(set(box.names), {
+            "list_dir", "read_file", "run_python", "run_terminal_command"})
+        self.assertIsNone(build_verify_toolbox(
+            self.workspace, ToolsSettings(), web=True, checks=False))
+        self.assertIsNone(build_verify_toolbox(
+            self.workspace, ToolsSettings(), web=False, checks=False))
+        self.assertIsNone(build_verify_toolbox(
+            None, ToolsSettings(), web=True, checks=True))
 
 
 class EmbedTests(unittest.TestCase):
@@ -504,6 +836,53 @@ class ConfigTests(unittest.TestCase):
 
         for block in ({"idle_minutes": True}, {"daily_at": "3am"},
                       {"enabled": True}, {"inject": True}):
+            path.write_text(json.dumps({"knowledge": block}),
+                            encoding="utf-8")
+            with self.assertRaises(ConfigError):
+                load_server_config(path)
+
+    def test_verify_day_config(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "server.json"
+        path.write_text(json.dumps({"knowledge": {"verify_day": "Sun"}}),
+                        encoding="utf-8")
+        self.assertEqual(load_server_config(path).knowledge.verify_day,
+                         "sunday")
+        path.write_text(json.dumps({"knowledge": {"verify_day": ""}}),
+                        encoding="utf-8")
+        self.assertEqual(load_server_config(path).knowledge.verify_day, "")
+        for bad in ("funday", 5):
+            path.write_text(json.dumps({"knowledge": {"verify_day": bad}}),
+                            encoding="utf-8")
+            with self.assertRaises(ConfigError):
+                load_server_config(path)
+
+    def test_verify_tool_config(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "server.json"
+        defaults = KnowledgeSettings()
+        self.assertTrue(defaults.verify_web)
+        self.assertTrue(defaults.verify_checks)
+        self.assertEqual(defaults.verify_max_steps, 6)
+        self.assertEqual(defaults.verify_max_entries, 100)
+        self.assertTrue(defaults.worklog)
+        path.write_text(json.dumps({"knowledge": {
+            "verify_web": False, "verify_checks": False,
+            "verify_max_steps": 3, "verify_max_entries": 20,
+            "worklog": False}}),
+            encoding="utf-8")
+        settings = load_server_config(path).knowledge
+        self.assertFalse(settings.verify_web)
+        self.assertFalse(settings.verify_checks)
+        self.assertEqual(settings.verify_max_steps, 3)
+        self.assertEqual(settings.verify_max_entries, 20)
+        self.assertFalse(settings.worklog)
+        for block in ({"verify_web": "yes"}, {"verify_checks": 1},
+                      {"verify_max_steps": 0}, {"verify_max_steps": 21},
+                      {"verify_max_entries": "10"},
+                      {"verify_max_entries": 501}, {"worklog": "yes"}):
             path.write_text(json.dumps({"knowledge": block}),
                             encoding="utf-8")
             with self.assertRaises(ConfigError):

@@ -19,10 +19,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from ..config import KnowledgeSettings
+from ..agent.worklog import write_worklog
+from ..config import WEEKDAYS, KnowledgeSettings
 from ..knowledge.checkpoint import CheckpointStore
+from ..knowledge.history import message_time
 from ..knowledge.service import KnowledgeService
 from ..knowledge.store import KnowledgeStore
+from ..knowledge.verify import verify_store
+from ..knowledge.verify_agent import AGENT_NAME, build_verify_toolbox
 from ..log import log
 from .chats import owner_of
 from .knowledge_history import read_chat_history
@@ -39,14 +43,20 @@ class KnowledgeCatchup:
                  settings: KnowledgeSettings,
                  state_path: Path | str,
                  poll_seconds: float = 30.0,
-                 activity: Any | None = None) -> None:
+                 activity: Any | None = None,
+                 workspace: str | Path | None = None,
+                 tool_settings: Any | None = None) -> None:
         self.userdata = userdata
         self.chats_index = chats_index
         self.chats = chats
         self.provider_factory = provider_factory
         self.settings = settings
         self.activity = activity
+        self.workspace = workspace
+        self.tool_settings = tool_settings
         self._deferred: set[str] = set()
+        self._verify_toolbox: Any | None = None
+        self._verify_toolbox_loaded = False
         self.state_path = Path(state_path)
         self.poll_seconds = max(1.0, float(poll_seconds))
         self._stop = threading.Event()
@@ -78,6 +88,8 @@ class KnowledgeCatchup:
                     startup_pending = False
                 if self._daily_due() and self._catch_up("daily"):
                     self._mark_daily()
+                if self._verify_due() and self._verify():
+                    self._mark_verify()
                 self._stop.wait(self.poll_seconds)
         except Exception as exc:  # noqa: BLE001 - the worker must not kill the server
             log(f"knowledge: catch-up worker stopped: "
@@ -98,6 +110,7 @@ class KnowledgeCatchup:
         if not entries:
             return True
         log(f"knowledge: {source} catch-up over {len(entries)} chat(s)")
+        daily: dict[str, dict[str, int]] = {}
         for entry in entries:
             if self._stop.is_set():
                 return False
@@ -106,15 +119,31 @@ class KnowledgeCatchup:
             chat_id = str(entry.get("id") or "")
             if not chat_id:
                 continue
+            owner = owner_of(chat_id)
+            if source == "daily":
+                daily.setdefault(owner, {
+                    "chats": 0, "chat_messages": 0, "batches": 0,
+                    "written": 0, "failed": 0, "skipped": 0,
+                })["chats"] += 1
             if self._busy(chat_id):
+                if source == "daily":
+                    daily[owner]["skipped"] += 1
                 log(f"knowledge: {chat_id} {source} skipped (chat is busy)")
                 continue
             try:
                 stats = self._service(chat_id).extract_chat(source=source)
             except Exception as exc:  # noqa: BLE001 - one chat must not stop the rest
+                if source == "daily":
+                    daily[owner]["failed"] += 1
                 log(f"knowledge: {chat_id} {source} failed: "
                     f"{type(exc).__name__}: {exc}")
                 continue
+            if source == "daily":
+                summary = daily[owner]
+                summary["chat_messages"] += int(stats.get("messages", 0) or 0)
+                summary["batches"] += int(stats.get("batches", 0) or 0)
+                summary["written"] += int(stats.get("written", 0) or 0)
+                summary["failed"] += int(stats.get("failed", 0) or 0)
             status = stats.get("status")
             if status == "deferred":
                 return False
@@ -123,6 +152,9 @@ class KnowledgeCatchup:
                     f"{stats.get('messages', 0)} message(s), "
                     f"{stats.get('batches', 0)} batch(es), "
                     f"{stats.get('written', 0)} entries")
+        if source == "daily":
+            for owner, summary in sorted(daily.items()):
+                self._write_daily_worklog(owner, summary)
         return True
 
     def _service(self, chat_id: str) -> KnowledgeService:
@@ -152,16 +184,144 @@ class KnowledgeCatchup:
             return not check()
         return bool(getattr(session, "busy", False))
 
+    # -- weekly verification ------------------------------------------------ #
+
+    def _verify(self) -> bool:
+        """Re-check every owner's active entries against newer chat messages."""
+        if not self._quiet():
+            if "verify" not in self._deferred:
+                self._deferred.add("verify")
+                log("knowledge: weekly verify delayed (recent chat turn)")
+            return False
+        self._deferred.discard("verify")
+        entries = self.chats_index.all_live()
+        by_owner: dict[str, list[str]] = {}
+        for entry in entries:
+            chat_id = str(entry.get("id") or "")
+            if not chat_id:
+                continue
+            by_owner.setdefault(owner_of(chat_id), []).append(chat_id)
+        if not by_owner:
+            return True
+        log(f"knowledge: weekly verify over {len(by_owner)} user(s)")
+        toolbox = self._verify_tools()
+        for owner, chat_ids in sorted(by_owner.items()):
+            if self._stop.is_set() or not self._quiet():
+                return False
+            store = KnowledgeStore(self.userdata.knowledge(owner))
+            if not store.entries():
+                continue
+            messages = self._messages(chat_ids)
+            try:
+                stats = verify_store(
+                    store, self._get_provider(), messages,
+                    toolbox=toolbox,
+                    max_steps=int(self.settings.verify_max_steps),
+                    max_entries=int(self.settings.verify_max_entries),
+                )
+            except Exception as exc:  # noqa: BLE001 - one user must not stop all
+                log(f"knowledge: verify {owner} failed: "
+                    f"{type(exc).__name__}: {exc}")
+                continue
+            log(f"knowledge: verify {owner}: {stats['checked']} checked, "
+                f"{stats['updated']} updated, {stats['confirmed']} confirmed, "
+                f"{stats['skipped']} skipped, {stats['failed']} failed")
+            self._write_verify_worklog(owner, stats)
+        return True
+
+    def _write_daily_worklog(self, owner: str,
+                             summary: dict[str, int]) -> None:
+        """One-line worklog for the daily catch-up pass."""
+        if not self.settings.worklog:
+            return
+        try:
+            write_worklog(
+                AGENT_NAME,
+                task=f"daily knowledge catch-up for {owner}",
+                messages=[],
+                stop_reason="ok",
+                steps=int(summary.get("batches", 0)),
+                extra={"source": "daily", **summary},
+                user=owner,
+            )
+        except Exception as exc:  # noqa: BLE001 - a worklog must not stop the job
+            log(f"knowledge: could not write daily worklog for {owner}: "
+                f"{type(exc).__name__}: {exc}")
+
+    def _write_verify_worklog(self, owner: str, stats: dict) -> None:
+        """Detailed worklog for the weekly verify run of one user."""
+        if not self.settings.worklog:
+            return
+        try:
+            write_worklog(
+                AGENT_NAME,
+                task=f"weekly knowledge verify for {owner}",
+                messages=list(stats.get("results") or []),
+                stop_reason="ok",
+                steps=int(stats.get("checked", 0)),
+                extra={"source": "verify", "checked": stats["checked"],
+                       "updated": stats["updated"],
+                       "confirmed": stats["confirmed"],
+                       "skipped": stats["skipped"],
+                       "failed": stats["failed"],
+                       "changes": list(stats.get("changes") or [])},
+                user=owner,
+            )
+        except Exception as exc:  # noqa: BLE001 - a worklog must not stop the job
+            log(f"knowledge: could not write verify worklog for {owner}: "
+                f"{type(exc).__name__}: {exc}")
+
+    def _verify_tools(self) -> Any | None:
+        """Build the verifier's tools once; None keeps the plain check."""
+        if self._verify_toolbox_loaded:
+            return self._verify_toolbox
+        self._verify_toolbox_loaded = True
+        if self.workspace is None:
+            return None
+        try:
+            self._verify_toolbox = build_verify_toolbox(
+                self.workspace, self.tool_settings,
+                web=bool(self.settings.verify_web),
+                checks=bool(self.settings.verify_checks),
+            )
+        except Exception as exc:  # noqa: BLE001 - plain verify still works
+            log(f"knowledge: verify tools unavailable: "
+                f"{type(exc).__name__}: {exc}")
+            self._verify_toolbox = None
+        if self._verify_toolbox is not None:
+            log(f"knowledge: verify tools: "
+                f"{', '.join(self._verify_toolbox.names)}")
+        return self._verify_toolbox
+
+    def _messages(self, chat_ids: list[str]) -> list[dict]:
+        """All usable messages for one owner's chats, oldest first."""
+        combined: list[dict] = []
+        for chat_id in chat_ids:
+            try:
+                combined.extend(read_chat_history(self.userdata, chat_id))
+            except Exception as exc:  # noqa: BLE001 - skip an unreadable chat
+                log(f"knowledge: verify could not read {chat_id}: "
+                    f"{type(exc).__name__}: {exc}")
+        combined.sort(key=lambda message: message_time(message) or 0.0)
+        return combined
+
     # -- daily state -------------------------------------------------------- #
 
-    def _daily_due(self) -> bool:
+    def _clock(self) -> tuple[int, int] | None:
         at = str(self.settings.daily_at or "").strip()
         if not at:
-            return False
+            return None
         try:
             hour, minute = (int(part) for part in at.split(":", 1))
         except (TypeError, ValueError):
+            return None
+        return hour, minute
+
+    def _daily_due(self) -> bool:
+        clock = self._clock()
+        if clock is None:
             return False
+        hour, minute = clock
         now = datetime.now()
         target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
         if now < target:
@@ -169,20 +329,54 @@ class KnowledgeCatchup:
         last = self._last_daily()
         return last is None or last < target.timestamp()
 
+    def _verify_due(self, now: datetime | None = None) -> bool:
+        """True on the configured weekday after the daily time, once a week."""
+        day = str(self.settings.verify_day or "").strip().lower()
+        if day not in WEEKDAYS:
+            return False
+        clock = self._clock()
+        if clock is None:
+            return False
+        hour, minute = clock
+        moment = now or datetime.now()
+        if moment.weekday() != WEEKDAYS.index(day):
+            return False
+        target = moment.replace(hour=hour, minute=minute, second=0,
+                                microsecond=0)
+        if moment < target:
+            return False
+        last = self._last("last_verify")
+        return last is None or last < target.timestamp()
+
     def _last_daily(self) -> float | None:
+        return self._last("last_daily")
+
+    def _last(self, key: str) -> float | None:
         with self._state_lock:
             try:
                 payload = json.loads(self.state_path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 return None
-        value = payload.get("last_daily") if isinstance(payload, dict) else None
+        value = payload.get(key) if isinstance(payload, dict) else None
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             return None
         return float(value)
 
     def _mark_daily(self) -> None:
+        self._write_state("last_daily")
+
+    def _mark_verify(self) -> None:
+        self._write_state("last_verify")
+
+    def _write_state(self, key: str) -> None:
         with self._state_lock:
-            payload = {"last_daily": time.time()}
+            try:
+                payload = json.loads(self.state_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                payload = {}
+            if not isinstance(payload, dict):
+                payload = {}
+            payload[key] = time.time()
             self.state_path.parent.mkdir(parents=True, exist_ok=True)
             temp = self.state_path.with_name(self.state_path.name + ".tmp")
             temp.write_text(json.dumps(payload, indent=2), encoding="utf-8")

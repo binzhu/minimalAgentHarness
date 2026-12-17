@@ -157,10 +157,29 @@ injection is controlled by `"inject_knowledge": true` in that profile.
 | `idle_minutes` | Minutes without a turn before that chat is extracted. `0` disables the idle pass. Default `5`. |
 | `startup_catchup` | Scan live chats on server start and process anything after their checkpoints. Default `true`. |
 | `daily_at` | Daily safety-net time in 24-hour `HH:MM`, or `""` to disable it. Default `03:00`. |
+| `verify_day` | Weekday for the weekly re-check of stored knowledge, at `daily_at`. Full or three-letter name, or `""` to disable it. Needs `daily_at`. Default `sunday`. |
+| `verify_web` | Let verification call `web_search` to check external facts (versions, prices, documentation, public information). Default `true`. Needs `tools.websearch` set up; without it external facts are left unchanged. |
+| `verify_checks` | Let verification inspect the workspace and run tests or commands for entries about this assistant's own tools, code or behavior (for example a fixed bug). Default `true`. It never edits files. |
+| `verify_max_steps` | Most model steps per entry when tools are used, 1 to 20. Default `6`. |
+| `verify_max_entries` | Most active entries checked per user in one weekly run, 1 to 500. Default `100`. |
+| `worklog` | Write `knowledge_qa` worklogs under `agents/knowledge_qa/worklog/<user>/`: one line for each daily pass, and per-entry results with reasons for each weekly verify. Default `true`. |
 
 Compaction does not run a separate knowledge model call: archived segments are
 part of the next idle, startup or daily pass. A failed model call leaves the
 checkpoint unchanged, so the same messages are retried later.
+
+Both scheduled passes belong to the `knowledge_qa` agent
+(`agents/knowledge_qa/`). The daily pass writes a one-line worklog per user.
+Weekly verification runs inside the same worker after the daily pass on
+`verify_day`. It sends the user's newer chat messages as evidence. When tools
+are enabled, the model may also search the web for external facts, or inspect
+the workspace and run a targeted test or command for entries about this
+assistant itself. A clear contradiction supersedes the old entry with a
+corrected one (`source: "verify"`); confirmed entries and entries with no
+usable evidence stay unchanged. Each weekly run writes a worklog with every
+entry result and reason, and lists each invalidated entry with its old text,
+new text and why. Verification uses the extraction model; when `verify_web`
+or `verify_checks` is on, that model must support tool calls.
 
 `knowledge.extract` points extraction at a separate chat model provider, so
 background distillation does not share the main chat model. Every field is

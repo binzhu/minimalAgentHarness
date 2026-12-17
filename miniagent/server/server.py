@@ -2462,6 +2462,8 @@ def main(argv: list[str] | None = None) -> int:
             settings=settings.knowledge,
             state_path=runtime.dir / "knowledge-state.json",
             activity=activity,
+            workspace=args.workspace,
+            tool_settings=settings.tools,
         )
         catchup.start()
 

@@ -538,11 +538,13 @@ def _implementations(box: Toolbox,
                      browser_agent: AgentConfig | None = None,
                      coding_agent: AgentConfig | None = None,
                      tool_settings: ToolsSettings | None = None,
+                     only: frozenset[str] | None = None,
                      ) -> dict[str, Callable[..., str]]:
-    browser_agent = browser_agent or load_agent("browser")
-    coding_agent = coding_agent or load_agent("coding_agent")
     if tool_settings is None:
         tool_settings = load_server_config().tools
+
+    def wants(name: str) -> bool:
+        return only is None or name in only
     def list_dir(path: str = ".") -> str:
         target = box._resolve(path)
         if not target.is_dir():
@@ -710,16 +712,22 @@ def _implementations(box: Toolbox,
         "run_terminal_command": run_terminal_command,
         "pdf_fill": pdf_fill,
     }
-    search = _search_tool(tool_settings.websearch)
-    if search is not None:
-        implementations["web_search"] = search
-    browser = _browser_tool(box, provider_factory, browser_agent,
-                            tool_settings.browser)
-    if browser is not None:
-        implementations["browser"] = browser
-    coding = _coding_tool(box, provider_factory, coding_agent, tool_settings)
-    if coding is not None:
-        implementations["coding_agent"] = coding
+    if wants("web_search"):
+        search = _search_tool(tool_settings.websearch)
+        if search is not None:
+            implementations["web_search"] = search
+    if wants("browser"):
+        browser = _browser_tool(box, provider_factory,
+                                browser_agent or load_agent("browser"),
+                                tool_settings.browser)
+        if browser is not None:
+            implementations["browser"] = browser
+    if wants("coding_agent"):
+        coding = _coding_tool(box, provider_factory,
+                              coding_agent or load_agent("coding_agent"),
+                              tool_settings)
+        if coding is not None:
+            implementations["coding_agent"] = coding
     return implementations
 
 
@@ -753,7 +761,8 @@ def build_toolbox(
     box = Toolbox(workspace, max_output)
     box.on_event = on_event
     implementations = _implementations(box, provider_factory, browser_agent,
-                                       coding_agent, tool_settings)
+                                       coding_agent, tool_settings,
+                                       only=agent_tools)
     if agent_tools is not None:
         implementations = {name: fn for name, fn in implementations.items()
                            if name in agent_tools}

@@ -171,6 +171,12 @@ class KnowledgeSettings:
     idle_minutes: int = 5
     startup_catchup: bool = True
     daily_at: str = "03:00"
+    verify_day: str = "sunday"
+    verify_web: bool = True
+    verify_checks: bool = True
+    verify_max_steps: int = 6
+    verify_max_entries: int = 100
+    worklog: bool = True
     extract: ExtractSettings = field(default_factory=ExtractSettings)
     embed: EmbedSettings = field(default_factory=EmbedSettings)
 
@@ -288,8 +294,9 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
         max_mb=10 if gmail_attachment_max is None else gmail_attachment_max)
     knowledge_block = _settings_section(
         raw, "knowledge", target,
-        ("idle_minutes", "startup_catchup", "daily_at",
-         "extract", "embed"))
+        ("idle_minutes", "startup_catchup", "daily_at", "verify_day",
+         "verify_web", "verify_checks", "verify_max_steps",
+         "verify_max_entries", "worklog", "extract", "embed"))
     extract_block = _settings_section(
         knowledge_block, "extract", target,
         ("_comment", "provider", "base_url", "model", "api_key"))
@@ -318,6 +325,12 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
     if embed.enabled and not (embed.base_url and embed.model):
         raise ConfigError(
             f"{target}: knowledge.embed needs base_url and model when enabled")
+    verify_max_steps = _optional_int(
+        knowledge_block, "verify_max_steps", "knowledge", target,
+        minimum=1, maximum=20)
+    verify_max_entries = _optional_int(
+        knowledge_block, "verify_max_entries", "knowledge", target,
+        minimum=1, maximum=500)
     reminders_block = _settings_section(
         raw, "reminders", target, ("default_time", "push"))
     reminders_time = _clock_setting(reminders_block, "default_time",
@@ -417,6 +430,18 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
                 knowledge_block, "startup_catchup", "knowledge", target, True),
             daily_at=_clock_setting(knowledge_block, "daily_at", "knowledge",
                                     target, "03:00"),
+            verify_day=_weekday_setting(knowledge_block, "verify_day",
+                                        "knowledge", target, "sunday"),
+            verify_web=_bool_setting(knowledge_block, "verify_web",
+                                     "knowledge", target, True),
+            verify_checks=_bool_setting(knowledge_block, "verify_checks",
+                                        "knowledge", target, True),
+            verify_max_steps=(6 if verify_max_steps is None
+                              else verify_max_steps),
+            verify_max_entries=(100 if verify_max_entries is None
+                                else verify_max_entries),
+            worklog=_bool_setting(knowledge_block, "worklog", "knowledge",
+                                  target, True),
             extract=extract,
             embed=embed,
         ),
@@ -545,6 +570,29 @@ def _clock_setting(section: dict, key: str, where: str, target: Path,
     if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", text):
         raise ConfigError(f"{target}: {where}.{key} must be HH:MM or empty")
     return text
+
+
+WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday",
+            "saturday", "sunday")
+
+
+def _weekday_setting(section: dict, key: str, where: str, target: Path,
+                     default: str) -> str:
+    """A weekday name (full or three letters), or empty to disable."""
+    if key not in section:
+        return default
+    value = section.get(key)
+    if value is None or value == "":
+        return ""
+    if not isinstance(value, str):
+        raise ConfigError(f"{target}: {where}.{key} must be a weekday or empty")
+    text = value.strip().lower()
+    for name in WEEKDAYS:
+        if text in (name, name[:3]):
+            return name
+    raise ConfigError(
+        f"{target}: {where}.{key} must be a weekday name (for example "
+        '"sunday") or empty')
 
 
 def _str_list(section: dict, key: str, where: str,

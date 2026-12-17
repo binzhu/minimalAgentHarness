@@ -132,6 +132,30 @@ def render_messages(messages: list[dict], *, max_chars: int = 12000,
     return "\n\n".join(kept)
 
 
+def complete_locked(provider: Any, *args: Any, **kwargs: Any) -> Any:
+    """One background model call under the extraction/verification lock.
+
+    Shared by extraction and weekly verification so the two never talk to the
+    provider at the same time.
+    """
+    with _EXTRACT_LOCK:
+        return provider.complete(*args, **kwargs)
+
+
+def complete_json(provider: Any, system: str, user: str) -> str:
+    """One serialized background model call; returns the raw reply text."""
+    result = complete_locked(
+        provider,
+        messages=[{"role": "system", "content": system},
+                  {"role": "user", "content": user}],
+        tools=[],
+    )
+    raw = getattr(result, "content", None)
+    if raw is None and isinstance(result, dict):
+        raw = result.get("content")
+    return str(raw or "")
+
+
 def extract(provider: Any, text: str, *, max_entries: int = 5,
             label: str = "Conversation segment") -> list[dict]:
     """One provider call; returns validated candidates (possibly empty)."""
@@ -139,16 +163,8 @@ def extract(provider: Any, text: str, *, max_entries: int = 5,
     if not body:
         return []
     prompt = f"{label}:\n\n{body}"
-    with _EXTRACT_LOCK:
-        result = provider.complete(
-            messages=[{"role": "system", "content": INSTRUCTION},
-                      {"role": "user", "content": prompt}],
-            tools=[],
-        )
-    raw = getattr(result, "content", None)
-    if raw is None and isinstance(result, dict):
-        raw = result.get("content")
-    return parse_candidates(str(raw or ""), max_entries=max_entries)
+    raw = complete_json(provider, INSTRUCTION, prompt)
+    return parse_candidates(raw, max_entries=max_entries)
 
 
 def extract_messages(provider: Any, messages: list[dict], *,
@@ -264,5 +280,6 @@ def _find_array(text: str) -> str | None:
     return None
 
 
-__all__ = ["INSTRUCTION", "extract", "extract_messages", "parse_candidates",
-           "render_messages", "should_extract"]
+__all__ = ["INSTRUCTION", "complete_json", "complete_locked", "extract",
+           "extract_messages", "parse_candidates", "render_messages",
+           "should_extract"]

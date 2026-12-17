@@ -15,6 +15,7 @@ record of what it did:
 | `coding_agent/` | the coding sub-agent (`coding_agent`) | yes |
 | `cron/` | the scheduled-jobs agent | yes |
 | `email_triager/` | the email triage sub-agent | yes |
+| `knowledge_qa/` | the scheduled knowledge QA agent (daily catch-up, weekly verify) | yes |
 
 ## Profiles
 

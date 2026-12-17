@@ -533,6 +533,15 @@ startup, and daily at 03:00; the first pass for a chat covers its whole history
 once. A completed pass advances the checkpoint even when it saves nothing, and
 a failed model call leaves it unchanged for the next pass. Compaction has no
 separate knowledge hook: sealed segments are part of the next scheduled read.
+The scheduled passes belong to the `knowledge_qa` agent
+(`agents/knowledge_qa/`). The daily pass writes a one-line worklog per user.
+Once a week (`knowledge.verify_day`, default Sunday) the same worker re-checks
+active entries against newer user messages: a clear contradiction supersedes
+the old entry with a corrected one, while confirmed entries stay unchanged.
+With tools enabled, verification also uses web search for external facts and
+inspects or tests the workspace for entries about the assistant itself (for
+example a bug that has since been fixed). The weekly worklog records each
+entry's verdict and reason, especially which entries were invalidated and why.
 `hot.md` auto-promotes explicit, reinforced or preference/decision entries
 (capped at 1,600 characters); the request's trailing live-context message gets
 those bullets plus a few keyword-matched entries from the store, with the total
