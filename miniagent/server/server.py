@@ -181,6 +181,11 @@ PAGES_MIME = {
     ".pdf": "application/pdf",
 }
 
+# The Texas Hold'em POC game. Unlike the per-user `/pages` route this is a
+# trusted project served to any signed-in user from a regular route, with no
+# sandboxed CSP, so its relative asset URLs stay same-origin.
+POKER_ROOT = PROJECT_ROOT / "projects" / "poker"
+
 
 def _doc_scope(who: dict | None,
                users_root: Path = USERS_DATA_ROOT) -> list[Path]:
@@ -993,6 +998,54 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _poker_get(self, tail: str) -> None:
+        """The poker POC from `projects/poker/`, under the normal login session.
+
+        The difference from `_pages_get` is the point: this route sends no
+        sandboxed `Content-Security-Policy`, so the document keeps its real
+        origin and its `styles.css` / `js/*.js` sub-resources are same-origin
+        requests that carry the session cookie. The tail is unescaped once
+        (same rule as `/pages`: a double unescape would turn an encoded
+        `%252e%252e` back into `..`) and must resolve inside `projects/poker/`;
+        resolution follows symlinks, so a link out of the tree fails the
+        containment check too. A directory reached without a trailing slash is
+        redirected to the slashed form, because the page's relative asset URLs
+        resolve one level up without it.
+        """
+        if tail in ("", "/"):
+            target = POKER_ROOT.resolve()
+        else:
+            relative = unquote(tail.lstrip("/"))
+            if (not relative or relative.startswith("/")
+                    or ".." in Path(relative).parts):
+                return self._json(404, {"error": "not_found", "path": "/poker"})
+            target = (POKER_ROOT / relative).resolve()
+            if target != POKER_ROOT and not target.is_relative_to(POKER_ROOT):
+                return self._json(404, {"error": "not_found", "path": "/poker"})
+        if target.is_dir():
+            if not tail.endswith("/"):
+                self.send_response(302)
+                self.send_header("Location", "/poker" + tail + "/")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            target = target / "index.html"
+        if not target.is_file():
+            return self._json(404, {"error": "not_found", "path": "/poker"})
+        try:
+            body = target.read_bytes()
+        except OSError:
+            return self._json(404, {"error": "not_found", "path": "/poker"})
+        mime = PAGES_MIME.get(target.suffix.lower(),
+                              "application/octet-stream")
+        self.send_response(200)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(body)
+
     def _gmail_disconnect(self) -> None:
         who = self._identity() or {}
         manager = getattr(self.server, "email_manager", None)
@@ -1223,6 +1276,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._gmail_attachment(url.path[len("/gmail/attachment/"):])
         if url.path == "/pages" or url.path.startswith(PAGES_PREFIX):
             return self._pages_get(url.path[len("/pages"):])
+        if url.path == "/poker" or url.path.startswith("/poker/"):
+            # After the login gate above: anonymous requests get the usual
+            # 401. Signed-in users get the game same-origin, no sandbox CSP.
+            return self._poker_get(url.path[len("/poker"):])
         if url.path == "/me":
             who = self._identity() or {}
             return self._json(200, {"user": {key: who.get(key) for key in

@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Texas Hold'em POC</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app">
+  <header>
+    <h1>Texas Hold'em <span class="sub">Blinds $2/$4 · Stacks $10,000</span></h1>
+  </header>
+
+  <section id="start-screen">
+    <div id="start-title">Texas Hold'em</div>
+    <div id="start-sub">Beat every AI to the last chip</div>
+    <div id="start-players">
+      <label for="ai-count">AI players: <span id="ai-count-label">1 AI player</span></label>
+      <input type="range" id="ai-count" min="1" max="4" step="1" value="1">
+    </div>
+    <button id="btn-start" class="btn primary big">Start Game</button>
+  </section>
+
+  <main id="table" class="hidden">
+    <div id="turn-chip" class="hidden" aria-hidden="true"></div>
+    <div id="ai-seats"></div>
+
+    <div id="center">
+      <div id="board-cards" class="hole-cards"></div>
+      <div id="pot">Pot: $0</div>
+      <div id="street-label"></div>
+      <div id="result-banner" class="hidden"></div>
+    </div>
+
+    <div class="seat human-seat" id="human-seat">
+      <div class="seat-name">You <span class="stack" id="human-stack">$10,000</span></div>
+      <div class="hole-cards" id="human-holes"></div>
+      <div class="seat-status" id="human-status"></div>
+    </div>
+  </main>
+
+  <section id="controls" class="hidden">
+    <button id="btn-fold" class="btn danger">Fold</button>
+    <button id="btn-check" class="btn">Check</button>
+    <button id="btn-call" class="btn primary">Call <span id="call-amount"></span></button>
+    <div id="raise-controls">
+      <div class="presets">
+        <button class="btn preset" data-frac="0.5">½ Pot</button>
+        <button class="btn preset" data-frac="1">Pot</button>
+        <button class="btn preset" data-frac="all">All-in</button>
+      </div>
+      <div class="raise-row">
+        <input type="range" id="raise-slider" min="0" max="100" step="1" value="0">
+        <input type="number" id="raise-amount" min="0" step="1" value="0">
+        <button id="btn-raise" class="btn primary">Raise</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="gameover" class="hidden">
+    <div id="gameover-text"></div>
+    <button id="btn-newgame" class="btn primary big">New Game</button>
+  </section>
+
+  <button id="btn-next-hand" class="btn primary big hidden">Deal Next Hand</button>
+
+  <section id="log-section">
+    <h2>Hand History</h2>
+    <div id="log"></div>
+  </section>
+</div>
+
+<script src="js/deck.js"></script>
+<script src="js/evaluator.js"></script>
+<script src="js/engine.js"></script>
+<script src="js/ai.js"></script>
+<script src="js/ui.js"></script>
+</body>
+</html>
