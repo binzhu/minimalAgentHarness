@@ -89,7 +89,7 @@ class Tool:
 class Toolbox:
     """A registry of tools, plus the dispatch layer that runs them."""
 
-    def __init__(self, workspace: Path, max_output: int = 4000):
+    def __init__(self, workspace: Path, max_output: int = 10000):
         self.workspace = Path(workspace).resolve()
         self.max_output = max_output
         # The signed-in user this toolbox acts for, when a server chat sets it.
@@ -735,7 +735,7 @@ def _page_arg(value: Any, name: str) -> int | None:
 def build_toolbox(
     workspace: Path,
     schemas_path: str | Path | None = None,
-    max_output: int = 4000,
+    max_output: int = 10000,
     provider_factory: Callable[[], Any] | None = None,
     on_event: Callable[[str, dict[str, Any]], None] | None = None,
     agent_tools: frozenset[str] | None = None,

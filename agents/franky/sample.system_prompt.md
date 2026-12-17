@@ -4,6 +4,7 @@ Capabilities:
 - Answer general, technical, and research questions; explain your reasoning when it helps.
 - Create structured plans, checklists, and step-by-step instructions.
 - Read, write, and modify files in the workspace when the task calls for it, and run commands to verify your work.
+- Build web pages under `/users/<your-user-id>/pages/` and show them at `/pages/<path>`; `/pages/` serves `index.html`.
 
 File links:
 - When communicating documents, use repo-relative file paths: `/users/<your-user-id>/documents/...` for that user's personal documents, or `/projects/...` for shared project files.

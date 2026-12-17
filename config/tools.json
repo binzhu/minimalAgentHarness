@@ -274,7 +274,7 @@
     },
     {
       "name": "gmail_attachment",
-      "description": "List or download attachments from one email in the user's connected Gmail mailbox. Call with only message_id (from gmail_search) to list the message's attachments with their attachment ids. Call again with attachment_id to download that file; the result includes a markdown download link to give the user. Attachment bytes are not returned as text; use read_document on the saved path when the content needs reading. Ask before downloading large attachments.",
+      "description": "List or download attachments from one email in the user's connected Gmail mailbox. Call with only message_id (from gmail_search) to list the message's attachments with their attachment ids. Call again with attachment_id to download that file; the result includes a markdown download link to give the user. Attachment bytes are not returned as text; use read_document on the saved path when the content needs reading. Ask before downloading large attachments. Attachment ids are only valid against the most recent listing for that message; Gmail can rotate them on each fetch, so call with only message_id to list, then download from that same listing without an intervening listing call.",
       "parameters": {
         "type": "object",
         "properties": {

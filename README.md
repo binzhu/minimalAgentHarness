@@ -367,7 +367,9 @@ The email code needs no `pip` package; the OAuth client is the same
 
 **Search and attachment tools:** `gmail_search` lets the chat agent search the user's own connected mailbox for past mail. It uses Gmail search syntax (`from:alice@example.com after:2026/01/01`, `subject:invoice has:attachment`, `is:unread newer_than:7d`) and returns date, sender, subject, message id, attachment names and a short cleaned body excerpt. `gmail.search.max_results` (default 10, 1–50) caps results per call; `gmail.search.body_chars` (default 400, 50–4000) caps each excerpt. `gmail_attachment` lists one message's attachments with their attachment ids, then downloads a chosen attachment and returns a markdown download link. Saved files live in `users/<user>/gmail/attachments/` and are served only to that signed-in user at `/gmail/attachment/<key>`. `gmail.attachment.max_mb` (default 10, 1–100) caps each download. Both tools answer only for a connected mailbox; a signed-in user with no token gets a clear "not connected" error. Each user's tools read only that user's token.
 
-**Reading documents:** `read_document(path, start_page?, end_page?)` returns the text of a PDF, Word, Excel, PowerPoint, markdown or text file in the workspace, such as a saved email attachment. Pages without a text layer (scans) say so and need OCR or vision; images are not read. `tools.read_document.max_chars` (default 3500, 500–4000) caps one call's text; `tools.read_document.max_pages` (default 20, 1–100) caps pages per call.
+**Reading documents:** `read_document(path, start_page?, end_page?)` returns the text of a PDF, Word, Excel, PowerPoint, markdown or text file in the workspace, such as a saved email attachment. Pages without a text layer (scans) say so and need OCR or vision; images are not read. `tools.read_document.max_chars` (default 10000, 500–20000) caps one call's text; `tools.read_document.max_pages` (default 20, 1–100) caps pages per call.
+
+**Built web pages:** the agent can build HTML/CSS/JS pages under `users/<user>/pages/` (using `write_file` or `run_terminal_command`) and the user opens them at `/pages/<path>`. `GET /pages/` serves `index.html`; a directory serves its own `index.html`. The route is signed-in only and reads only that user's `pages/` folder. HTML is sent in a sandboxed origin (`Content-Security-Policy: sandbox allow-scripts allow-forms ...`), so page scripts run but cannot read the login cookie or call same-origin APIs. Assets need no sandbox rule; common web MIME types are served. Set `pages.enabled` to `false` in `config/server.json` to turn the route off.
 
 ### Cron task fields
 
@@ -594,6 +596,7 @@ cookie, and every request after that acts as that user:
 ```
 users/alice/                 # created on first sign-in; whole tree gitignored
 ├── documents/               # personal files served by /doc
+├── pages/                   # built web pages served by /pages
 ├── memory/                  # compaction archive + durable knowledge
 │   ├── archive/0001.jsonl   #   one numbered segment per compaction
 │   ├── summaries/0001.md    #   that compaction's summary

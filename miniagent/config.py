@@ -184,14 +184,21 @@ class RemindersSettings:
 
 
 @dataclass(frozen=True)
+class PagesSettings:
+    """Built web pages: per-user static files served at `/pages/<path>`."""
+
+    enabled: bool = True
+
+
+@dataclass(frozen=True)
 class ReadDocumentSettings:
     """Limits for the `read_document` tool.
 
     `max_chars` caps one call's returned text; `max_pages` caps how many
-    pages one call reads. Both stay under the toolbox output cap (4000).
+    pages one call reads. Both stay under the toolbox output cap (10000).
     """
 
-    max_chars: int = 3500
+    max_chars: int = 10000
     max_pages: int = 20
 
 
@@ -225,6 +232,7 @@ class ServerConfig:
     gmail: GmailSettings = field(default_factory=GmailSettings)
     knowledge: KnowledgeSettings = field(default_factory=KnowledgeSettings)
     reminders: RemindersSettings = field(default_factory=RemindersSettings)
+    pages: PagesSettings = field(default_factory=PagesSettings)
     tools: ToolsSettings = field(default_factory=ToolsSettings)
 
     def provider_settings(self, name: str | None = None) -> ProviderSettings:
@@ -316,23 +324,26 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
                                     "reminders", target, "09:00")
     if not reminders_time:
         raise ConfigError(f"{target}: reminders.default_time must be HH:MM")
+    pages_block = _settings_section(raw, "pages", target, ("enabled",))
+    pages = PagesSettings(
+        enabled=_bool_setting(pages_block, "enabled", "pages", target, True))
     tools_block = _settings_section(raw, "tools", target,
                                     ("websearch", "browser", "read_document"))
     read_document_block = _settings_section(
         tools_block, "read_document", target, ("max_chars", "max_pages"))
     read_document_chars = _optional_int(
         read_document_block, "max_chars", "tools.read_document", target,
-        minimum=500, maximum=4000)
+        minimum=500, maximum=20000)
     read_document_pages = _optional_int(
         read_document_block, "max_pages", "tools.read_document", target,
         minimum=1, maximum=100)
     read_document = ReadDocumentSettings(
-        max_chars=3500 if read_document_chars is None else read_document_chars,
+        max_chars=10000 if read_document_chars is None else read_document_chars,
         max_pages=20 if read_document_pages is None else read_document_pages,
     )
     _reject_unknown(
         raw, ("server", "provider", "google", "gmail", "knowledge",
-              "reminders", "tools"),
+              "reminders", "pages", "tools"),
         target)
 
     # Every provider block stays in the file, credentials included; only
@@ -414,6 +425,7 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
             push=_bool_setting(reminders_block, "push", "reminders",
                                target, True),
         ),
+        pages=pages,
         tools=ToolsSettings(
             websearch=_optional_object(tools_block, "websearch", "tools",
                                        target),

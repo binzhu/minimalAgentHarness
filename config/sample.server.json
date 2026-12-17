@@ -47,6 +47,9 @@
     }
   },
   "reminders": {},
+  "pages": {
+    "enabled": true
+  },
   "knowledge": {
     "idle_minutes": 5,
     "startup_catchup": true,
@@ -66,7 +69,7 @@
   },
   "tools": {
     "read_document": {
-      "max_chars": 3500,
+      "max_chars": 10000,
       "max_pages": 20
     },
     "websearch": {

@@ -93,4 +93,5 @@ Last updated: 2026-12-16
 | 2026-12-16 | Gmail search tool: per-user `gmail_search` (Gmail query syntax), cleaned/capped body excerpts, config `gmail.search` limits | `statusUpdate/2026-12-16T15-44-gmail-search-tool-shipped.md` |
 | 2026-12-16 | Gmail attachment tool: `gmail_attachment` lists/downloads attachments, per-user `/gmail/attachment/<key>` download link, `gmail.attachment.max_mb` cap | `statusUpdate/2026-12-16T16-20-gmail-attachment-tool-shipped.md` |
 | 2026-12-16 | Document reader tool: `read_document` returns page text of PDF/Office/text files, page range, `tools.read_document` caps | `statusUpdate/2026-12-16T16-35-read-document-tool-shipped.md` |
+| 2026-12-16 | Built web pages route: per-user `users/<user>/pages/` served at `/pages/<path>`, `pages.enabled` switch | `statusUpdate/2026-12-16T17-57-built-pages-route.md` |
 

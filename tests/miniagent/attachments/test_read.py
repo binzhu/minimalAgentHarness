@@ -167,7 +167,7 @@ class ReadDocumentConfigTest(unittest.TestCase):
         self.assertEqual(cfg.tools.read_document.max_pages, 5)
         path.write_text(json.dumps({"tools": {}}))
         cfg = load_server_config(path)
-        self.assertEqual(cfg.tools.read_document.max_chars, 3500)
+        self.assertEqual(cfg.tools.read_document.max_chars, 10000)
         self.assertEqual(cfg.tools.read_document.max_pages, 20)
         path.write_text(json.dumps({"tools": {"read_document": {
             "max_chars": 100}}}))

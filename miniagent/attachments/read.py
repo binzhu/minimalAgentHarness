@@ -21,7 +21,7 @@ SUPPORTED = "PDF, Word, Excel, PowerPoint, markdown and text files"
 
 
 def read_document(path: Path | str, *, start_page: int | None = None,
-                  end_page: int | None = None, max_chars: int = 3500,
+                  end_page: int | None = None, max_chars: int = 10000,
                   max_pages: int = 20) -> str:
     """Text of one workspace file, capped by characters and page count."""
     target = Path(path)

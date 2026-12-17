@@ -3,6 +3,7 @@
 Layout under `users/<user>/`:
 
     documents/    the user's files, served by /doc
+    pages/        built web pages, served by /pages
     memory/       compaction archives per chat, records.db, plus email records
     transcripts/  one JSON file per chat
     uploads/      uploaded files per chat
@@ -49,13 +50,16 @@ class UserData:
     def ensure(self, user_id: str) -> Path:
         """Create the user's folder and standard subfolders, if needed."""
         folder = self._path(user_id)
-        for name in ("documents", "memory", "transcripts",
+        for name in ("documents", "pages", "memory", "transcripts",
                      "uploads", "gmail", "cron", "push"):
             (folder / name).mkdir(parents=True, exist_ok=True)
         return folder
 
     def documents(self, user_id: str) -> Path:
         return self._path(user_id) / "documents"
+
+    def pages(self, user_id: str) -> Path:
+        return self._path(user_id) / "pages"
 
     def memory(self, chat_id: str) -> Path:
         owner, tail = _chat_parts(chat_id)

@@ -44,6 +44,7 @@ chmod 600 config/server.json
   "google": {},
   "gmail": {},
   "knowledge": {},
+  "pages": {},
   "tools": {
     "websearch": {},
     "browser": {}
@@ -115,6 +116,16 @@ Mailbox poller settings. It reuses the `google` OAuth client.
 | `search.max_results` | Highest number of messages one `gmail_search` call may return, 1 to 50. Default `10`; a call without `max_results` asks for 5. |
 | `search.body_chars` | Longest cleaned body excerpt per message, 50 to 4000 characters. Default `400`. |
 | `attachment.max_mb` | Largest single attachment `gmail_attachment` may download, 1 to 100 MB. Default `10`. |
+
+### `pages`
+
+Built web pages. The agent writes HTML/CSS/JS files under
+`users/<user>/pages/`, and `GET /pages/<path>` serves the signed-in user's own
+files (with HTML in a sandboxed origin).
+
+| Field | Meaning |
+| --- | --- |
+| `enabled` | Serve `/pages/<path>`. Default `true`. Set `false` to turn the route off. |
 
 ### `reminders`
 
@@ -244,8 +255,8 @@ PowerPoint, markdown and text files as text.
 
 | Field | Meaning |
 | --- | --- |
-| `max_chars` | Most characters one call returns, 500 to 4000. Default `3500`. |
+| `max_chars` | Most characters one call returns, 500 to 20000. Default `10000`. |
 | `max_pages` | Most pages one call reads, 1 to 100. Default `20`. |
 
 A missing or empty block keeps the defaults. The toolbox also caps every
-tool result at 4000 characters.
+tool result at 10000 characters.

@@ -160,6 +160,26 @@ PROJECTS_ROOT = PROJECT_ROOT / "projects"
 DOC_PREFIX = "/doc/"
 DOC_WRITE_EXTS = {".md", ".txt"}
 
+# Built web pages: per-user static files under `users/<user>/pages/`, served at
+# `/pages/<path>` so the agent can make an HTML page and the user opens it.
+PAGES_PREFIX = "/pages/"
+PAGES_MIME = {
+    ".html": "text/html; charset=utf-8",
+    ".htm": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".txt": "text/plain; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".ico": "image/x-icon",
+    ".pdf": "application/pdf",
+}
+
 
 def _doc_scope(who: dict | None,
                users_root: Path = USERS_DATA_ROOT) -> list[Path]:
@@ -384,6 +404,8 @@ class _Server(ThreadingHTTPServer):
     # process can observe about itself behind a proxy: it follows the Google
     # redirect URI. See `Handler._cookie_secure`.
     secure_cookies: bool = False
+    # `/pages/<path>` is on unless config/server.json turns it off.
+    pages_enabled: bool = True
     # `None` means this server was started without a Google client: no Google
     # door, so `/login` keeps its demo picker.
     google: oauth.Client | None = None
@@ -922,6 +944,54 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _pages_get(self, tail: str) -> None:
+        """One built web page or asset from the signed-in user's `pages/`.
+
+        The tail is unescaped once and must stay inside that user's folder;
+        the route is served only to the owner. HTML runs in a sandboxed
+        origin, so page scripts cannot use the signed-in cookie.
+        """
+        if not getattr(self.server, "pages_enabled", True):
+            return self._json(404, {"error": "not_found", "path": "/pages"})
+        who = self._identity() or {}
+        root = getattr(self.server, "userdata", None)
+        if root is None:
+            return self._json(404, {"error": "not_found", "path": "/pages"})
+        try:
+            base = root.pages(str(who.get("id") or "")).resolve()
+        except (OSError, ValueError):
+            return self._json(404, {"error": "not_found", "path": "/pages"})
+        relative = unquote(tail.lstrip("/")) or "index.html"
+        if relative.startswith("/") or ".." in Path(relative).parts:
+            return self._json(404, {"error": "not_found", "path": "/pages"})
+        target = (base / relative).resolve()
+        if target != base and not target.is_relative_to(base):
+            return self._json(404, {"error": "not_found", "path": "/pages"})
+        if target.is_dir():
+            target = target / "index.html"
+        if not target.is_file():
+            return self._json(404, {"error": "not_found", "path": "/pages"})
+        try:
+            body = target.read_bytes()
+        except OSError:
+            return self._json(404, {"error": "not_found", "path": "/pages"})
+        mime = PAGES_MIME.get(target.suffix.lower(),
+                              "application/octet-stream")
+        self.send_response(200)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        if mime.startswith("text/html"):
+            # Opaque origin: scripts may run and forms may submit, but page
+            # code cannot read the signed-in cookie or call same-origin APIs.
+            self.send_header(
+                "Content-Security-Policy",
+                "sandbox allow-scripts allow-forms allow-modals allow-popups",
+            )
+        self.end_headers()
+        self.wfile.write(body)
+
     def _gmail_disconnect(self) -> None:
         who = self._identity() or {}
         manager = getattr(self.server, "email_manager", None)
@@ -1150,6 +1220,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._gmail_status()
         if url.path.startswith("/gmail/attachment/"):
             return self._gmail_attachment(url.path[len("/gmail/attachment/"):])
+        if url.path == "/pages" or url.path.startswith(PAGES_PREFIX):
+            return self._pages_get(url.path[len("/pages"):])
         if url.path == "/me":
             who = self._identity() or {}
             return self._json(200, {"user": {key: who.get(key) for key in
@@ -1844,6 +1916,7 @@ def make_server(
     gmail_client: oauth.Client | None = None,
     gmail_accounts: GmailAccounts | None = None,
     userdata: UserData | None = None,
+    pages_enabled: bool = True,
 ) -> _Server:
     httpd = _Server((host, port), Handler)
     httpd.chats = chats
@@ -1864,6 +1937,7 @@ def make_server(
     httpd.google = google
     httpd.gmail_client = gmail_client
     httpd.gmail_accounts = gmail_accounts
+    httpd.pages_enabled = pages_enabled
     httpd.gmail_flows = {}
     httpd.gmail_flows_lock = threading.Lock()
     httpd.email_manager = None
@@ -2288,7 +2362,8 @@ def main(argv: list[str] | None = None) -> int:
                             logins=LoginStore(runtime.dir / "sessions.json"),
                             google=google, chats_index=chats_index,
                             gmail_client=gmail_client,
-                            gmail_accounts=gmail_accounts)
+                            gmail_accounts=gmail_accounts,
+                            pages_enabled=settings.pages.enabled)
     except OSError as exc:
         print(f"error: cannot bind {args.host}:{args.port}: {exc}", file=sys.stderr)
         lock.close()
