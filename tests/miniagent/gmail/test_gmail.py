@@ -8,6 +8,7 @@ Run with:
 from __future__ import annotations
 
 import base64
+import copy
 import json
 import tempfile
 import unittest
@@ -27,8 +28,27 @@ from miniagent.gmail.reminders import (
     apply_reminder_ops,
     reminder_date,
 )
+from miniagent.agent.tools import Toolbox
+from miniagent.config import (
+    ConfigError,
+    GmailAttachmentSettings,
+    GmailSearchSettings,
+    GmailSettings,
+    load_server_config,
+)
+from miniagent.gmail.attachments import (
+    content_disposition,
+    decode_attachment,
+    find_attachment,
+    list_attachments,
+    read_attachment,
+    safe_mime,
+    save_attachment,
+)
+from miniagent.gmail.search import search_mail
 from miniagent.gmail.service import EmailService, Notifier
 from miniagent.gmail.state import GmailState
+from miniagent.gmail.tools import bind_gmail_tools
 from miniagent.gmail.triage import TriageError, parse_outcome
 
 
@@ -613,6 +633,362 @@ class TokenStoreTest(unittest.TestCase):
                          "fresh")
         self.assertEqual(calls, ["r1"])
         self.assertEqual(reloaded.access_token(), "fresh")
+
+
+class SearchFakeClient:
+    def __init__(self, messages: dict[str, dict], ids: list[str],
+                 missing: tuple[str, ...] = ()) -> None:
+        self.messages = messages
+        self.ids = ids
+        self.missing = set(missing)
+        self.query = None
+        self.max_results = None
+        self.attachment_data: dict[tuple[str, str], bytes] = {}
+        self.attachment_calls: list[tuple[str, str]] = []
+
+    def list_messages(self, query: str = "in:inbox",
+                      max_results: int = 50) -> dict:
+        self.query = query
+        self.max_results = max_results
+        if not self.ids:
+            return {}
+        return {"messages": [{"id": mid} for mid in self.ids]}
+
+    def get_message(self, message_id: str) -> dict:
+        if message_id in self.missing:
+            raise MessageNotFound("gone")
+        return self.messages[message_id]
+
+    def get_attachment(self, message_id: str, attachment_id: str) -> dict:
+        key = (message_id, attachment_id)
+        self.attachment_calls.append(key)
+        if key not in self.attachment_data:
+            raise GmailError("attachment missing")
+        return encoded(self.attachment_data[key])
+
+
+def html_message(mid: str, body: str) -> dict:
+    message = raw_message(mid=mid, body="")
+    message["payload"]["mimeType"] = "text/html"
+    data = base64.urlsafe_b64encode(body.encode()).decode().rstrip("=")
+    message["payload"]["body"] = {"data": data}
+    return message
+
+
+def attachment_message(mid: str, attachments: list[dict]) -> dict:
+    """A multipart message with one or more downloadable parts."""
+    message = raw_message(mid=mid)
+    text = message["payload"]
+    parts = [text]
+    for item in attachments:
+        parts.append({
+            "mimeType": item.get("mime", "application/pdf"),
+            "filename": item.get("filename", "file.pdf"),
+            "body": {
+                "attachmentId": item["attachment_id"],
+                "size": item.get("size", 3),
+            },
+        })
+    message["payload"] = {
+        "mimeType": "multipart/mixed",
+        "headers": text["headers"],
+        "parts": parts,
+    }
+    return message
+
+
+def encoded(data: bytes) -> dict:
+    return {"data": base64.urlsafe_b64encode(data).decode().rstrip("=")}
+
+
+class SearchTest(unittest.TestCase):
+    def test_search_formats_cleans_and_skips_missing(self) -> None:
+        client = SearchFakeClient({
+            "m1": raw_message(mid="m1", subject="Sign-up due Friday"),
+            "m2": html_message(
+                "m2", "<p>Hello <b>there</b></p><p>See you.</p>"
+                      "<blockquote>old quoted text</blockquote>"),
+        }, ids=["m1", "gone", "m2"], missing=("gone",))
+        out = search_mail(client, "  from:school  ", max_results=5,
+                          body_chars=200)
+        self.assertEqual(client.query, "from:school")
+        self.assertEqual(client.max_results, 5)
+        self.assertIn("3 message(s) for \"from:school\":", out)
+        self.assertIn("[1]", out)
+        self.assertIn("School <school@example.com>", out)
+        self.assertIn("Sign-up due Friday", out)
+        self.assertIn("id: m1", out)
+        self.assertIn("Please sign up by Friday.", out)
+        self.assertIn("[2]", out)
+        self.assertIn("Hello there", out)
+        self.assertNotIn("<p>", out)
+        self.assertNotIn("[3]", out)
+        self.assertNotIn("limit", out)
+
+    def test_search_reports_limit(self) -> None:
+        client = SearchFakeClient(
+            {"m1": raw_message(mid="m1"), "m2": raw_message(mid="m2")},
+            ids=["m1", "m2"])
+        out = search_mail(client, "in:inbox", max_results=2, body_chars=100)
+        self.assertIn("limit 2 reached", out)
+
+    def test_search_no_match_and_empty_query(self) -> None:
+        client = SearchFakeClient({}, ids=[])
+        self.assertIn("No messages match", search_mail(client, "nothing"))
+        with self.assertRaises(ValueError):
+            search_mail(client, "   ")
+
+    def test_search_body_excerpt_is_capped(self) -> None:
+        long_body = "word " * 80
+        client = SearchFakeClient(
+            {"m1": raw_message(mid="m1", body=long_body)}, ids=["m1"])
+        out = search_mail(client, "q", max_results=1, body_chars=40)
+        self.assertIn("[... cut ...]", out)
+
+    def test_search_mentions_attachments(self) -> None:
+        message = attachment_message("m1", [{
+            "attachment_id": "ATT1", "filename": "invoice.pdf",
+            "mime": "application/pdf", "size": 2048}])
+        client = SearchFakeClient({"m1": message}, ids=["m1"])
+        out = search_mail(client, "q", max_results=1, body_chars=100)
+        self.assertIn("attachments: invoice.pdf (2 KB)", out)
+        self.assertIn("gmail_attachment", out)
+
+
+class GmailToolTest(unittest.TestCase):
+    class Accounts:
+        def __init__(self, connected: bool = True) -> None:
+            self.is_connected = connected
+
+        def connected(self, user_id: str) -> bool:
+            self.user_id = user_id
+            return self.is_connected
+
+        def store(self, user_id: str):
+            raise AssertionError("store should not be called with a factory")
+
+    def _box(self, accounts, client, *, allowed=None, max_mb: int = 1,
+             dir_path: Path | None = None) -> Toolbox:
+        self.dir = dir_path or Path(tempfile.mkdtemp())
+        box = Toolbox(Path(tempfile.mkdtemp()))
+        bind_gmail_tools(
+            box, accounts, user_id="alice",
+            settings=GmailSettings(
+                search=GmailSearchSettings(max_results=2, body_chars=100),
+                attachment=GmailAttachmentSettings(max_mb=max_mb)),
+            attachments_dir=self.dir,
+            allowed=allowed,
+            client_factory=lambda user_id: client,
+        )
+        return box
+
+    def test_tool_registered_and_caps_results(self) -> None:
+        client = SearchFakeClient(
+            {"m1": raw_message(mid="m1"), "m2": raw_message(mid="m2")},
+            ids=["m1", "m2"])
+        box = self._box(self.Accounts(), client)
+        self.assertIsNotNone(box.get("gmail_search"))
+        out = box.call("gmail_search", json.dumps(
+            {"query": "subject:Sign-up", "max_results": 99}))
+        self.assertEqual(client.query, "subject:Sign-up")
+        self.assertEqual(client.max_results, 2)
+        self.assertIn("limit 2 reached", out)
+
+    def test_not_connected_gives_clear_error(self) -> None:
+        box = self._box(self.Accounts(connected=False), None)
+        out = box.call("gmail_search", json.dumps({"query": "q"}))
+        self.assertTrue(out.startswith("ERROR: Gmail is not connected"))
+
+    def test_empty_query_is_a_tool_error(self) -> None:
+        client = SearchFakeClient({}, ids=[])
+        box = self._box(self.Accounts(), client)
+        out = box.call("gmail_search", json.dumps({"query": "  "}))
+        self.assertTrue(out.startswith("ERROR: query must not be empty"))
+
+    def test_attachment_tool_lists_and_downloads(self) -> None:
+        message = attachment_message("m1", [{
+            "attachment_id": "ATT1", "filename": "invoice.pdf",
+            "mime": "application/pdf", "size": 4}])
+        client = SearchFakeClient({"m1": message}, ids=[])
+        client.attachment_data[("m1", "ATT1")] = b"PDF!"
+        box = self._box(self.Accounts(), client)
+        self.assertIsNotNone(box.get("gmail_attachment"))
+        listing = box.call("gmail_attachment",
+                           json.dumps({"message_id": "m1"}))
+        self.assertIn("invoice.pdf", listing)
+        self.assertIn("ATT1", listing)
+        out = box.call("gmail_attachment", json.dumps(
+            {"message_id": "m1", "attachment_id": "ATT1"}))
+        self.assertIn("Downloaded", out)
+        key = out.split("/gmail/attachment/")[1].split(")")[0]
+        self.assertIn(f"[invoice.pdf](/gmail/attachment/{key})", out)
+        saved = read_attachment(self.dir, key)
+        self.assertIsNotNone(saved)
+        path, name, mime = saved
+        self.assertEqual(path.read_bytes(), b"PDF!")
+        self.assertEqual(name, "invoice.pdf")
+        self.assertEqual(mime, "application/pdf")
+
+    def test_attachment_download_tolerates_new_gmail_ids(self) -> None:
+        message = attachment_message("m1", [{
+            "attachment_id": "ATT1", "filename": "invoice.pdf",
+            "mime": "application/pdf", "size": 4}])
+        client = RotatingIdClient({"m1": message}, ids=[])
+        client.attachment_data[("m1", "ATT1")] = b"PDF!"
+        box = self._box(self.Accounts(), client)
+        listing = box.call("gmail_attachment", json.dumps({"message_id": "m1"}))
+        self.assertIn("ATT1-v1", listing)
+        # Second fetch gives ATT1-v2; the id from the listing is ATT1-v1.
+        out = box.call("gmail_attachment", json.dumps(
+            {"message_id": "m1", "attachment_id": "ATT1-v1"}))
+        self.assertIn("Downloaded", out)
+        self.assertEqual(client.attachment_calls, [("m1", "ATT1-v2")])
+        key = out.split("/gmail/attachment/")[1].split(")")[0]
+        saved = read_attachment(self.dir, key)
+        self.assertIsNotNone(saved)
+        path, name, mime = saved
+        self.assertEqual(path.read_bytes(), b"PDF!")
+        self.assertEqual(name, "invoice.pdf")
+        self.assertEqual(mime, "application/pdf")
+
+    def test_attachment_too_large_and_unknown_id(self) -> None:
+        message = attachment_message("m1", [{
+            "attachment_id": "ATT1", "filename": "big.pdf",
+            "mime": "application/pdf", "size": 5 * 1024 * 1024}])
+        client = SearchFakeClient({"m1": message}, ids=[])
+        box = self._box(self.Accounts(), client, max_mb=1)
+        out = box.call("gmail_attachment", json.dumps(
+            {"message_id": "m1", "attachment_id": "ATT1"}))
+        self.assertTrue(out.startswith("ERROR:"))
+        self.assertIn("max_mb", out)
+        self.assertEqual(client.attachment_calls, [])
+        out = box.call("gmail_attachment", json.dumps(
+            {"message_id": "m1", "attachment_id": "NOPE"}))
+        self.assertTrue(out.startswith("ERROR: Message m1 has no attachment"))
+
+    def test_attachment_not_connected_and_allowed_filter(self) -> None:
+        box = self._box(self.Accounts(connected=False), None)
+        out = box.call("gmail_attachment", json.dumps({"message_id": "m1"}))
+        self.assertTrue(out.startswith("ERROR: Gmail is not connected"))
+        client = SearchFakeClient({}, ids=[])
+        box = self._box(self.Accounts(), client,
+                        allowed=frozenset({"gmail_search"}))
+        self.assertIsNone(box.get("gmail_attachment"))
+        self.assertIsNotNone(box.get("gmail_search"))
+
+
+class RotatingIdClient(SearchFakeClient):
+    """Gmail-like fake: each message fetch gives new attachment ids."""
+
+    def __init__(self, messages, ids):
+        super().__init__(messages, ids)
+        self.fetches = 0
+
+    def get_message(self, message_id: str) -> dict:
+        self.fetches += 1
+        message = copy.deepcopy(super().get_message(message_id))
+        for part in message["payload"]["parts"]:
+            body = part.get("body") or {}
+            if isinstance(body, dict) and body.get("attachmentId"):
+                body["attachmentId"] = f"{body['attachmentId']}-v{self.fetches}"
+        return message
+
+    def get_attachment(self, message_id: str, attachment_id: str) -> dict:
+        self.attachment_calls.append((message_id, attachment_id))
+        base_id = attachment_id.rsplit("-v", 1)[0]
+        key = (message_id, base_id)
+        if key not in self.attachment_data:
+            raise GmailError("attachment missing")
+        return encoded(self.attachment_data[key])
+
+
+class AttachmentTest(unittest.TestCase):
+    def test_list_attachments_reads_nested_parts(self) -> None:
+        message = attachment_message("m1", [])
+        message["payload"]["parts"].append({
+            "mimeType": "multipart/related",
+            "parts": [{
+                "mimeType": "image/jpeg",
+                "headers": [{"name": "Content-Disposition",
+                             "value": 'inline; filename="photo.jpg"'}],
+                "body": {"attachmentId": "ATT2", "size": 4096},
+            }],
+        })
+        message["payload"]["parts"].append({
+            "mimeType": "application/pdf",
+            "filename": "invoice.pdf",
+            "body": {"attachmentId": "ATT1", "size": 2048},
+        })
+        notes = list_attachments(message)
+        self.assertEqual([n.attachment_id for n in notes], ["ATT2", "ATT1"])
+        self.assertEqual(notes[0].filename, "photo.jpg")
+        self.assertEqual(notes[0].mime, "image/jpeg")
+        self.assertEqual(notes[1].filename, "invoice.pdf")
+        self.assertIs(find_attachment(notes, "ATT1"), notes[1])
+        self.assertIsNone(find_attachment(notes, "missing"))
+
+    def test_decode_attachment_validates_data(self) -> None:
+        self.assertEqual(decode_attachment(encoded(b"hello")), b"hello")
+        with self.assertRaises(ValueError):
+            decode_attachment({})
+        with self.assertRaises(ValueError):
+            decode_attachment({"data": "not base64!!"})
+
+    def test_save_and_read_attachment_safely(self) -> None:
+        directory = Path(tempfile.mkdtemp())
+        info = list_attachments(attachment_message("m1", [{
+            "attachment_id": "ATT1", "filename": "../../secret.pdf",
+            "mime": "application/pdf", "size": 3}]))[0]
+        saved = save_attachment(directory, "m1", info, b"abc")
+        self.assertEqual(saved.filename, "secret.pdf")
+        self.assertEqual(saved.path.parent, directory)
+        again = save_attachment(directory, "m1", info, b"abcd")
+        self.assertEqual(again.path, saved.path)
+        entry = read_attachment(directory, saved.key)
+        self.assertIsNotNone(entry)
+        path, name, mime = entry
+        self.assertEqual(path.read_bytes(), b"abcd")
+        self.assertEqual(name, "secret.pdf")
+        self.assertEqual(mime, "application/pdf")
+        self.assertIsNone(read_attachment(directory, "../x"))
+        self.assertIsNone(read_attachment(directory, "0" * 24))
+
+    def test_headers_are_sanitised(self) -> None:
+        header = content_disposition('bad"\r\nname.pdf')
+        self.assertNotIn("\r", header)
+        self.assertNotIn("\n", header)
+        self.assertIn("filename*=UTF-8''", header)
+        self.assertEqual(safe_mime("text/plain\r\nX: y"),
+                         "application/octet-stream")
+        self.assertEqual(safe_mime("application/pdf"), "application/pdf")
+
+
+class SearchConfigTest(unittest.TestCase):
+    def test_gmail_search_settings_parse_and_validate(self) -> None:
+        path = Path(tempfile.mkdtemp()) / "server.json"
+        path.write_text(json.dumps({"gmail": {"search": {
+            "max_results": 3, "body_chars": 200}}}))
+        cfg = load_server_config(path)
+        self.assertEqual(cfg.gmail.search.max_results, 3)
+        self.assertEqual(cfg.gmail.search.body_chars, 200)
+        path.write_text(json.dumps({"gmail": {}}))
+        cfg = load_server_config(path)
+        self.assertEqual(cfg.gmail.search.max_results, 10)
+        self.assertEqual(cfg.gmail.search.body_chars, 400)
+        path.write_text(json.dumps({"gmail": {"search": {"max_results": 0}}}))
+        with self.assertRaises(ConfigError):
+            load_server_config(path)
+
+    def test_gmail_attachment_settings_parse_and_validate(self) -> None:
+        path = Path(tempfile.mkdtemp()) / "server.json"
+        path.write_text(json.dumps({"gmail": {"attachment":
+                                         {"max_mb": 25}}}))
+        self.assertEqual(load_server_config(path).gmail.attachment.max_mb, 25)
+        path.write_text(json.dumps({"gmail": {}}))
+        self.assertEqual(load_server_config(path).gmail.attachment.max_mb, 10)
+        path.write_text(json.dumps({"gmail": {"attachment": {"max_mb": 0}}}))
+        with self.assertRaises(ConfigError):
+            load_server_config(path)
 
 
 if __name__ == "__main__":

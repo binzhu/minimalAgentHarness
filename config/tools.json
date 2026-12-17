@@ -122,6 +122,30 @@
       }
     },
     {
+      "name": "read_document",
+      "description": "Read the text of a PDF, Word, Excel, PowerPoint, markdown or text file in the workspace, page by page. Use it to understand an email attachment after gmail_attachment saved it, or any document file. Returns cleaned text; pages without a text layer (scans) say so and need OCR or vision. Images are not read. Use start_page and end_page to read a long document in parts.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "File path relative to the workspace."
+          },
+          "start_page": {
+            "type": "integer",
+            "description": "First page to read, 1-based. Default 1."
+          },
+          "end_page": {
+            "type": "integer",
+            "description": "Last page to read, inclusive. Default the last page."
+          }
+        },
+        "required": [
+          "path"
+        ]
+      }
+    },
+    {
       "name": "write_file",
       "description": "Create or overwrite a text file. Parent directories are created.",
       "parameters": {
@@ -226,6 +250,46 @@
           }
         },
         "required": []
+      }
+    },
+    {
+      "name": "gmail_search",
+      "description": "Search the user's connected Gmail mailbox with Gmail search syntax, for example 'from:alice@example.com after:2026/01/01', 'subject:invoice has:attachment', or 'is:unread newer_than:7d'. Use it for questions about past email. Returns matching messages with date, sender, subject, message id and a short body excerpt. New mail arrives as chat notifications separately. Spam and trash are not searched unless the query says in:anywhere.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Gmail search query, using Gmail operators like from:, subject:, after:, before:, has:attachment."
+          },
+          "max_results": {
+            "type": "integer",
+            "description": "How many messages to return. Default 5; capped by the server setting gmail.search.max_results."
+          }
+        },
+        "required": [
+          "query"
+        ]
+      }
+    },
+    {
+      "name": "gmail_attachment",
+      "description": "List or download attachments from one email in the user's connected Gmail mailbox. Call with only message_id (from gmail_search) to list the message's attachments with their attachment ids. Call again with attachment_id to download that file; the result includes a markdown download link to give the user. Attachment bytes are not returned as text; use read_document on the saved path when the content needs reading. Ask before downloading large attachments.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "message_id": {
+            "type": "string",
+            "description": "Gmail message id from gmail_search."
+          },
+          "attachment_id": {
+            "type": "string",
+            "description": "Attachment id from the listing. Omit to list attachments only."
+          }
+        },
+        "required": [
+          "message_id"
+        ]
       }
     },
     {

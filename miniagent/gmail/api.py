@@ -2,7 +2,8 @@
 
 Only the calls this feature needs: the mailbox profile (its historyId), the
 history list (new messages since a cursor), a message list (the fallback when
-the history cursor has expired) and one message. Every failure becomes a
+the history cursor has expired), one message and one attachment's bytes. Every
+failure becomes a
 `GmailError`; an expired or unknown history cursor is a distinct
 `HistoryExpired`, so the caller can fall back without guessing from the text.
 """
@@ -65,6 +66,17 @@ def list_messages(access_token: str, query: str = "in:inbox",
 def get_message(access_token: str, message_id: str) -> dict:
     safe = urllib.parse.quote(str(message_id), safe="")
     return _get(f"{BASE}/messages/{safe}?format=full", access_token)
+
+
+def get_attachment(access_token: str, message_id: str,
+                   attachment_id: str) -> dict:
+    """The base64url data of one attachment part of a message."""
+    safe_message = urllib.parse.quote(str(message_id), safe="")
+    safe_attachment = urllib.parse.quote(str(attachment_id), safe="")
+    return _get(
+        f"{BASE}/messages/{safe_message}/attachments/{safe_attachment}",
+        access_token,
+    )
 
 
 def _get(url: str, access_token: str, expired_ok: bool = False) -> dict:
@@ -132,6 +144,10 @@ class GmailClient:
 
     def get_message(self, message_id: str) -> dict:
         return self._call(lambda token: get_message(token, message_id))
+
+    def get_attachment(self, message_id: str, attachment_id: str) -> dict:
+        return self._call(
+            lambda token: get_attachment(token, message_id, attachment_id))
 
 
 def _detail(exc: urllib.error.HTTPError) -> str:

@@ -4,7 +4,7 @@ Where the project stands: current state and the shipped record. For what is
 pending, see `projectTracker.md`. Status docs under `statusUpdate/` are the
 historical record — one per change, implementation detail.
 
-Last updated: 2026-12-15
+Last updated: 2026-12-16
 
 
 ## Current state
@@ -90,4 +90,7 @@ Last updated: 2026-12-15
 | 2026-12-15 | Knowledge scheduling: per-chat checkpoints, 5-minute idle extraction, startup catch-up, daily 03:00 safety net; compaction distiller removed | `statusUpdate/2026-12-15T20-45-knowledge-scheduling-shipped.md` |
 | 2026-12-15 | Knowledge embeddings: optional unraid Ollama embeddings, derived vector cache, hybrid keyword+meaning ranking with keyword fallback | `statusUpdate/2026-12-15T21-20-knowledge-embeddings-shipped.md` |
 | 2026-12-15 | Knowledge embedding model switched nomic-embed-text → embeddinggemma; SEMANTIC_MIN 0.55 → 0.40; vectors rebuilt | `statusUpdate/2026-12-15T21-39-knowledge-embeddinggemma.md` |
+| 2026-12-16 | Gmail search tool: per-user `gmail_search` (Gmail query syntax), cleaned/capped body excerpts, config `gmail.search` limits | `statusUpdate/2026-12-16T15-44-gmail-search-tool-shipped.md` |
+| 2026-12-16 | Gmail attachment tool: `gmail_attachment` lists/downloads attachments, per-user `/gmail/attachment/<key>` download link, `gmail.attachment.max_mb` cap | `statusUpdate/2026-12-16T16-20-gmail-attachment-tool-shipped.md` |
+| 2026-12-16 | Document reader tool: `read_document` returns page text of PDF/Office/text files, page range, `tools.read_document` caps | `statusUpdate/2026-12-16T16-35-read-document-tool-shipped.md` |
 

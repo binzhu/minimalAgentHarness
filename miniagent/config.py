@@ -83,6 +83,28 @@ class GoogleSettings:
 
 
 @dataclass(frozen=True)
+class GmailSearchSettings:
+    """Limits for the `gmail_search` tool.
+
+    `max_results` is the highest number of messages one call may return;
+    `body_chars` caps each message's cleaned body excerpt.
+    """
+
+    max_results: int = 10
+    body_chars: int = 400
+
+
+@dataclass(frozen=True)
+class GmailAttachmentSettings:
+    """Limits for the `gmail_attachment` tool.
+
+    `max_mb` is the largest single attachment the tool downloads, in MB.
+    """
+
+    max_mb: int = 10
+
+
+@dataclass(frozen=True)
 class GmailSettings:
     """Gmail poller settings: legacy owner, poll interval and OAuth redirect.
 
@@ -91,13 +113,17 @@ class GmailSettings:
     `poll` is a duration like `5m`; absent means every 5 minutes. `triage` is
     the model pass interval like `2h`; absent means every 2 hours. `redirect`
     is the registered `/gmail/google` URI; absent rebuilds it from the Google
-    client's redirect origin.
+    client's redirect origin. `search` tunes the on-demand search tool;
+    `attachment` tunes attachment downloads.
     """
 
     user: str | None = None
     poll: str | None = None
     triage: str | None = None
     redirect: str | None = None
+    search: GmailSearchSettings = field(default_factory=GmailSearchSettings)
+    attachment: GmailAttachmentSettings = field(
+        default_factory=GmailAttachmentSettings)
 
 
 @dataclass(frozen=True)
@@ -158,6 +184,18 @@ class RemindersSettings:
 
 
 @dataclass(frozen=True)
+class ReadDocumentSettings:
+    """Limits for the `read_document` tool.
+
+    `max_chars` caps one call's returned text; `max_pages` caps how many
+    pages one call reads. Both stay under the toolbox output cap (4000).
+    """
+
+    max_chars: int = 3500
+    max_pages: int = 20
+
+
+@dataclass(frozen=True)
 class ToolsSettings:
     """The `tools` blocks from config/server.json, still unparsed.
 
@@ -167,6 +205,8 @@ class ToolsSettings:
 
     websearch: dict[str, Any] | None = None
     browser: dict[str, Any] | None = None
+    read_document: ReadDocumentSettings = field(
+        default_factory=ReadDocumentSettings)
 
 
 @dataclass(frozen=True)
@@ -217,7 +257,27 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
     google = _settings_section(raw, "google", target,
                                ("client_id", "client_secret", "redirect"))
     gmail = _settings_section(raw, "gmail", target,
-                              ("user", "poll", "triage", "redirect"))
+                              ("user", "poll", "triage", "redirect",
+                               "search", "attachment"))
+    gmail_search_block = _settings_section(
+        gmail, "search", target, ("max_results", "body_chars"))
+    gmail_search_max = _optional_int(
+        gmail_search_block, "max_results", "gmail.search", target,
+        minimum=1, maximum=50)
+    gmail_search_body = _optional_int(
+        gmail_search_block, "body_chars", "gmail.search", target,
+        minimum=50, maximum=4000)
+    gmail_search = GmailSearchSettings(
+        max_results=10 if gmail_search_max is None else gmail_search_max,
+        body_chars=400 if gmail_search_body is None else gmail_search_body,
+    )
+    gmail_attachment_block = _settings_section(
+        gmail, "attachment", target, ("max_mb",))
+    gmail_attachment_max = _optional_int(
+        gmail_attachment_block, "max_mb", "gmail.attachment", target,
+        minimum=1, maximum=100)
+    gmail_attachment = GmailAttachmentSettings(
+        max_mb=10 if gmail_attachment_max is None else gmail_attachment_max)
     knowledge_block = _settings_section(
         raw, "knowledge", target,
         ("idle_minutes", "startup_catchup", "daily_at",
@@ -257,7 +317,19 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
     if not reminders_time:
         raise ConfigError(f"{target}: reminders.default_time must be HH:MM")
     tools_block = _settings_section(raw, "tools", target,
-                                    ("websearch", "browser"))
+                                    ("websearch", "browser", "read_document"))
+    read_document_block = _settings_section(
+        tools_block, "read_document", target, ("max_chars", "max_pages"))
+    read_document_chars = _optional_int(
+        read_document_block, "max_chars", "tools.read_document", target,
+        minimum=500, maximum=4000)
+    read_document_pages = _optional_int(
+        read_document_block, "max_pages", "tools.read_document", target,
+        minimum=1, maximum=100)
+    read_document = ReadDocumentSettings(
+        max_chars=3500 if read_document_chars is None else read_document_chars,
+        max_pages=20 if read_document_pages is None else read_document_pages,
+    )
     _reject_unknown(
         raw, ("server", "provider", "google", "gmail", "knowledge",
               "reminders", "tools"),
@@ -324,6 +396,8 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
             poll=_optional_str(gmail, "poll", "gmail", target),
             triage=_optional_str(gmail, "triage", "gmail", target),
             redirect=_optional_str(gmail, "redirect", "gmail", target),
+            search=gmail_search,
+            attachment=gmail_attachment,
         ),
         knowledge=KnowledgeSettings(
             idle_minutes=_int_setting(knowledge_block, "idle_minutes",
@@ -345,6 +419,7 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
                                        target),
             browser=_optional_object(tools_block, "browser", "tools",
                                      target),
+            read_document=read_document,
         ),
     )
 

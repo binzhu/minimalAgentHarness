@@ -37,7 +37,14 @@
     "user": "operator",
     "poll": "5m",
     "triage": "2h",
-    "redirect": null
+    "redirect": null,
+    "search": {
+      "max_results": 10,
+      "body_chars": 400
+    },
+    "attachment": {
+      "max_mb": 10
+    }
   },
   "reminders": {},
   "knowledge": {
@@ -58,6 +65,10 @@
     }
   },
   "tools": {
+    "read_document": {
+      "max_chars": 3500,
+      "max_pages": 20
+    },
     "websearch": {
       "provider": "searxng",
       "searxng": {

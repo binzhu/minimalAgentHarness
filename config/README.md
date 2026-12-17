@@ -112,6 +112,9 @@ Mailbox poller settings. It reuses the `google` OAuth client.
 | `poll` | Poll interval, for example `5m`. Default every 5 minutes. A poll only runs regex checks and queues mail. |
 | `triage` | Model triage interval, for example `2h`. Default every 2 hours. The model drains queued mail on this tick. |
 | `redirect` | Registered Gmail redirect URI, for example `https://host/gmail/google`. |
+| `search.max_results` | Highest number of messages one `gmail_search` call may return, 1 to 50. Default `10`; a call without `max_results` asks for 5. |
+| `search.body_chars` | Longest cleaned body excerpt per message, 50 to 4000 characters. Default `400`. |
+| `attachment.max_mb` | Largest single attachment `gmail_attachment` may download, 1 to 100 MB. Default `10`. |
 
 ### `reminders`
 
@@ -233,3 +236,16 @@ Shared fields:
 The step budget for a real server run normally comes from
 `agents/browser/agent.json` (`max_steps`), which overrides both engine blocks.
 A missing or empty `tools.browser` block means the browser tool is not offered.
+
+### `tools.read_document`
+
+Limits for the `read_document` tool, which reads PDF, Word, Excel,
+PowerPoint, markdown and text files as text.
+
+| Field | Meaning |
+| --- | --- |
+| `max_chars` | Most characters one call returns, 500 to 4000. Default `3500`. |
+| `max_pages` | Most pages one call reads, 1 to 100. Default `20`. |
+
+A missing or empty block keeps the defaults. The toolbox also caps every
+tool result at 4000 characters.

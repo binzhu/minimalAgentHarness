@@ -216,7 +216,8 @@ def _show_status(status: dict) -> None:
     # compaction, which keeps every message in the transcript.
     print(f"  context   {context.get('messages', status.get('messages', 0))} messages, "
           f"{context.get('chars', 0):,} chars "
-          f"~{context.get('tokens', 0):,} tokens (estimate)")
+          f"{context.get('tokens', 0):,} tokens "
+          f"({context.get('token_source', 'estimate: chars / 4')})")
 
 
 def _show_context(status: dict) -> None:
@@ -226,14 +227,15 @@ def _show_context(status: dict) -> None:
         print("context is empty")
         return
     width = max(len(section["label"]) for section in sections)
+    source = context.get('token_source', 'estimate: chars / 4')
     print(f"\n{BOLD}context{RESET}   {context.get('messages', status.get('messages', 0))} "
           f"messages, {context.get('chars', 0):,} chars "
-          f"~ {context.get('tokens', 0):,} tokens (estimate)\n")
+          f"{context.get('tokens', 0):,} tokens ({source})\n")
     for section in sections:
         print(f"  {section['label']:<{width}}  {section['count']:>4}  "
-              f"{section['chars']:>8,} chars  ~{section['tokens']:>6,} tok")
+              f"{section['chars']:>8,} chars  {section['tokens']:>7,} tok")
     print(f"  {'total':<{width}}  {'':>4}  {context.get('chars', 0):>8,} chars  "
-          f"~{context.get('tokens', 0):>6,} tok\n")
+          f"{context.get('tokens', 0):>7,} tok\n")
 
 
 HELP = f"""{BOLD}commands{RESET}

@@ -48,7 +48,10 @@ miniagent/
 │   ├── records.py   #   users/<user>/memory/email/: records, orders, quarantine
 │   ├── reminders.py #   reminder dates and edits to the cron schedule
 │   ├── triage.py    #   the email triager sub-agent and its JSON outcome
-│   └── service.py   #   the poll loop and the outcome handlers
+│   ├── service.py   #   the poll loop and the outcome handlers
+│   ├── search.py    #   on-demand Gmail search for the chat agent
+│   ├── attachments.py #  attachment parts, saved and read under a stable key
+│   └── tools.py     #   binds gmail_search and gmail_attachment per user
 ├── records/         # dated records per user in one SQLite file
 │   ├── store.py     #   records + entity aliases: records.db (users/<user>/memory/)
 │   └── tools.py     #   save_record and get_records tool bindings
@@ -58,6 +61,7 @@ miniagent/
 │   ├── paged.py     #   the PDF/Office “text or pixels, per page” machine
 │   ├── registry.py  #   the format table, and /capabilities
 │   ├── store.py     #   ids, paths, caches — knows no format
+│   ├── read.py      #   read_document: text out of PDF/Office/text files
 │   └── formats/     #   one module per kind; dropping one in registers it
 ├── web/             # index.html, login.html, app.js, chatlist.js, docview.js, manifest, sw.js, icons/
 config/
@@ -360,6 +364,10 @@ Setup:
 
 The email code needs no `pip` package; the OAuth client is the same
 `google` block in `config/server.json` that sign-in uses.
+
+**Search and attachment tools:** `gmail_search` lets the chat agent search the user's own connected mailbox for past mail. It uses Gmail search syntax (`from:alice@example.com after:2026/01/01`, `subject:invoice has:attachment`, `is:unread newer_than:7d`) and returns date, sender, subject, message id, attachment names and a short cleaned body excerpt. `gmail.search.max_results` (default 10, 1–50) caps results per call; `gmail.search.body_chars` (default 400, 50–4000) caps each excerpt. `gmail_attachment` lists one message's attachments with their attachment ids, then downloads a chosen attachment and returns a markdown download link. Saved files live in `users/<user>/gmail/attachments/` and are served only to that signed-in user at `/gmail/attachment/<key>`. `gmail.attachment.max_mb` (default 10, 1–100) caps each download. Both tools answer only for a connected mailbox; a signed-in user with no token gets a clear "not connected" error. Each user's tools read only that user's token.
+
+**Reading documents:** `read_document(path, start_page?, end_page?)` returns the text of a PDF, Word, Excel, PowerPoint, markdown or text file in the workspace, such as a saved email attachment. Pages without a text layer (scans) say so and need OCR or vision; images are not read. `tools.read_document.max_chars` (default 3500, 500–4000) caps one call's text; `tools.read_document.max_pages` (default 20, 1–100) caps pages per call.
 
 ### Cron task fields
 

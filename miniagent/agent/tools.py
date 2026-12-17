@@ -60,7 +60,8 @@ from .worklog import display_path, write_worklog
 # machine", not a broken install, so it is skipped rather than fatal.
 OPTIONAL_TOOLS = frozenset({"web_search", "browser", "coding_agent",
                             "knowledge_write", "search_knowledge",
-                            "save_record", "get_records", "schedule_reminder"})
+                            "save_record", "get_records", "schedule_reminder",
+                            "gmail_search", "gmail_attachment"})
 
 
 class ToolError(RuntimeError):
@@ -565,6 +566,26 @@ def _implementations(box: Toolbox,
         target.write_text(content, encoding="utf-8")
         return f"wrote {len(content)} chars to {target.relative_to(box.workspace)}"
 
+    def read_document(path: str, start_page: int | None = None,
+                      end_page: int | None = None) -> str:
+        """Text of a PDF, Office, markdown or text file, page by page."""
+        from ..attachments.protocol import AttachmentError
+        from ..attachments.read import read_document as extract_document
+
+        target = box._resolve(path)
+        if not target.is_file():
+            raise ToolError(f"no such file: {path!r}")
+        limits = tool_settings.read_document
+        try:
+            start = _page_arg(start_page, "start_page")
+            end = _page_arg(end_page, "end_page")
+            return extract_document(
+                target, start_page=start, end_page=end,
+                max_chars=limits.max_chars, max_pages=limits.max_pages,
+            )
+        except AttachmentError as exc:
+            raise ToolError(str(exc)) from None
+
     def run_python(code: str, timeout_seconds: int = 10) -> str:
         try:
             proc = subprocess.run(
@@ -684,6 +705,7 @@ def _implementations(box: Toolbox,
         "list_dir": list_dir,
         "read_file": read_file,
         "write_file": write_file,
+        "read_document": read_document,
         "run_python": run_python,
         "run_terminal_command": run_terminal_command,
         "pdf_fill": pdf_fill,
@@ -699,6 +721,15 @@ def _implementations(box: Toolbox,
     if coding is not None:
         implementations["coding_agent"] = coding
     return implementations
+
+
+def _page_arg(value: Any, name: str) -> int | None:
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        raise ToolError(f"{name} must be an integer") from None
 
 
 def build_toolbox(

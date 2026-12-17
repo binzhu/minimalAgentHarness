@@ -95,8 +95,14 @@ from ..gmail.auth import (
     new_flow as gmail_new_flow,
     with_redirect as gmail_with_redirect,
 )
+from ..gmail.attachments import (
+    content_disposition,
+    read_attachment,
+    safe_mime,
+)
 from ..gmail.manager import GmailManager
 from ..gmail.queue import EmailQueue
+from ..gmail.tools import bind_gmail_tools
 from .knowledge_catchup import KnowledgeCatchup
 from .knowledge_history import read_chat_history
 from ..gmail.service import (
@@ -885,6 +891,37 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(400, {"error": "bad_user"})
         return self._json(200, status)
 
+    def _gmail_attachment(self, key: str) -> None:
+        """One saved email attachment, downloaded as a file of its own.
+
+        Only the signed-in user's own folder is searched, so a key from
+        another user's mailbox cannot be reached.
+        """
+        who = self._identity() or {}
+        root = getattr(self.server, "userdata", None)
+        if root is None:
+            return self._json(404, {"error": "not_found",
+                                    "path": "/gmail/attachment"})
+        entry = read_attachment(
+            root.gmail(str(who.get("id") or "")) / "attachments", key)
+        if entry is None:
+            return self._json(404, {"error": "not_found",
+                                    "path": "/gmail/attachment"})
+        path, name, mime = entry
+        try:
+            body = path.read_bytes()
+        except OSError:
+            return self._json(404, {"error": "not_found",
+                                    "path": "/gmail/attachment"})
+        self.send_response(200)
+        self.send_header("Content-Type", safe_mime(mime))
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Disposition", content_disposition(name))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(body)
+
     def _gmail_disconnect(self) -> None:
         who = self._identity() or {}
         manager = getattr(self.server, "email_manager", None)
@@ -1111,6 +1148,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._gmail(url)
         if url.path == "/gmail/status":
             return self._gmail_status()
+        if url.path.startswith("/gmail/attachment/"):
+            return self._gmail_attachment(url.path[len("/gmail/attachment/"):])
         if url.path == "/me":
             who = self._identity() or {}
             return self._json(200, {"user": {key: who.get(key) for key in
@@ -2077,6 +2116,25 @@ def main(argv: list[str] | None = None) -> int:
             return wanted, f"maxContext {wanted:,}"
         return args.context_tokens, "server default"
 
+    # Gmail mailboxes: one OAuth client copy (redirect `/gmail/google`) and
+    # one token per signed-in user under `users/<user>/gmail/`. Old files in
+    # `.miniagent/gmail/` and single-mailbox files move into that layout once.
+    # Built before `make_chat` so each chat can bind the `gmail_search` tool.
+    legacy_gmail_user = settings.gmail.user or OPERATOR_ID
+    gmail_redirect = (settings.gmail.redirect
+                      or (google.origin + GMAIL_STATE_PATH if google else None))
+    gmail_client = None
+    gmail_accounts = None
+    if google is not None and gmail_redirect:
+        gmail_client = gmail_with_redirect(google, gmail_redirect)
+        gmail_accounts = GmailAccounts(
+            userdata.root, client=gmail_client,
+            legacy_token=runtime.dir / "gmail.json",
+            legacy_state=runtime.dir / "gmail-state.json",
+            legacy_user=legacy_gmail_user,
+            legacy_dir=runtime.dir / "gmail",
+        )
+
     def make_chat(chat_id: str, seeded: BuiltAgent | None = None) -> Chat:
         """Build one chat's agent, conversation and uploads.
 
@@ -2145,6 +2203,14 @@ def main(argv: list[str] | None = None) -> int:
                 agent.toolbox, userdata.cron(user_id) / "task.json",
                 user_id=user_id, chat_id=chat_id,
                 settings=settings.reminders,
+            )
+        # On-demand mailbox tools: the user's own connected Gmail only.
+        if gmail_accounts is not None:
+            bind_gmail_tools(
+                agent.toolbox, gmail_accounts,
+                user_id=user_id, settings=settings.gmail,
+                attachments_dir=userdata.gmail(user_id) / "attachments",
+                allowed=allowed,
             )
         transcript_store = FileTranscriptStore(userdata.transcripts(user_id))
         conversation = Conversation(agent, chat_id, transcript_store)
@@ -2216,23 +2282,6 @@ def main(argv: list[str] | None = None) -> int:
     operator = make_chat(OPERATOR_ID, built)  # also validates the config files
     chats.add(OPERATOR_ID, operator)
 
-    # Gmail mailboxes: one OAuth client copy (redirect `/gmail/google`) and
-    # one token per signed-in user under `users/<user>/gmail/`. Old files in
-    # `.miniagent/gmail/` and single-mailbox files move into that layout once.
-    legacy_gmail_user = settings.gmail.user or OPERATOR_ID
-    gmail_redirect = (settings.gmail.redirect
-                      or (google.origin + GMAIL_STATE_PATH if google else None))
-    gmail_client = None
-    gmail_accounts = None
-    if google is not None and gmail_redirect:
-        gmail_client = gmail_with_redirect(google, gmail_redirect)
-        gmail_accounts = GmailAccounts(
-            userdata.root, client=gmail_client,
-            legacy_token=runtime.dir / "gmail.json",
-            legacy_state=runtime.dir / "gmail-state.json",
-            legacy_user=legacy_gmail_user,
-            legacy_dir=runtime.dir / "gmail",
-        )
     try:
         httpd = make_server(chats, args.host, args.port, verbose=args.verbose,
                             users=users, userdata=userdata,
