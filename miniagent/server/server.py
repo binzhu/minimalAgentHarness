@@ -69,6 +69,7 @@ from ..attachments import (
 from ..attachments.limits import MAX_TEXT_BYTES
 from ..agent.compaction import DEFAULT_CONTEXT_TOKENS, Compactor
 from ..agent.context import append_live, user_line
+from ..agent.scope import apply_user_scope
 from ..agent.titling import suggest_title
 from ..knowledge.checkpoint import CheckpointStore
 from ..knowledge.prompt import compose_live
@@ -2209,6 +2210,12 @@ def main(argv: list[str] | None = None) -> int:
             legacy_dir=runtime.dir / "gmail",
         )
 
+    def is_admin_user(user_id: str) -> bool:
+        """The operator and users flagged admin keep the whole workspace."""
+        if user_id == OPERATOR_ID:
+            return True
+        return bool((users.get(user_id) or {}).get("admin"))
+
     def make_chat(chat_id: str, seeded: BuiltAgent | None = None) -> Chat:
         """Build one chat's agent, conversation and uploads.
 
@@ -2233,7 +2240,10 @@ def main(argv: list[str] | None = None) -> int:
 
         agent.live_context = live_with_user_id
         # Sub-agents started from this chat's toolbox get the same user id.
-        agent.toolbox.user_id = user_id
+        # A normal user gets only their own folders and a bwrap sandbox;
+        # admin and operator keep the whole workspace as before.
+        apply_user_scope(agent.toolbox, args.workspace, user_id,
+                         is_admin_user(user_id))
         # Everything personal lives in users/<owner>/; uploads are per chat,
         # so an id from one user is not even a filename in another's.
         uploads = UploadStore(userdata.uploads(chat_id))
@@ -2439,13 +2449,31 @@ def main(argv: list[str] | None = None) -> int:
         (lambda user_id, agent: knowledge_block(user_id, agent, "cron"))
         if cron_built.inject_knowledge else None
     )
+    cron_toolboxes: dict[str, Any] = {}
+
+    def cron_toolbox_for(user_id: str) -> Any:
+        """The cron agent's toolbox for one job owner."""
+        if is_admin_user(user_id):
+            box = cron_agent.toolbox
+            box.user_id = user_id
+            return box
+        box = cron_toolboxes.get(user_id)
+        if box is None:
+            user_built = build_agent(**{**agent_kwargs, "agent": "cron",
+                                        "system_prompt": None, "stream": False})
+            box = user_built.agent.toolbox
+            apply_user_scope(box, args.workspace, user_id, False)
+            cron_toolboxes[user_id] = box
+        return box
+
     cron = Cron(userdata.root,
                 runtime.dir / "cron-state.json", chats, httpd.users,
                 operator=cron_agent,
                 chat_id_of=main_chat_id,
                 push=httpd.push_sender,
                 knowledge_injection=cron_knowledge,
-                activity=activity)
+                activity=activity,
+                toolbox_for=cron_toolbox_for)
     cron.start()
 
     # Knowledge catch-up is server-owned: it has no chat reply to deliver and
@@ -2453,7 +2481,9 @@ def main(argv: list[str] | None = None) -> int:
     # process that stopped before an idle timer fired; the daily pass is the
     # safety net for chats that never go quiet.
     catchup = None
-    if settings.knowledge.startup_catchup or settings.knowledge.daily_at:
+    if (settings.knowledge.startup_catchup or settings.knowledge.daily_at
+            or (settings.knowledge.cleanup_day
+                and settings.knowledge.cleanup_at)):
         catchup = KnowledgeCatchup(
             userdata=userdata,
             chats_index=chats_index,
@@ -2464,6 +2494,7 @@ def main(argv: list[str] | None = None) -> int:
             activity=activity,
             workspace=args.workspace,
             tool_settings=settings.tools,
+            is_admin=is_admin_user,
         )
         catchup.start()
 

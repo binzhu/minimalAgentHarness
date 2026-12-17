@@ -15,12 +15,13 @@ model (it is unreachable, so keeping one around is pointless but harmless).
 Descriptions matter: they are read at the moment the model chooses. A vague
 description is a bug in how the model behaves, not in the model.
 
-Safety note: the file and Python tools below are scoped to the workspace
-directory they are given, while `run_terminal_command` runs a shell whose cwd is
-that directory — isolation of convenience, not a sandbox. Every failure is
-returned to the model as an "ERROR: ..." string instead of raising. Errors are
-data in an agent loop — the model can often recover if it can see what went
-wrong.
+Safety note: the file tools below are scoped to the workspace directory they
+are given; when a server user is not an admin, `Toolbox.allowed_roots` also
+limits every path tool to that user's folders, and `run_python` /
+`run_terminal_command` run through the `bwrap` sandbox in
+`miniagent/agent/sandbox.py`. Every failure is returned to the model as an
+"ERROR: ..." string instead of raising. Errors are data in an agent loop — the
+model can often recover if it can see what went wrong.
 """
 
 from __future__ import annotations
@@ -53,6 +54,7 @@ from ..config import (
     load_tool_schemas,
 )
 from .context import compose
+from .sandbox import SandboxError, sandbox_argv
 from .worklog import display_path, write_worklog
 
 # Tools that are declared in config/tools.json but whose implementation depends
@@ -92,6 +94,9 @@ class Toolbox:
     def __init__(self, workspace: Path, max_output: int = 10000):
         self.workspace = Path(workspace).resolve()
         self.max_output = max_output
+        # Normal users get a short list of allowed folders; admin users and
+        # the CLI keep None, which means the whole workspace.
+        self.allowed_roots: tuple[Path, ...] | None = None
         # The signed-in user this toolbox acts for, when a server chat sets it.
         # Sub-agents started through a tool read it for their live context.
         self.user_id: str | None = None
@@ -157,8 +162,23 @@ class Toolbox:
     # -- shared helpers ----------------------------------------------------- #
 
     def _resolve(self, raw: str) -> Path:
-        """Resolve a user-supplied path, refusing anything outside the workspace."""
-        path = (self.workspace / raw).resolve()
+        """Resolve a path inside the workspace and, when confined, inside the
+        user's allowed folders. Symlinks are followed before the check."""
+        if raw.startswith("/"):
+            absolute = Path(raw).resolve()
+            if absolute == self.workspace or self.workspace in absolute.parents:
+                path = absolute
+            else:
+                # Prompt and chat links use repo-relative paths with a leading
+                # slash (`/users/alice/documents/...`).
+                path = (self.workspace / raw.lstrip("/")).resolve()
+        else:
+            path = (self.workspace / raw).resolve()
+        if self.allowed_roots is not None:
+            if not any(path == root or root in path.parents
+                       for root in self.allowed_roots):
+                raise ToolError(f"path is outside your allowed folders: {raw!r}")
+            return path
         if path != self.workspace and self.workspace not in path.parents:
             raise ToolError(f"path escapes the workspace: {raw!r}")
         return path
@@ -451,6 +471,7 @@ def _coding_tool(
         sub_box = Toolbox(workspace)
         sub_box.on_event = box.on_event
         sub_box.user_id = box.user_id
+        sub_box.allowed_roots = box.allowed_roots
         for name in sorted(hands):
             spec = specs.get(name)
             sub_box.register(Tool(
@@ -566,7 +587,8 @@ def _implementations(box: Toolbox,
         target = box._resolve(path)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
-        return f"wrote {len(content)} chars to {target.relative_to(box.workspace)}"
+        return (f"wrote {len(content)} chars to "
+                f"/{target.relative_to(box.workspace)}")
 
     def read_document(path: str, start_page: int | None = None,
                       end_page: int | None = None) -> str:
@@ -588,10 +610,21 @@ def _implementations(box: Toolbox,
         except AttachmentError as exc:
             raise ToolError(str(exc)) from None
 
+    def _command_argv(argv: list[str]) -> list[str]:
+        """Wrap a child command in the sandbox when the toolbox is confined."""
+        if box.allowed_roots is None:
+            return argv
+        try:
+            return sandbox_argv(argv, workspace=box.workspace,
+                                roots=box.allowed_roots)
+        except SandboxError as exc:
+            raise ToolError(str(exc)) from None
+
     def run_python(code: str, timeout_seconds: int = 10) -> str:
+        argv = _command_argv([sys.executable, "-c", code])
         try:
             proc = subprocess.run(
-                [sys.executable, "-c", code],
+                argv,
                 cwd=box.workspace,
                 capture_output=True,
                 text=True,
@@ -603,10 +636,10 @@ def _implementations(box: Toolbox,
         return f"exit code {proc.returncode}\n{output.strip() or '(no output)'}"
 
     def run_terminal_command(command: str, timeout_seconds: int = 30) -> str:
+        argv = _command_argv(["/bin/sh", "-c", command])
         try:
             proc = subprocess.run(
-                command,
-                shell=True,
+                argv,
                 cwd=box.workspace,
                 capture_output=True,
                 text=True,
@@ -699,6 +732,12 @@ def _implementations(box: Toolbox,
         """Email triage model latency report from the triager worklogs."""
         from tools.gmail_latency.report import latency_report
 
+        if box.allowed_roots is not None:
+            # A normal user reads only their own triager worklogs.
+            wanted = str(user).strip() if user is not None else ""
+            if wanted and wanted != (box.user_id or ""):
+                raise ToolError("gmail_latency can only read your own worklogs")
+            user = box.user_id
         return latency_report(user=user or None, days=days, slowest=slowest)
 
     implementations: dict[str, Callable[..., str]] = {

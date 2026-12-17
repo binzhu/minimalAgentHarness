@@ -30,6 +30,7 @@ from miniagent.knowledge.store import HOT_MAX_CHARS, KnowledgeStore
 from miniagent.knowledge.vectors import VectorStore
 from miniagent.knowledge.verify import parse_verdict, verify_store
 from miniagent.knowledge.verify_agent import build_verify_toolbox
+from miniagent.server.chats import ChatIndex
 from miniagent.server.conversation import FileTranscriptStore
 from miniagent.server.knowledge_catchup import KnowledgeCatchup
 from miniagent.server.knowledge_history import read_chat_history
@@ -592,6 +593,62 @@ class CatchupTests(unittest.TestCase):
             and "gmail_attachment download works now" in str(msg.get("content"))
             for msg in provider.calls[1]["messages"]))
 
+    def test_deleted_chat_is_extracted_then_cleaned_up(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name) / "users"
+        userdata = UserData(root)
+        index = ChatIndex(root)
+        index.create("user", chat_id="user", main=True)
+        side = index.create("user")
+        chat_id = side["id"]
+        messages = [
+            {"role": "user", "content": "Remember my GPU is an RX 6800.",
+             "time": 100.0},
+        ]
+        store = FileTranscriptStore(userdata.transcripts("user"))
+        store.save(chat_id, messages, seal=0, base_seq=None)
+        (userdata.uploads(chat_id) / "a.txt").parent.mkdir(
+            parents=True, exist_ok=True)
+        (userdata.uploads(chat_id) / "a.txt").write_text("x", encoding="utf-8")
+        (userdata.memory(chat_id) / "archive").mkdir(parents=True,
+                                                     exist_ok=True)
+        index.remove("user", chat_id)
+
+        provider = FakeProvider(reply({
+            "kind": "fact", "topic": "hardware", "key": "hardware.gpu",
+            "text": "User's GPU is an RX 6800."}))
+        worker = KnowledgeCatchup(
+            userdata=userdata,
+            chats_index=index,
+            chats=SimpleNamespace(peek=lambda _chat_id: None),
+            provider_factory=lambda: provider,
+            settings=KnowledgeSettings(),
+            state_path=Path(tmp.name) / "state.json",
+        )
+        self.assertTrue(worker._catch_up("startup"))
+        self.assertEqual([e["id"] for e in index.deleted_extracted()],
+                         [chat_id])
+        self.assertEqual(len(KnowledgeStore(userdata.knowledge("user")).entries()),
+                         1)
+
+        sunday = datetime(2026, 12, 13, 3, 0)
+        self.assertTrue(worker._cleanup_due(sunday))
+        self.assertFalse(worker._cleanup_due(datetime(2026, 12, 14, 3, 0)))
+        self.assertFalse(worker._cleanup_due(datetime(2026, 12, 13, 2, 59)))
+        provider.calls.clear()
+        self.assertTrue(worker._cleanup())
+        self.assertEqual(provider.calls, [])
+        self.assertFalse(store.path(chat_id).exists())
+        self.assertFalse(userdata.uploads(chat_id).exists())
+        self.assertFalse(userdata.memory(chat_id).exists())
+        self.assertEqual(index.deleted_extracted(), [])
+        self.assertEqual([e["id"] for e in index.all_live()], ["user"])
+        worker._mark_cleanup()
+        state = json.loads((Path(tmp.name) / "state.json").read_text(
+            encoding="utf-8"))
+        self.assertIn("last_cleanup", state)
+
 
 class VerifyTests(unittest.TestCase):
     def setUp(self):
@@ -836,6 +893,30 @@ class ConfigTests(unittest.TestCase):
 
         for block in ({"idle_minutes": True}, {"daily_at": "3am"},
                       {"enabled": True}, {"inject": True}):
+            path.write_text(json.dumps({"knowledge": block}),
+                            encoding="utf-8")
+            with self.assertRaises(ConfigError):
+                load_server_config(path)
+
+    def test_cleanup_day_and_time_config(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "server.json"
+        defaults = KnowledgeSettings()
+        self.assertEqual(defaults.cleanup_day, "sunday")
+        self.assertEqual(defaults.cleanup_at, "03:00")
+        path.write_text(json.dumps({"knowledge": {
+            "cleanup_day": "Sat", "cleanup_at": "04:30"}}),
+            encoding="utf-8")
+        settings = load_server_config(path).knowledge
+        self.assertEqual(settings.cleanup_day, "saturday")
+        self.assertEqual(settings.cleanup_at, "04:30")
+        path.write_text(json.dumps({"knowledge": {
+            "cleanup_day": "", "cleanup_at": ""}}), encoding="utf-8")
+        settings = load_server_config(path).knowledge
+        self.assertEqual(settings.cleanup_day, "")
+        self.assertEqual(settings.cleanup_at, "")
+        for block in ({"cleanup_day": "funday"}, {"cleanup_at": "3am"}):
             path.write_text(json.dumps({"knowledge": block}),
                             encoding="utf-8")
             with self.assertRaises(ConfigError):

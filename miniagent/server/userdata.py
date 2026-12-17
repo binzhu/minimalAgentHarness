@@ -50,7 +50,7 @@ class UserData:
     def ensure(self, user_id: str) -> Path:
         """Create the user's folder and standard subfolders, if needed."""
         folder = self._path(user_id)
-        for name in ("documents", "pages", "memory", "transcripts",
+        for name in ("documents", "pages", "scratch", "memory", "transcripts",
                      "uploads", "gmail", "cron", "push"):
             (folder / name).mkdir(parents=True, exist_ok=True)
         return folder
@@ -60,6 +60,9 @@ class UserData:
 
     def pages(self, user_id: str) -> Path:
         return self._path(user_id) / "pages"
+
+    def scratch(self, user_id: str) -> Path:
+        return self._path(user_id) / "scratch"
 
     def memory(self, chat_id: str) -> Path:
         owner, tail = _chat_parts(chat_id)

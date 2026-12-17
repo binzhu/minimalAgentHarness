@@ -55,6 +55,8 @@
     "startup_catchup": true,
     "daily_at": "03:00",
     "verify_day": "sunday",
+    "cleanup_day": "sunday",
+    "cleanup_at": "03:00",
     "verify_web": true,
     "verify_checks": true,
     "verify_max_steps": 6,

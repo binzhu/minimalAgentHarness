@@ -172,6 +172,10 @@ class KnowledgeSettings:
     startup_catchup: bool = True
     daily_at: str = "03:00"
     verify_day: str = "sunday"
+    # Weekly no-model pass that removes the files of deleted chats whose
+    # knowledge extraction is done. `cleanup_day` empty disables it.
+    cleanup_day: str = "sunday"
+    cleanup_at: str = "03:00"
     verify_web: bool = True
     verify_checks: bool = True
     verify_max_steps: int = 6
@@ -295,8 +299,9 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
     knowledge_block = _settings_section(
         raw, "knowledge", target,
         ("idle_minutes", "startup_catchup", "daily_at", "verify_day",
-         "verify_web", "verify_checks", "verify_max_steps",
-         "verify_max_entries", "worklog", "extract", "embed"))
+         "cleanup_day", "cleanup_at", "verify_web", "verify_checks",
+         "verify_max_steps", "verify_max_entries", "worklog", "extract",
+         "embed"))
     extract_block = _settings_section(
         knowledge_block, "extract", target,
         ("_comment", "provider", "base_url", "model", "api_key"))
@@ -432,6 +437,10 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
                                     target, "03:00"),
             verify_day=_weekday_setting(knowledge_block, "verify_day",
                                         "knowledge", target, "sunday"),
+            cleanup_day=_weekday_setting(knowledge_block, "cleanup_day",
+                                         "knowledge", target, "sunday"),
+            cleanup_at=_clock_setting(knowledge_block, "cleanup_at",
+                                      "knowledge", target, "03:00"),
             verify_web=_bool_setting(knowledge_block, "verify_web",
                                      "knowledge", target, True),
             verify_checks=_bool_setting(knowledge_block, "verify_checks",

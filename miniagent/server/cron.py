@@ -218,13 +218,17 @@ class Cron:
                  chat_id_of: Callable[[str], str] | None = None,
                  push: Any = None,
                  knowledge_injection: Callable[[str, Any], str | None] | None = None,
-                 activity: Any | None = None) -> None:
+                 activity: Any | None = None,
+                 toolbox_for: Callable[[str], Any] | None = None) -> None:
         self.users_root = Path(users_root)
         self.activity = activity
         self.state_path = Path(state_path)
         self.chats = chats
         self.users = users
         self.operator = operator
+        # Optional per-user toolbox: each job runs inside its owner's scope
+        # and sandbox instead of the shared, full-workspace toolbox.
+        self.toolbox_for = toolbox_for
         # Optional per-user knowledge block for the job's live context. The
         # server passes it only when the cron profile sets inject_knowledge.
         self.knowledge_injection = knowledge_injection
@@ -592,6 +596,16 @@ class Cron:
         del self.operator.messages[:]
         had_live = hasattr(self.operator, "live_context")
         base_live = getattr(self.operator, "live_context", None)
+        base_toolbox = getattr(self.operator, "toolbox", None)
+        job_toolbox = None
+        if self.toolbox_for is not None:
+            try:
+                job_toolbox = self.toolbox_for(user_id)
+            except Exception as exc:  # noqa: BLE001 - fail closed, never run unscoped
+                self.log(f"cron: {task_id} has no scoped toolbox for {user_id}: "
+                         f"{type(exc).__name__}: {exc}")
+                return "failed"
+            self.operator.toolbox = job_toolbox
 
         def live() -> str | None:
             base = base_live() if base_live is not None else None
@@ -618,6 +632,8 @@ class Cron:
                      f"{type(exc).__name__}: {exc}")
             return "failed"
         finally:
+            if self.toolbox_for is not None and base_toolbox is not None:
+                self.operator.toolbox = base_toolbox
             if had_live:
                 self.operator.live_context = base_live
             else:

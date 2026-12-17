@@ -12,6 +12,10 @@ Other files stay separate on purpose:
 - `config/qwen4.tiktoken` — tokenizer data, not a config file.
 - `users/<user>/cron/task.json` — that user's live schedule.
 - `users.json` — who may sign in (accounts, admin flag, Google subject).
+  `admin: true` keeps the whole workspace for the agent's file and shell
+  tools; other signed-in users get only their own `users/<id>/documents/`,
+  `pages/`, `uploads/` and `scratch/` folders, and shell/Python runs in a
+  `bwrap` sandbox. No config lever turns this off; it follows the flag.
 - `agents/<name>/agent.json` — one agent profile, kept with that agent.
 
 ## Files
@@ -158,6 +162,8 @@ injection is controlled by `"inject_knowledge": true` in that profile.
 | `startup_catchup` | Scan live chats on server start and process anything after their checkpoints. Default `true`. |
 | `daily_at` | Daily safety-net time in 24-hour `HH:MM`, or `""` to disable it. Default `03:00`. |
 | `verify_day` | Weekday for the weekly re-check of stored knowledge, at `daily_at`. Full or three-letter name, or `""` to disable it. Needs `daily_at`. Default `sunday`. |
+| `cleanup_day` | Weekday for the weekly no-model cleanup of deleted, extracted chats, at `cleanup_at`. Full or three-letter name, or `""` to disable it. Default `sunday`. |
+| `cleanup_at` | Local `HH:MM` for the weekly cleanup, or `""` to disable it. Needs `cleanup_day`. Default `03:00`. |
 | `verify_web` | Let verification call `web_search` to check external facts (versions, prices, documentation, public information). Default `true`. Needs `tools.websearch` set up; without it external facts are left unchanged. |
 | `verify_checks` | Let verification inspect the workspace and run tests or commands for entries about this assistant's own tools, code or behavior (for example a fixed bug). Default `true`. It never edits files. |
 | `verify_max_steps` | Most model steps per entry when tools are used, 1 to 20. Default `6`. |
@@ -167,6 +173,13 @@ injection is controlled by `"inject_knowledge": true` in that profile.
 Compaction does not run a separate knowledge model call: archived segments are
 part of the next idle, startup or daily pass. A failed model call leaves the
 checkpoint unchanged, so the same messages are retried later.
+
+Deleted chats stay in the extraction set until a pass reaches the end of the
+chat; the chat is then marked extracted. On the weekly cleanup pass (default
+Sunday 03:00, no model call) the server removes the transcript, uploads and
+memory archive of every deleted, extracted chat, clears its knowledge
+checkpoint and forgets its chat list entry. A file error leaves the entry in
+place for the next week's run.
 
 Both scheduled passes belong to the `knowledge_qa` agent
 (`agents/knowledge_qa/`). The daily pass writes a one-line worklog per user.

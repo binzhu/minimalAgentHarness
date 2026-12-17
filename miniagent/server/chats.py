@@ -20,7 +20,10 @@ Two id shapes, on purpose:
 
 A deleted chat stays in the file as `deleted: true`: it leaves the page but its
 transcript, uploads and archive stay on disk, so a delete is never a loss of
-data, and a legacy transcript cannot be adopted a second time.
+data, and a legacy transcript cannot be adopted a second time. Deleted chats
+stay eligible for knowledge extraction; once a pass completes, the entry is
+marked `extracted: true`, and the weekly cleanup can then remove its files and
+forget the entry.
 
 One chat per user is the main chat: the id equal to the user id (or the oldest
 live chat when there is none). It cannot be deleted, so a user always keeps a
@@ -124,7 +127,7 @@ class ChatIndex:
     def all_live(self) -> list[dict]:
         """Every live chat across users, adopting legacy transcripts.
 
-        Used by the knowledge catch-up worker. It does not create a chat for a
+        Used by the weekly verify pass. It does not create a chat for a
         user who has neither a list entry nor a legacy transcript; only users
         with a real record are returned.
         """
@@ -146,6 +149,57 @@ class ChatIndex:
                 out.extend({**entry, "main": entry["id"] == main}
                            for entry in entries)
             return out
+
+    def all_extractable(self) -> list[dict]:
+        """Every chat the knowledge worker still reads: live and deleted.
+
+        A deleted chat is included until its extraction is marked done. Live
+        chats keep their `main` flag; deleted entries carry `deleted: true`.
+        """
+        with self._lock:
+            out = self.all_live()
+            for user_id in sorted(self._users):
+                for entry in self._users.get(user_id, []):
+                    if entry.get("deleted") and not entry.get("extracted"):
+                        out.append({**entry, "deleted": True, "main": False})
+            return out
+
+    def deleted_extracted(self) -> list[dict]:
+        """Deleted chats whose knowledge extraction has finished."""
+        with self._lock:
+            return [
+                {**entry, "main": False}
+                for user_id in sorted(self._users)
+                for entry in self._users.get(user_id, [])
+                if entry.get("deleted") and entry.get("extracted")
+            ]
+
+    def mark_extracted(self, chat_id: str) -> bool:
+        """Mark a deleted chat's extraction done so cleanup can remove it."""
+        owner = owner_of(chat_id)
+        with self._lock:
+            for entry in self._users.get(owner, []):
+                if entry["id"] != chat_id or not entry.get("deleted"):
+                    continue
+                entry["extracted"] = True
+                self._save(owner)
+                return True
+            return False
+
+    def forget(self, chat_id: str) -> bool:
+        """Remove a deleted, extracted chat's entry after its files are gone."""
+        owner = owner_of(chat_id)
+        with self._lock:
+            entries = self._users.get(owner, [])
+            kept = [entry for entry in entries
+                    if not (entry["id"] == chat_id
+                            and entry.get("deleted")
+                            and entry.get("extracted"))]
+            if len(kept) == len(entries):
+                return False
+            self._users[owner] = kept
+            self._save(owner)
+            return True
 
     def get(self, user_id: str, chat_id: str) -> dict | None:
         """One live chat, or `None` — which is also how a deleted one reads."""
@@ -195,6 +249,7 @@ class ChatIndex:
             "created": now,
             "updated": now,
             "deleted": False,
+            "extracted": False,
         }
         with self._lock:
             self._users.setdefault(user_id, []).append(entry)
@@ -277,6 +332,7 @@ class ChatIndex:
                 if entry["id"] == main:
                     return False
                 entry["deleted"] = True
+                entry["extracted"] = False
                 entry["updated"] = time.time()
                 self._save(user_id)
                 return True
@@ -406,4 +462,7 @@ def _clean_entry(entry: dict, user_id: str) -> dict | None:
         # Every entry this module keeps is either live or explicitly deleted;
         # a missing flag means the file was written before it existed.
         "deleted": entry.get("deleted") is True,
+        # Set after a deleted chat's knowledge extraction has finished, so
+        # the weekly cleanup may remove its files.
+        "extracted": entry.get("extracted") is True,
     }

@@ -1,0 +1,114 @@
+"""Tests for per-user tool scope: path jail and bwrap sandbox."""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from miniagent.agent.scope import apply_user_scope, scoped_roots
+from miniagent.agent.sandbox import SandboxError, bwrap_path, sandbox_argv
+from miniagent.agent.tools import build_toolbox
+
+TOOLS = frozenset({
+    "list_dir", "read_file", "write_file", "run_python",
+    "run_terminal_command",
+})
+
+
+class ScopeTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.workspace = Path(tempfile.mkdtemp())
+        (self.workspace / "users" / "bob" / "documents").mkdir(parents=True)
+        (self.workspace / "users" / "bob" / "documents" / "secret.txt").write_text(
+            "bob only", encoding="utf-8")
+        (self.workspace / "config").mkdir()
+        (self.workspace / "config" / "users.json").write_text(
+            '{"users": []}', encoding="utf-8")
+        self.alice = self.workspace / "users" / "alice"
+        (self.alice / "memory").mkdir(parents=True)
+        (self.alice / "memory" / "knowledge.md").write_text(
+            "private memory", encoding="utf-8")
+
+    def make_box(self, admin: bool = False):
+        box = build_toolbox(self.workspace, agent_tools=TOOLS)
+        apply_user_scope(box, self.workspace, "alice", admin)
+        return box
+
+    def call(self, box, name: str, **args) -> str:
+        return box.call(name, json.dumps(args))
+
+    def test_normal_user_writes_only_own_folders(self) -> None:
+        box = self.make_box()
+        out = self.call(box, "write_file",
+                        path="/users/alice/documents/plan.md", content="hello")
+        self.assertIn("/users/alice/documents/plan.md", out)
+        self.assertTrue((self.alice / "documents" / "plan.md").is_file())
+        self.assertIn("hello", self.call(
+            box, "read_file", path="/users/alice/documents/plan.md"))
+
+        for blocked in ("users/bob/documents/secret.txt",
+                        "config/users.json",
+                        "users/alice/memory/knowledge.md",
+                        "../outside.txt"):
+            out = self.call(box, "read_file", path=blocked)
+            self.assertTrue(out.startswith("ERROR: path is outside"),
+                            (blocked, out))
+
+    def test_symlink_escape_is_blocked(self) -> None:
+        box = self.make_box()
+        link = self.alice / "documents" / "escape.txt"
+        link.symlink_to(self.workspace / "config" / "users.json")
+        out = self.call(box, "read_file",
+                        path="users/alice/documents/escape.txt")
+        self.assertTrue(out.startswith("ERROR: path is outside"), out)
+
+    def test_admin_keeps_full_workspace(self) -> None:
+        box = self.make_box(admin=True)
+        self.assertIsNone(box.allowed_roots)
+        out = self.call(box, "read_file", path="config/users.json")
+        self.assertIn('{"users": []}', out)
+        out = self.call(box, "read_file",
+                        path="users/bob/documents/secret.txt")
+        self.assertIn("bob only", out)
+
+    def test_scoped_roots_create_expected_folders(self) -> None:
+        roots = scoped_roots(self.workspace, "alice")
+        names = [path.name for path in roots]
+        self.assertEqual(names, ["documents", "pages", "uploads", "scratch"])
+        self.assertTrue(all(path.is_dir() for path in roots))
+
+    def test_sandbox_rejects_root_outside_workspace(self) -> None:
+        with self.assertRaises(SandboxError):
+            sandbox_argv(["/bin/true"], workspace=self.workspace,
+                         roots=[Path("/etc")])
+
+    def test_terminal_and_python_are_sandboxed(self) -> None:
+        box = self.make_box()
+        out = self.call(box, "run_terminal_command",
+                        command="cat users/bob/documents/secret.txt")
+        if bwrap_path() is None:
+            self.assertIn("bwrap", out)
+            return
+        self.assertIn("No such file", out)
+
+        out = self.call(box, "run_terminal_command",
+                        command="ls users/alice && touch users/alice/documents/a.txt")
+        self.assertIn("documents", out)
+        self.assertTrue((self.alice / "documents" / "a.txt").is_file())
+
+        out = self.call(box, "run_python",
+                        code="from pathlib import Path; "
+                             "Path('users/alice/scratch/p.txt').write_text('ok'); "
+                             "print(Path('users/alice/scratch/p.txt').read_text())")
+        self.assertInclude(out, "exit code 0")
+        self.assertIn("ok", out)
+        self.assertTrue((self.alice / "scratch" / "p.txt").is_file())
+
+    def assertInclude(self, text: str, part: str) -> None:
+        self.assertIn(part, text)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -533,6 +533,11 @@ startup, and daily at 03:00; the first pass for a chat covers its whole history
 once. A completed pass advances the checkpoint even when it saves nothing, and
 a failed model call leaves it unchanged for the next pass. Compaction has no
 separate knowledge hook: sealed segments are part of the next scheduled read.
+Deleted chats stay in the extraction set until a pass reaches the end of the
+chat; they are then marked extracted. Once a week (`knowledge.cleanup_day`,
+default Sunday at `knowledge.cleanup_at`, default 03:00) a no-model pass removes
+the transcript, uploads and memory archive of every deleted, extracted chat,
+clears its checkpoint and forgets its chat list entry.
 The scheduled passes belong to the `knowledge_qa` agent
 (`agents/knowledge_qa/`). The daily pass writes a one-line worklog per user.
 Once a week (`knowledge.verify_day`, default Sunday) the same worker re-checks
@@ -606,6 +611,7 @@ cookie, and every request after that acts as that user:
 users/alice/                 # created on first sign-in; whole tree gitignored
 ├── documents/               # personal files served by /doc
 ├── pages/                   # built web pages served by /pages
+├── scratch/                 # working files for sandboxed shell/Python
 ├── memory/                  # compaction archive + durable knowledge
 │   ├── archive/0001.jsonl   #   one numbered segment per compaction
 │   ├── summaries/0001.md    #   that compaction's summary
@@ -628,7 +634,14 @@ config/users.json            # who may sign in (seeded with Alice and Bob
 ```
 
 Each user gets their own `Agent`, `Session`, context budget and event stream,
-built the first time they are seen. A row's `maxContext` sets that budget:
+built the first time they are seen. A row's `admin: true` flag (and the
+operator bearer) keeps the whole workspace for the agent's tools. A normal
+signed-in user is limited to `users/<id>/documents/`, `pages/`, `uploads/` and
+`scratch/`: file tools refuse any other path, and `run_python` and
+`run_terminal_command` run in a Bubblewrap (`bwrap`) sandbox with only those
+folders visible and no network. If `bwrap` is missing, shell and Python fail
+for that user instead of running unsandboxed. A row's `maxContext` sets that
+budget:
 
 ```json
 {"users": [
@@ -1256,8 +1269,9 @@ You now have the skeleton. Production harnesses add:
   (currently Qwen4, from `config/qwen4.tiktoken`), so any other model still
   falls back to `chars / 4`
 - **Approval gates** for destructive tools (`write_file` outside a scratch dir)
-- **Real sandboxing** — `run_python` here runs in your workspace with a timeout,
-  not in a container. Don't hand it untrusted models or untrusted code.
+- **CLI sandboxing** — the server sandboxes normal users' `run_python` and
+  `run_terminal_command` with `bwrap`, but the CLI still runs tools in the
+  workspace with a timeout and no sandbox. Don't hand untrusted code to the CLI.
 
 The interesting engineering is almost entirely in item 3: an agent is a
 context-management problem wearing a tool-use hat.
