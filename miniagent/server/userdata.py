@@ -12,6 +12,7 @@ Layout under `users/<user>/`:
     gmail/        token.json and state.json for the connected mailbox
     cron/         task.json and queue.json for this user's schedule
     push/         subscriptions.json and vapid.json for this user's push
+    secrets/      credential files for tools (SMB shares and others)
 
 User ids are validated before they become paths, because the id is the folder
 name. The reserved operator chat uses the same layout as any web user.
@@ -51,8 +52,12 @@ class UserData:
         """Create the user's folder and standard subfolders, if needed."""
         folder = self._path(user_id)
         for name in ("documents", "pages", "scratch", "memory", "transcripts",
-                     "uploads", "gmail", "cron", "push"):
+                     "uploads", "gmail", "cron", "push", "secrets"):
             (folder / name).mkdir(parents=True, exist_ok=True)
+        try:
+            (folder / "secrets").chmod(0o700)
+        except OSError:
+            pass
         return folder
 
     def documents(self, user_id: str) -> Path:
@@ -93,6 +98,16 @@ class UserData:
 
     def push(self, user_id: str) -> Path:
         return self._path(user_id) / "push"
+
+    def secrets(self, user_id: str) -> Path:
+        """This user's credential folder for server-side tools."""
+        folder = self._path(user_id) / "secrets"
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            folder.chmod(0o700)
+        except OSError:
+            pass
+        return folder
 
     def chats(self, user_id: str) -> Path:
         return self._path(user_id) / "chats.json"

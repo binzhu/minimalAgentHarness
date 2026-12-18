@@ -92,6 +92,14 @@
       "max_chars": 10000,
       "max_pages": 20
     },
+    "smb": {
+      "enabled": false,
+      "max_read_chars": 10000,
+      "max_file_mb": 10,
+      "timeout_seconds": 30,
+      "allow_write": true,
+      "allow_delete": true
+    },
     "websearch": {
       "provider": "searxng",
       "searxng": {

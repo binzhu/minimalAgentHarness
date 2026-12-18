@@ -36,12 +36,31 @@ def scoped_roots(workspace: str | Path, user_id: str) -> tuple[Path, ...]:
     return tuple(roots)
 
 
+def user_secrets_root(workspace: str | Path, user_id: str) -> Path:
+    """That user's secrets folder, created with owner-only access."""
+    if not _USER_ID.match(str(user_id or "")):
+        raise ValueError(f"invalid user id for secrets folder: {user_id!r}")
+    root = Path(workspace).resolve()
+    folder = root / "users" / user_id / "secrets"
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        folder.chmod(0o700)
+    except OSError:
+        pass
+    return folder.resolve()
+
+
 def apply_user_scope(box, workspace: str | Path, user_id: str,
                      admin: bool) -> object:
-    """Restrict a toolbox to one user's folders unless the user is admin."""
+    """Restrict a toolbox to one user's folders unless the user is admin.
+
+    Every user's secrets folder is blocked for file and shell tools, admin
+    included.
+    """
     box.user_id = user_id
     if admin:
         box.allowed_roots = None
     else:
         box.allowed_roots = scoped_roots(workspace, user_id)
+    box.secret_roots = (user_secrets_root(workspace, user_id),)
     return box

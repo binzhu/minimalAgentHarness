@@ -63,7 +63,7 @@ from .worklog import display_path, write_worklog
 OPTIONAL_TOOLS = frozenset({"web_search", "browser", "coding_agent",
                             "knowledge_write", "search_knowledge",
                             "save_record", "get_records", "schedule_reminder",
-                            "gmail_search", "gmail_attachment"})
+                            "gmail_search", "gmail_attachment", "smb"})
 
 
 class ToolError(RuntimeError):
@@ -97,6 +97,9 @@ class Toolbox:
         # Normal users get a short list of allowed folders; admin users and
         # the CLI keep None, which means the whole workspace.
         self.allowed_roots: tuple[Path, ...] | None = None
+        # Credential folders the model must never read: every path tool and
+        # shell/text tool refuses these.
+        self.secret_roots: tuple[Path, ...] = ()
         # The signed-in user this toolbox acts for, when a server chat sets it.
         # Sub-agents started through a tool read it for their live context.
         self.user_id: str | None = None
@@ -174,6 +177,9 @@ class Toolbox:
                 path = (self.workspace / raw.lstrip("/")).resolve()
         else:
             path = (self.workspace / raw).resolve()
+        if _in_roots(path, self.secret_roots):
+            raise ToolError(
+                "path is in the secrets folder and cannot be read or changed")
         if self.allowed_roots is not None:
             if not any(path == root or root in path.parents
                        for root in self.allowed_roots):
@@ -472,6 +478,7 @@ def _coding_tool(
         sub_box.on_event = box.on_event
         sub_box.user_id = box.user_id
         sub_box.allowed_roots = box.allowed_roots
+        sub_box.secret_roots = box.secret_roots
         for name in sorted(hands):
             spec = specs.get(name)
             sub_box.register(Tool(
@@ -570,7 +577,11 @@ def _implementations(box: Toolbox,
         target = box._resolve(path)
         if not target.is_dir():
             raise ToolError(f"not a directory: {path!r}")
-        entries = sorted(target.iterdir(), key=lambda p: (p.is_file(), p.name))
+        entries = sorted(
+            (e for e in target.iterdir()
+             if not _in_roots(e.resolve(), box.secret_roots)),
+            key=lambda p: (p.is_file(), p.name),
+        )
         if not entries:
             return f"{path} is empty"
         lines = [f"{'d' if e.is_dir() else 'f'} {e.name}" for e in entries]
@@ -621,6 +632,8 @@ def _implementations(box: Toolbox,
             raise ToolError(str(exc)) from None
 
     def run_python(code: str, timeout_seconds: int = 10) -> str:
+        if _mentions_secrets(box, str(code)):
+            raise ToolError("commands cannot access the secrets folder")
         argv = _command_argv([sys.executable, "-c", code])
         try:
             proc = subprocess.run(
@@ -636,6 +649,8 @@ def _implementations(box: Toolbox,
         return f"exit code {proc.returncode}\n{output.strip() or '(no output)'}"
 
     def run_terminal_command(command: str, timeout_seconds: int = 30) -> str:
+        if _mentions_secrets(box, str(command)):
+            raise ToolError("commands cannot access the secrets folder")
         argv = _command_argv(["/bin/sh", "-c", command])
         try:
             proc = subprocess.run(
@@ -779,6 +794,25 @@ def _page_arg(value: Any, name: str) -> int | None:
         raise ToolError(f"{name} must be an integer") from None
 
 
+def _in_roots(path: Path, roots: tuple[Path, ...]) -> bool:
+    return any(path == root or root in path.parents for root in roots)
+
+
+def _mentions_secrets(box: Toolbox, text: str) -> bool:
+    """True when a shell or Python string names a secret folder."""
+    for root in box.secret_roots:
+        candidates = [str(root)]
+        try:
+            rel = root.relative_to(box.workspace).as_posix()
+            if rel not in ("", "."):
+                candidates.append(rel)
+        except ValueError:
+            pass
+        if any(token and token in text for token in candidates):
+            return True
+    return False
+
+
 def build_toolbox(
     workspace: Path,
     schemas_path: str | Path | None = None,
@@ -797,6 +831,8 @@ def build_toolbox(
     is the calling agent's profile list: None means every tool the harness has.
     `tool_settings` comes from config/server.json; without it, that file is read.
     """
+    if tool_settings is None:
+        tool_settings = load_server_config().tools
     box = Toolbox(workspace, max_output)
     box.on_event = on_event
     implementations = _implementations(box, provider_factory, browser_agent,

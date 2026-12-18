@@ -233,6 +233,23 @@ class ReadDocumentSettings:
 
 
 @dataclass(frozen=True)
+class SmbSettings:
+    """Settings for the SMB file-share tools.
+
+    Credential files live in each user's own `users/<user>/secrets/smb/`
+    folder. Only admin users get the `smb` tool. `allow_write` turns the
+    write and update actions on or off; read and list stay on.
+    """
+
+    enabled: bool = False
+    max_read_chars: int = 10000
+    max_file_mb: int = 10
+    timeout_seconds: int = 30
+    allow_write: bool = True
+    allow_delete: bool = True
+
+
+@dataclass(frozen=True)
 class ToolsSettings:
     """The `tools` blocks from config/server.json, still unparsed.
 
@@ -244,6 +261,7 @@ class ToolsSettings:
     browser: dict[str, Any] | None = None
     read_document: ReadDocumentSettings = field(
         default_factory=ReadDocumentSettings)
+    smb: SmbSettings = field(default_factory=SmbSettings)
 
 
 @dataclass(frozen=True)
@@ -394,7 +412,8 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
         raise ConfigError(
             f"{target}: poker.min_players must not exceed poker.max_seats")
     tools_block = _settings_section(raw, "tools", target,
-                                    ("websearch", "browser", "read_document"))
+                                    ("websearch", "browser", "read_document",
+                                     "smb"))
     read_document_block = _settings_section(
         tools_block, "read_document", target, ("max_chars", "max_pages"))
     read_document_chars = _optional_int(
@@ -406,6 +425,30 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
     read_document = ReadDocumentSettings(
         max_chars=10000 if read_document_chars is None else read_document_chars,
         max_pages=20 if read_document_pages is None else read_document_pages,
+    )
+    smb_block = _settings_section(
+        tools_block, "smb", target,
+        ("enabled", "max_read_chars", "max_file_mb", "timeout_seconds",
+         "allow_write", "allow_delete"))
+    smb_chars = _optional_int(
+        smb_block, "max_read_chars", "tools.smb", target,
+        minimum=500, maximum=20000)
+    smb_file_mb = _optional_int(
+        smb_block, "max_file_mb", "tools.smb", target,
+        minimum=1, maximum=100)
+    smb_timeout = _optional_int(
+        smb_block, "timeout_seconds", "tools.smb", target,
+        minimum=5, maximum=300)
+    smb = SmbSettings(
+        enabled=_bool_setting(smb_block, "enabled", "tools.smb", target,
+                              False),
+        max_read_chars=10000 if smb_chars is None else smb_chars,
+        max_file_mb=10 if smb_file_mb is None else smb_file_mb,
+        timeout_seconds=30 if smb_timeout is None else smb_timeout,
+        allow_write=_bool_setting(smb_block, "allow_write", "tools.smb",
+                                  target, True),
+        allow_delete=_bool_setting(smb_block, "allow_delete", "tools.smb",
+                                   target, True),
     )
     _reject_unknown(
         raw, ("server", "provider", "google", "gmail", "knowledge",
@@ -515,6 +558,7 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
             browser=_optional_object(tools_block, "browser", "tools",
                                      target),
             read_document=read_document,
+            smb=smb,
         ),
     )
 

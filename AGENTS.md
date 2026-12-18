@@ -38,3 +38,9 @@ feature. Do not refactor old code just to match them unless the owner asks.
   configuration where applicable. Good levers allow the user to tune the
   application to how they need it: frequency, optional features and adjustable
   levels should be tunable. Don't over-do it either.
+
+## Secrets
+
+- Do not read or access files in any `secrets` folder in any way. Credential
+  files are for server-side tools only. The model calls the tool; the tool
+  reads the credential.

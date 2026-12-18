@@ -491,6 +491,71 @@
           "query"
         ]
       }
+    },
+    {
+      "name": "smb",
+      "description": "Work with configured SMB shares using a stored credential. Never ask the user for the password. Pick an action: 'credentials' lists credential names (only names, never secrets); 'shares' lists the shares a credential can reach; 'list' lists a folder; 'read' returns a text file (pass binary true for base64 bytes); 'write' creates or overwrites a text file; 'update' changes a text file with mode 'append' (default), 'prepend' or 'replace'; 'mkdir' creates a folder, including missing parent folders; 'move' renames or moves one file and creates missing destination folders, refusing to overwrite an existing file; 'delete' removes one file; 'tags' reads ID3 tags (title, artist, album, year, track, genre) from an MP3 file. For 'list', 'read', 'write', 'update', 'mkdir', 'move', 'delete' and 'tags' pass the credential name, an optional share name from action 'shares' (omit it to use the default share) and a share-relative path without '..'. For 'move', path is the source file and dest is the new path. For append and prepend the file must already exist.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "credentials",
+              "shares",
+              "list",
+              "read",
+              "write",
+              "update",
+              "mkdir",
+              "move",
+              "delete",
+              "tags"
+            ],
+            "description": "What to do on the SMB shares."
+          },
+          "credential": {
+            "type": "string",
+            "description": "Credential name from action 'credentials', for example 'nas'. Required except for 'credentials'."
+          },
+          "share": {
+            "type": "string",
+            "description": "Share name from action 'shares', for example 'documents'. Optional for 'list', 'read', 'write' and 'update'; omit it to use the credential's default share."
+          },
+          "path": {
+            "type": "string",
+            "description": "Share-relative folder or file path, for example 'Documents/notes.txt'. Omit for 'list' to show the share root. Required for read, write, update, mkdir, move, delete and tags."
+          },
+          "content": {
+            "type": "string",
+            "description": "Text to write, append, prepend or use as the new full content. Required for write and update."
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "append",
+              "prepend",
+              "replace"
+            ],
+            "description": "For action 'update': how to change the file. Default 'append'."
+          },
+          "max_chars": {
+            "type": "integer",
+            "description": "For action 'read': optional character limit for the returned text, or byte limit for base64 when binary is true."
+          },
+          "binary": {
+            "type": "boolean",
+            "description": "For action 'read': return base64 bytes instead of text. Use for binary files."
+          },
+          "dest": {
+            "type": "string",
+            "description": "For action 'move': new share-relative path (file name, or folder and new file name). Missing parent folders are created."
+          }
+        },
+        "required": [
+          "action"
+        ]
+      }
     }
   ]
 }

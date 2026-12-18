@@ -318,3 +318,22 @@ PowerPoint, markdown and text files as text.
 
 A missing or empty block keeps the defaults. The toolbox also caps every
 tool result at 10000 characters.
+
+### `tools.smb`
+
+One `smb` tool works on an SMB server and its shares. It takes an `action`: `credentials` lists credential names, `shares` lists the shares a credential can reach, `list` lists a folder, `read` reads a text file (or base64 bytes with `binary: true`), `write` writes a text file, `update` appends, prepends or replaces a text file, `mkdir` creates a folder, `move` renames or moves one file and creates missing destination folders, `delete` removes one file, and `tags` reads ID3 tags from an MP3 file. The tool connects on the server side with a credential file from the secrets folder; the model never receives the password or server login. Workspace file tools, `run_python`, `run_terminal_command` and `list_dir` refuse the secrets folder.
+
+A credential file may set `shares` to a list of share names. The model then picks one with the `share` argument of `list`, `read`, `write`, `update`, `mkdir`, `move`, `delete` and `tags`, and `shares` lists them. The optional `share` field is the default used when the model does not name a share. A share that is not in the credential's list is refused. To reach shares that need another login, add a second credential file.
+
+The credentials are per user: each user has `users/<user>/secrets/` (mode `700`), and the SMB tool reads `<user>/secrets/smb/<name>.json` for the signed-in user. Only admin users get the SMB tools. Every user's `secrets/` folder is blocked from workspace file tools, `run_python`, `run_terminal_command` and `list_dir`, so a later tool can use the same folder.
+
+| Field | Meaning |
+| --- | --- |
+| `enabled` | Offer the SMB tools to admin users. Default `false`. |
+| `max_read_chars` | Most characters the `read` action returns, 500 to 20000. Default `10000`. |
+| `max_file_mb` | Largest file `read`, `write` or `update` may move, 1 to 100 MB. Default `10`. |
+| `timeout_seconds` | SMB connection timeout, 5 to 300 seconds. Default `30`. |
+| `allow_write` | Allow `write`, `update`, `mkdir`, `move` and `delete` actions. Default `true`. Set `false` to make the share read-only. |
+| `allow_delete` | Allow the `delete` action. Default `true`. Set `false` to keep writes and moves but block deletion. |
+
+The `smb` tool needs the optional `smbprotocol` package (`python3 -m pip install smbprotocol`). A missing package returns a tool error, not a startup error.

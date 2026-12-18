@@ -105,6 +105,7 @@ from ..gmail.attachments import (
 from ..gmail.manager import GmailManager
 from ..gmail.queue import EmailQueue
 from ..gmail.tools import bind_gmail_tools
+from ..smb.tools import bind_smb_tools
 from .knowledge_catchup import KnowledgeCatchup
 from .knowledge_history import read_chat_history
 from ..gmail.service import (
@@ -2599,6 +2600,13 @@ def main(argv: list[str] | None = None) -> int:
                 user_id=user_id, settings=settings.gmail,
                 attachments_dir=userdata.gmail(user_id) / "attachments",
                 allowed=allowed,
+            )
+        # SMB shares use the signed-in user's own secrets folder. Only admin
+        # users get the tools; a normal user keeps the folder for later tools.
+        if settings.tools.smb.enabled and is_admin_user(user_id):
+            bind_smb_tools(
+                agent.toolbox, settings=settings.tools.smb,
+                root=userdata.secrets(user_id), allowed=allowed,
             )
         transcript_store = FileTranscriptStore(userdata.transcripts(user_id))
         conversation = Conversation(agent, chat_id, transcript_store)
