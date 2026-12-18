@@ -65,9 +65,15 @@ class PokerRouteTest(unittest.TestCase):
         finally:
             conn.close()
 
-    def test_anonymous_get_is_login_required(self):
+    def test_anonymous_get_redirects_to_poker_login(self):
         status, headers, _ = self._request("/poker/")
-        self.assertEqual(status, 401)
+        self.assertEqual(status, 303)
+        self.assertEqual(headers["Location"], "/poker/login")
+
+    def test_anonymous_asset_redirects_to_poker_login(self):
+        status, headers, _ = self._request("/poker/styles.css")
+        self.assertEqual(status, 303)
+        self.assertEqual(headers["Location"], "/poker/login")
 
     def test_directory_without_slash_redirects_to_slashed_form(self):
         token = self.logins.create("alice")

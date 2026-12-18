@@ -201,6 +201,26 @@ class PagesSettings:
 
 
 @dataclass(frozen=True)
+class PokerSettings:
+    """Online multiplayer poker at `/poker/` (single player stays browser only).
+
+    `max_seats` is the number of seats at the one shared table. `top_up` is
+    the balance a busted player gets back, `0` to turn top-ups off.
+    """
+
+    enabled: bool = True
+    sb: int = 2
+    bb: int = 4
+    start_stack: int = 10000
+    top_up: int = 10000
+    max_seats: int = 6
+    min_players: int = 2
+    turn_seconds: int = 60
+    hand_delay_seconds: int = 5
+    redirect: str | None = None
+
+
+@dataclass(frozen=True)
 class ReadDocumentSettings:
     """Limits for the `read_document` tool.
 
@@ -243,6 +263,7 @@ class ServerConfig:
     knowledge: KnowledgeSettings = field(default_factory=KnowledgeSettings)
     reminders: RemindersSettings = field(default_factory=RemindersSettings)
     pages: PagesSettings = field(default_factory=PagesSettings)
+    poker: PokerSettings = field(default_factory=PokerSettings)
     tools: ToolsSettings = field(default_factory=ToolsSettings)
 
     def provider_settings(self, name: str | None = None) -> ProviderSettings:
@@ -345,6 +366,33 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
     pages_block = _settings_section(raw, "pages", target, ("enabled",))
     pages = PagesSettings(
         enabled=_bool_setting(pages_block, "enabled", "pages", target, True))
+    poker_block = _settings_section(
+        raw, "poker", target,
+        ("enabled", "sb", "bb", "start_stack", "top_up", "max_seats",
+         "min_players", "turn_seconds", "hand_delay_seconds", "redirect"))
+    poker = PokerSettings(
+        enabled=_bool_setting(poker_block, "enabled", "poker", target, True),
+        sb=_int_setting(poker_block, "sb", "poker", target, 2, minimum=1),
+        bb=_int_setting(poker_block, "bb", "poker", target, 4, minimum=1),
+        start_stack=_int_setting(poker_block, "start_stack", "poker", target,
+                                 10000, minimum=1),
+        top_up=_int_setting(poker_block, "top_up", "poker", target, 10000,
+                            minimum=0),
+        max_seats=_int_setting(poker_block, "max_seats", "poker", target, 6,
+                               minimum=2),
+        min_players=_int_setting(poker_block, "min_players", "poker",
+                                 target, 2, minimum=2),
+        turn_seconds=_int_setting(poker_block, "turn_seconds", "poker",
+                                  target, 60, minimum=0),
+        hand_delay_seconds=_int_setting(poker_block, "hand_delay_seconds",
+                                        "poker", target, 5, minimum=0),
+        redirect=_optional_str(poker_block, "redirect", "poker", target),
+    )
+    if poker.bb < poker.sb:
+        raise ConfigError(f"{target}: poker.bb must be at least poker.sb")
+    if poker.min_players > poker.max_seats:
+        raise ConfigError(
+            f"{target}: poker.min_players must not exceed poker.max_seats")
     tools_block = _settings_section(raw, "tools", target,
                                     ("websearch", "browser", "read_document"))
     read_document_block = _settings_section(
@@ -361,7 +409,7 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
     )
     _reject_unknown(
         raw, ("server", "provider", "google", "gmail", "knowledge",
-              "reminders", "pages", "tools"),
+              "reminders", "pages", "poker", "tools"),
         target)
 
     # Every provider block stays in the file, credentials included; only
@@ -460,6 +508,7 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
                                target, True),
         ),
         pages=pages,
+        poker=poker,
         tools=ToolsSettings(
             websearch=_optional_object(tools_block, "websearch", "tools",
                                        target),

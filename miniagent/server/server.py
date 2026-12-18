@@ -84,6 +84,7 @@ from ..config import (
     PROJECT_ROOT,
     USERS_DATA_ROOT,
     ConfigError,
+    PokerSettings,
     load_server_config,
 )
 from .conversation import Conversation, FileTranscriptStore, active_window
@@ -120,6 +121,8 @@ from ..agent.tokenizer import counter_for
 from ..agent.providers import model_context
 from .session import Session
 from .users import COOKIE_NAME, LoginStore, SESSION_TTL, UserStore
+from ..poker import PokerService
+from ..poker.service import POKER_COOKIE_NAME, POKER_SESSION_TTL
 from .onboarding import Onboarding
 from .userdata import UserData
 from .user_migration import migrate_legacy
@@ -185,6 +188,9 @@ PAGES_MIME = {
 # trusted project served to any signed-in user from a regular route, with no
 # sandboxed CSP, so its relative asset URLs stay same-origin.
 POKER_ROOT = PROJECT_ROOT / "projects" / "poker"
+POKER_LOGIN_PAGE = POKER_ROOT / "login.html"
+POKER_STATE_COOKIE = "miniagent_poker_oauth"
+POKER_STATE_PATH = "/poker/login/google"
 
 
 def _doc_scope(who: dict | None,
@@ -759,10 +765,7 @@ class Handler(BaseHTTPRequestHandler):
             known = users.resolve(who["provider"], who["subject"], who["email"],
                                   bool(profile.get("email_verified")))
             if known is None:
-                return self._google_failed(
-                    "you are authenticated, but you do not have an account on "
-                    "this server. Access denied"
-                )
+                return self._google_no_account(who, profile)
             # The id in `users.json` stays the key: it names the transcript and
             # their data folder, so it does not move when the sign-in
             # method does. `upsert` records the `sub` beside it, and the next
@@ -781,6 +784,43 @@ class Handler(BaseHTTPRequestHandler):
         # The same cookie the picker would have set: from here on the request
         # is that account, and its id (`sub`) is where its transcript lives.
         self._set_cookie(self.server.logins.create(user["id"]))  # type: ignore[attr-defined]
+
+    def _google_no_account(self, who: dict, profile: dict) -> None:
+        """The Google account is not on `users.json`: refuse the agent, and
+        offer poker when it is open.
+
+        No agent cookie is set here, so the caller cannot enter the agent.
+        When poker is on, the same Google sign-in makes a poker-only player
+        and sets the `/poker` cookie before the refusal page is shown, so the
+        link in it opens poker without a second sign-in.
+        """
+        service = getattr(self.server, "poker", None)
+        extra = ""
+        cookies: tuple[str, ...] = ()
+        if service is not None and service.enabled:
+            try:
+                player = service.player_from_google(
+                    who, bool(profile.get("email_verified")))
+                token = service.create_session(str(player["id"]))
+            except ValueError:
+                pass
+            else:
+                cookies = (
+                    f"{POKER_COOKIE_NAME}={token}; Path=/poker; "
+                    f"Max-Age={POKER_SESSION_TTL}; HttpOnly; SameSite=Lax"
+                    f"{self._cookie_secure()}",
+                )
+                extra = (
+                    "<p>Not authorized to use "
+                    f"{html.escape(APP_NAME)}, care to play some poker?</p>"
+                    '<p><a href="/poker/">Play poker</a></p>'
+                )
+        return self._google_failed(
+            "you are authenticated, but you do not have an account on "
+            "this server. Access denied",
+            extra=extra,
+            cookies=cookies,
+        )
 
     # -- Gmail mailbox connect ---------------------------------------------- #
 
@@ -998,6 +1038,187 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    # -- multiplayer poker: poker-only identity and API -------------------- #
+
+    def _poker_identity(self) -> dict | None:
+        """The poker player for this request.
+
+        A poker-only Google cookie wins. Otherwise a normal signed-in agent
+        user (`config/users.json`) also plays; the first visit adds their
+        `poker_player.json` row. A poker-only player never needs an agent
+        account.
+        """
+        cached = getattr(self, "_poker_who", _UNSET)
+        if cached is not _UNSET:
+            return cached  # type: ignore[return-value]
+        service = self.server.poker  # type: ignore[attr-defined]
+        player = None
+        if service.enabled:
+            token = self._cookie(POKER_COOKIE_NAME)
+            player = service.player_from_token(token) if token else None
+            if player is None:
+                who = self._identity()
+                if who is not None and who.get("kind") == "user":
+                    player = service.player_from_user(who)
+        self._poker_who = player
+        return player
+
+    def _poker_enabled(self) -> bool:
+        return bool(self.server.poker.enabled)  # type: ignore[attr-defined]
+
+    def _poker_login_page(self) -> None:
+        """Public landing for poker: explains the Google door for people who
+        have no agent account. No CSS framework, no script."""
+        try:
+            page = POKER_LOGIN_PAGE.read_text(encoding="utf-8")
+        except OSError:
+            return self._json(404, {"error": "not_found", "path": "/poker/login"})
+        service = self.server.poker  # type: ignore[attr-defined]
+        client = service.google_client(self.server.google)  # type: ignore[attr-defined]
+        if not service.enabled:
+            body_text = "<p>Poker is turned off on this server.</p>"
+        elif client is not None:
+            body_text = ('<a class="btn" href="/poker/login/google">'
+                         'Continue with Google</a>'
+                         '<p class="note">No agent account is needed. '
+                         'Signing in only creates your poker player and '
+                         'balance.</p>')
+        else:
+            body_text = ('<p>Google sign-in is not configured on this server. '
+                         'Sign in at <a href="/login">/login</a> to play.</p>')
+        body = page.replace("{{BODY}}", body_text).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _poker_google(self, url) -> None:
+        """`/poker/login/google`: the poker-only Google sign-in.
+
+        It creates a cookie valid only under `/poker`, so a visitor without a
+        `users.json` account can play poker and still cannot enter the agent.
+        """
+        service = self.server.poker  # type: ignore[attr-defined]
+        client = service.google_client(self.server.google)  # type: ignore[attr-defined]
+        if client is None:
+            return self._json(503, {
+                "error": "poker_login_unavailable",
+                "message": "Google sign-in is not configured on this server",
+            })
+        seen = _PORT_SUFFIX.sub("", (self.headers.get("Host") or "").strip().lower())
+        wanted = _PORT_SUFFIX.sub("", client.host)
+        if wanted and seen != wanted:
+            return self._json(400, {
+                "error": "wrong_host_for_google",
+                "message": f"Google sign-in is registered for {client.host}",
+            })
+        query = parse_qs(url.query)
+        if "code" in query or "error" in query:
+            return self._poker_google_callback(service, client, query)
+        state = oauth.new_state()
+        verifier = oauth.new_verifier()
+        cookie = (f"{POKER_STATE_COOKIE}={state}.{verifier}; "
+                  f"Path={POKER_STATE_PATH}; Max-Age={oauth.STATE_TTL}; "
+                  f"HttpOnly; SameSite=Lax{self._cookie_secure()}")
+        self._redirect_with_cookie(
+            oauth.authorize_url(client, state, verifier), cookie)
+
+    def _poker_google_callback(self, service, client: oauth.Client,
+                               query: dict[str, list[str]]) -> None:
+        issued = self._cookie(POKER_STATE_COOKIE) or ""
+        state = (query.get("state") or [""])[0]
+        issued_state, _, verifier = issued.partition(".")
+        if not (state and verifier and issued_state
+                and secrets.compare_digest(issued_state, state)):
+            return self._google_failed(
+                "the sign-in link is stale or was not started here")
+        error = (query.get("error") or [""])[0]
+        if error:
+            return self._google_failed(
+                (query.get("error_description") or [error])[0])
+        code = (query.get("code") or [""])[0]
+        if not code:
+            return self._google_failed("Google returned no code")
+        try:
+            tokens = oauth.exchange(client, code, verifier)
+            profile = oauth.userinfo(str(tokens.get("access_token") or ""))
+            identity = oauth.identity(profile)
+            player = service.player_from_google(
+                identity, bool(profile.get("email_verified")))
+        except (oauth.OAuthError, ConfigError, ValueError) as exc:
+            return self._google_failed(str(exc))
+        token = service.create_session(str(player["id"]))
+        self.send_response(303)
+        self.send_header(
+            "Set-Cookie",
+            f"{POKER_COOKIE_NAME}={token}; Path=/poker; "
+            f"Max-Age={POKER_SESSION_TTL}; HttpOnly; SameSite=Lax"
+            f"{self._cookie_secure()}")
+        self.send_header("Location", "/poker/")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _poker_api_get(self, url) -> None:
+        player = self._poker_identity()
+        if player is None:
+            return self._login_required()
+        if url.path in ("/poker/api/me", "/poker/api/state"):
+            view = self.server.poker.view(player)  # type: ignore[attr-defined]
+            view["google_login"] = bool(self.server.poker.google_client(  # type: ignore[attr-defined]
+                self.server.google))  # type: ignore[attr-defined]
+            return self._json(200, view)
+        return self._json(404, {"error": "not_found", "path": url.path})
+
+    def _poker_api_post(self, route: str) -> None:
+        player = self._poker_identity()
+        if player is None:
+            return self._login_required()
+        service = self.server.poker  # type: ignore[attr-defined]
+        if route == "/poker/api/logout":
+            service.drop_session(self._cookie(POKER_COOKIE_NAME))
+            self.send_response(204)
+            self.send_header(
+                "Set-Cookie",
+                f"{POKER_COOKIE_NAME}=; Path=/poker; Max-Age=0; "
+                f"HttpOnly; SameSite=Lax{self._cookie_secure()}")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        try:
+            body = self._body()
+        except _TooLarge as exc:
+            return self._json(413, {"error": "too_large", "message": str(exc)})
+        if body is None:
+            return self._json(400, {"error": "bad_json"})
+        player_id = str(player["id"])
+        if route == "/poker/api/join":
+            result = service.join(player_id)
+        elif route == "/poker/api/leave":
+            result = service.leave(player_id)
+        elif route == "/poker/api/action":
+            kind = body.get("action")
+            if kind not in ("fold", "check", "call", "raise"):
+                return self._json(400, {"error": "bad_action",
+                                        "message": "unknown action"})
+            action = {"action": kind}
+            if kind == "raise":
+                action["amount"] = body.get("amount")
+            result = service.act(player_id, action)
+        else:
+            return self._json(404, {"error": "not_found", "path": route})
+        view = service.view(player)
+        payload = {"ok": bool(result.get("ok")), "view": view}
+        if result.get("error"):
+            payload["error"] = result["error"]
+        if "seated" in result:
+            payload["seated"] = result["seated"]
+        if "waiting" in result:
+            payload["waiting"] = result["waiting"]
+        return self._json(200, payload)
+
     def _poker_get(self, tail: str) -> None:
         """The poker POC from `projects/poker/`, under the normal login session.
 
@@ -1059,17 +1280,21 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(400, {"error": "bad_user"})
         return self._json(200, {"ok": True, "disconnected": bool(removed)})
 
-    def _google_failed(self, message: str) -> None:
+    def _google_failed(self, message: str, extra: str = "",
+                       cookies: tuple[str, ...] = ()) -> None:
         """A dead end that explains itself and offers the way back.
 
         A one-off page rather than JSON: this happens in a browser mid-redirect,
-        where a JSON body is not something anyone can act on.
+        where a JSON body is not something anyone can act on. `extra` is
+        trusted HTML appended below the message; `cookies` are sent with the
+        response before the page is shown.
         """
         body = (
             "<!doctype html><meta charset=\"utf-8\">"
             f"<title>sign-in failed · {html.escape(APP_NAME)}</title>"
             "<body style=\"font:15px/1.5 system-ui,sans-serif;padding:2rem\">"
             f"<p>Google sign-in failed: {html.escape(message)}</p>"
+            f"{extra}"
             '<p><a href="/login">try again</a></p>'
         ).encode("utf-8")
         self.send_response(400)
@@ -1080,6 +1305,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Security-Policy",
                          "default-src 'none'; style-src 'unsafe-inline'; "
                          "base-uri 'none'")
+        for cookie in cookies:
+            self.send_header("Set-Cookie", cookie)
         self.end_headers()
         self.wfile.write(body)
 
@@ -1256,6 +1483,21 @@ class Handler(BaseHTTPRequestHandler):
             # Public, like /login: the terms and privacy notice must be
             # readable before anyone signs in. The `Host` guard above still ran.
             return self._legal_page()
+        if url.path == "/poker/login":
+            # Public landing for poker-only players: no agent account needed.
+            return self._poker_login_page()
+        if url.path == "/poker/login/google":
+            # Public: this is how a poker-only player gets an identity.
+            return self._poker_google(url)
+        if url.path == "/poker" or url.path.startswith("/poker/"):
+            if not self._poker_enabled():
+                return self._json(404, {"error": "not_found",
+                                        "path": url.path})
+            if url.path.startswith("/poker/api/"):
+                return self._poker_api_get(url)
+            if self._poker_identity() is None:
+                return self._redirect("/poker/login")
+            return self._poker_get(url.path[len("/poker"):])
         if url.path in WEB_ASSETS:
             # The shell and its assets name no user and carry no data, so they
             # stay public: an installed app can still load its shell before
@@ -1276,10 +1518,6 @@ class Handler(BaseHTTPRequestHandler):
             return self._gmail_attachment(url.path[len("/gmail/attachment/"):])
         if url.path == "/pages" or url.path.startswith(PAGES_PREFIX):
             return self._pages_get(url.path[len("/pages"):])
-        if url.path == "/poker" or url.path.startswith("/poker/"):
-            # After the login gate above: anonymous requests get the usual
-            # 401. Signed-in users get the game same-origin, no sandbox CSP.
-            return self._poker_get(url.path[len("/poker"):])
         if url.path == "/me":
             who = self._identity() or {}
             return self._json(200, {"user": {key: who.get(key) for key in
@@ -1718,6 +1956,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._login()
         if route == "/logout":
             return self._logout()
+        if route.startswith("/poker/api/"):
+            # Poker players use the poker cookie (or a normal login), not the
+            # agent login gate, so the API is dispatched before it.
+            return self._poker_api_post(route)
 
         if self._identity() is None:
             return self._login_required()
@@ -1975,6 +2217,7 @@ def make_server(
     gmail_accounts: GmailAccounts | None = None,
     userdata: UserData | None = None,
     pages_enabled: bool = True,
+    poker: PokerService | None = None,
 ) -> _Server:
     httpd = _Server((host, port), Handler)
     httpd.chats = chats
@@ -1996,6 +2239,10 @@ def make_server(
     httpd.gmail_client = gmail_client
     httpd.gmail_accounts = gmail_accounts
     httpd.pages_enabled = pages_enabled
+    poker_root = data.root / "poker"
+    httpd.poker = poker or PokerService(
+        PokerSettings(), poker_root / "poker_player.json",
+        poker_root / "poker_sessions.json")
     httpd.gmail_flows = {}
     httpd.gmail_flows_lock = threading.Lock()
     httpd.email_manager = None
@@ -2424,13 +2671,17 @@ def main(argv: list[str] | None = None) -> int:
     chats.add(OPERATOR_ID, operator)
 
     try:
+        poker_service = PokerService(
+            settings.poker, PROJECT_ROOT / "config" / "poker_player.json",
+            runtime.dir / "poker_sessions.json")
         httpd = make_server(chats, args.host, args.port, verbose=args.verbose,
                             users=users, userdata=userdata,
                             logins=LoginStore(runtime.dir / "sessions.json"),
                             google=google, chats_index=chats_index,
                             gmail_client=gmail_client,
                             gmail_accounts=gmail_accounts,
-                            pages_enabled=settings.pages.enabled)
+                            pages_enabled=settings.pages.enabled,
+                            poker=poker_service)
     except OSError as exc:
         print(f"error: cannot bind {args.host}:{args.port}: {exc}", file=sys.stderr)
         lock.close()

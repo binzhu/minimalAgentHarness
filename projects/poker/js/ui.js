@@ -27,7 +27,10 @@
     'Idris Elba', 'Chris Hemsworth', 'Chris Evans', 'Zendaya'
   ];
 
-  var game = null;      // created on Start Game
+  var game = null;      // local engine game, or remote adapter (multiplayer)
+  var remote = false;   // true while playing the online multiplayer table
+  var remoteActionTexts = [];
+  var lastRemoteHand = -1;
   var aiList = [];      // one AI per AI seat, each with its own seeded rng
   var aiTimer = null;
   var gameSeed = 0;
@@ -207,15 +210,17 @@
     2: [{ x: 22, y: 12 }, { x: 78, y: 12 }],
     3: [{ x: 13, y: 32 }, { x: 50, y: 11 }, { x: 87, y: 32 }],
     // two staggered rows so the seats never touch even at ~84px wide (390px)
-    4: [{ x: 13, y: 38 }, { x: 34, y: 13 }, { x: 66, y: 13 }, { x: 87, y: 38 }]
+    4: [{ x: 13, y: 38 }, { x: 34, y: 13 }, { x: 66, y: 13 }, { x: 87, y: 38 }],
+    // 6-seat multiplayer table (5 opponents)
+    5: [{ x: 10, y: 38 }, { x: 28, y: 13 }, { x: 50, y: 9 }, { x: 72, y: 13 }, { x: 90, y: 38 }]
   };
   var HUMAN_SLOT_PCT = { x: 50, y: 86 };
 
   function seatPosition(seat) {
     var st = game.state;
     if (seat === HUMAN) { return HUMAN_SLOT_PCT; }
-    var n = st.seats.length; // n seats total = n-1 AI
-    var slots = AI_SLOT_PCT[Math.min(Math.max(n - 1, 1), 4)];
+    var n = st.seats.length; // n seats total = n-1 opponents
+    var slots = AI_SLOT_PCT[Math.min(Math.max(n - 1, 1), 5)];
     return slots[(seat - 1) % slots.length];
   }
 
@@ -371,6 +376,47 @@
     return parts.join('<br>');
   }
 
+  function multiStatusText(st) {
+    if (!remote) { return ''; }
+    var you = game.you || {};
+    if (you.waiting) { return 'You are seated at the next hand.'; }
+    if (st.street === 'idle') {
+      return 'Waiting for players (' + (you.seated_count || 0) + '/' +
+        (you.min_players || 2) + ' seated). Share /poker/ to invite.';
+    }
+    if (!you.seated) { return 'Spectating.'; }
+    if (game.legalActions(HUMAN).canAct) { return ''; }
+    if (st.actor !== null && st.actor !== undefined && st.seats[st.actor]) {
+      return st.seats[st.actor].name + ' to act…';
+    }
+    return '';
+  }
+
+  function renderRemoteBits() {
+    if (!remote) { return; }
+    var st = game.state;
+    var statusEl = $('multi-status');
+    if (statusEl) {
+      var err = (window.PokerMulti && PokerMulti.error()) || '';
+      var text = err || multiStatusText(st);
+      statusEl.textContent = text;
+      statusEl.classList.toggle('hidden', !text);
+    }
+    if (st.handNumber !== lastRemoteHand) {
+      lastRemoteHand = st.handNumber;
+      remoteActionTexts = [];
+      clearActionCards();
+    }
+    var actions = st.seatActions || {};
+    for (var s = 1; s < st.seats.length; s++) {
+      var txt = actions[String(s)] || '';
+      if ((remoteActionTexts[s] || '') !== txt) {
+        remoteActionTexts[s] = txt;
+        if (txt) { showActionCard(s, txt); }
+      }
+    }
+  }
+
   function render() {
     var st = game.state;
     $('human-stack').textContent = fmt(st.seats[HUMAN].stack) + (st.seats[HUMAN].bet ? ' (bet ' + fmt(st.seats[HUMAN].bet) + ')' : '');
@@ -425,6 +471,7 @@
       banner.innerHTML = '';
     }
 
+    renderRemoteBits();
     moveTurnChip();
     repositionActionCards();
     renderControls();
@@ -443,8 +490,17 @@
     }
     var la = game.legalActions(HUMAN);
     var isTurn = la.canAct;
-    controls.classList.toggle('hidden', !isTurn && st.street === 'showdown');
-    nextHand.classList.toggle('hidden', !(st.street === 'showdown'));
+    if (remote) {
+      // Always show the panel so "Leave Table" stays reachable; action
+      // buttons stay disabled until it is this player's turn.
+      controls.classList.remove('hidden');
+      nextHand.classList.add('hidden');
+      $('btn-leave-table').classList.remove('hidden');
+    } else {
+      controls.classList.toggle('hidden', !isTurn && st.street === 'showdown');
+      nextHand.classList.toggle('hidden', !(st.street === 'showdown'));
+      $('btn-leave-table').classList.add('hidden');
+    }
 
     $('btn-fold').disabled = !la.fold;
     $('btn-check').disabled = !la.check;
@@ -492,6 +548,10 @@
   function renderGameOver() {
     var st = game.state;
     var box = $('gameover');
+    if (remote) {
+      box.classList.add('hidden');
+      return;
+    }
     if (st.gameOver) {
       box.classList.remove('hidden');
       var humanWon = st.seats[0].stack > 0;
@@ -505,6 +565,10 @@
 
   // ----- actions -----
   function doAction(seat, action) {
+    if (remote) {
+      if (window.PokerMulti) { PokerMulti.clearError(); }
+      return game.act(seat, action);
+    }
     // snapshot pre-action state so the floating card shows the real amounts
     var st = game.state;
     var hi = 0;
@@ -525,6 +589,7 @@
   }
 
   function maybeAiTurn() {
+    if (remote) { return; }
     var st = game.state;
     if (st.actor !== null && st.actor !== undefined && st.actor !== HUMAN &&
       !st.gameOver && st.street !== 'showdown') {
@@ -540,8 +605,47 @@
   }
 
   // ----- start screen / new game -----
+  function showStart() {
+    if (aiTimer) { clearTimeout(aiTimer); aiTimer = null; }
+    remote = false;
+    game = null;
+    remoteActionTexts = [];
+    lastRemoteHand = -1;
+    clearActionCards();
+    bannerKey = null;
+    if (bannerTimer) { clearTimeout(bannerTimer); bannerTimer = null; }
+    $('gameover').classList.add('hidden');
+    $('controls').classList.add('hidden');
+    $('btn-next-hand').classList.add('hidden');
+    $('multi-status').classList.add('hidden');
+    $('table').classList.add('hidden');
+    $('ai-seats').innerHTML = '';
+    $('start-screen').classList.remove('hidden');
+  }
+
+  function startMultiplayer(adapter) {
+    if (aiTimer) { clearTimeout(aiTimer); aiTimer = null; }
+    remote = true;
+    game = adapter;
+    lastStreet = 'idle';
+    bannerKey = null;
+    remoteActionTexts = [];
+    lastRemoteHand = -1;
+    clearActionCards();
+    var row = $('ai-seats');
+    row.innerHTML = '';
+    for (var i = 1; i < game.state.seats.length; i++) {
+      row.appendChild(buildAiSeatHtml(i));
+    }
+    applySeatLayout();
+    $('start-screen').classList.add('hidden');
+    $('table').classList.remove('hidden');
+    render();
+  }
+
   function startGame(aiCount) {
     if (aiTimer) { clearTimeout(aiTimer); aiTimer = null; }
+    remote = false;
     gameSeed = (Date.now() ^ 0x5DEECE66) >>> 0;
     var rnd = PokerDeck.mulberry32(gameSeed);
     var names = ['You'].concat(shuffleNames(rnd).slice(0, aiCount));
@@ -616,12 +720,17 @@
     });
     // New Game returns to the start screen so the AI count can change
     $('btn-newgame').addEventListener('click', function () {
-      if (aiTimer) { clearTimeout(aiTimer); aiTimer = null; }
-      $('gameover').classList.add('hidden');
-      $('controls').classList.add('hidden');
-      $('btn-next-hand').classList.add('hidden');
-      $('table').classList.add('hidden');
-      $('start-screen').classList.remove('hidden');
+      if (remote) {
+        if (window.PokerMulti) { PokerMulti.leave(); }
+        return;
+      }
+      showStart();
+    });
+    $('btn-leave-table').addEventListener('click', function () {
+      if (remote && window.PokerMulti) { PokerMulti.leave(); }
+    });
+    $('btn-start-multi').addEventListener('click', function () {
+      if (window.PokerMulti) { PokerMulti.begin(); }
     });
 
     // start screen: slider + live label + start
@@ -637,6 +746,14 @@
       startGame(Math.min(4, Math.max(1, +slider.value || 1)));
     });
   }
+
+  // Interface used by multi/mode.js: multiplayer is a remote adapter with
+  // the same shape as the local engine, rendered by the same functions.
+  window.PokerUI = {
+    startMultiplayer: startMultiplayer,
+    showStart: showStart,
+    render: render
+  };
 
   // ----- boot: start screen only; the game is created by Start Game -----
   wire();

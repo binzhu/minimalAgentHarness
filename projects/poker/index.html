@@ -10,16 +10,27 @@
 <div id="app">
   <header>
     <h1>Texas Hold'em <span class="sub">Blinds $2/$4 · Stacks $10,000</span></h1>
+    <div id="account-bar">
+      <span id="account-name"></span>
+      <a id="btn-login" class="btn hidden" href="/poker/login">Login</a>
+      <button id="btn-logout" class="btn hidden">Logout</button>
+    </div>
   </header>
 
   <section id="start-screen">
     <div id="start-title">Texas Hold'em</div>
-    <div id="start-sub">Beat every AI to the last chip</div>
-    <div id="start-players">
-      <label for="ai-count">AI players: <span id="ai-count-label">1 AI player</span></label>
-      <input type="range" id="ai-count" min="1" max="4" step="1" value="1">
+    <div id="start-sub">Beat every AI to the last chip, or play online</div>
+    <div id="start-single">
+      <div id="start-players">
+        <label for="ai-count">AI players: <span id="ai-count-label">1 AI player</span></label>
+        <input type="range" id="ai-count" min="1" max="4" step="1" value="1">
+      </div>
+      <button id="btn-start" class="btn primary big">Start Single Player</button>
     </div>
-    <button id="btn-start" class="btn primary big">Start Game</button>
+    <div id="start-multi">
+      <button id="btn-start-multi" class="btn primary big">Start Multiplayer</button>
+      <div id="multi-info"></div>
+    </div>
   </section>
 
   <main id="table" class="hidden">
@@ -56,7 +67,10 @@
         <button id="btn-raise" class="btn primary">Raise</button>
       </div>
     </div>
+    <button id="btn-leave-table" class="btn hidden">Leave Table</button>
   </section>
+
+  <div id="multi-status" class="hidden"></div>
 
   <section id="gameover" class="hidden">
     <div id="gameover-text"></div>
@@ -75,6 +89,8 @@
 <script src="js/evaluator.js"></script>
 <script src="js/engine.js"></script>
 <script src="js/ai.js"></script>
+<script src="multi/client.js"></script>
+<script src="multi/mode.js"></script>
 <script src="js/ui.js"></script>
 </body>
 </html>

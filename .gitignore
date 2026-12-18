@@ -15,6 +15,8 @@ agents/*/worklog/*
 config/server.json
 # Accounts and credentials stay local.
 config/users.json
+# Poker balances are local runtime data like the account list.
+config/poker_player.json
 # Per-user schedules live under users/ and are already ignored above.
 # cron/sample.task.json is the committed shape.
 # The Google OAuth client values live in config/server.json. Still ignore any

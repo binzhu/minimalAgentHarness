@@ -49,6 +49,7 @@ chmod 600 config/server.json
   "gmail": {},
   "knowledge": {},
   "pages": {},
+  "poker": {},
   "tools": {
     "websearch": {},
     "browser": {}
@@ -130,6 +131,31 @@ files (with HTML in a sandboxed origin).
 | Field | Meaning |
 | --- | --- |
 | `enabled` | Serve `/pages/<path>`. Default `true`. Set `false` to turn the route off. |
+
+### `poker`
+
+Online multiplayer Texas Hold'em at `/poker/`. Single player stays browser
+only and does not use this section. Multiplayer uses one shared table; the
+Python server runs the rules and payouts, and balances live in
+`config/poker_player.json` (one row per player, added on first poker visit).
+A player needs no `config/users.json` account: `/poker/login/google` gives a
+poker-only Google session whose cookie is valid only under `/poker`. The
+normal `/login/google` uses the same Google login: an account in `users.json`
+signs in as before; any other Google account is refused the agent and offered
+a link to `/poker/`, with a poker-only cookie set when poker is enabled.
+
+| Field | Meaning |
+| --- | --- |
+| `enabled` | Serve `/poker/` and its API. Default `true`. |
+| `sb` | Small blind. Default `2`. |
+| `bb` | Big blind, at least `sb`. Default `4`. |
+| `start_stack` | Starting balance for a new poker player. Default `10000`. |
+| `top_up` | Balance a busted seated player gets back. `0` turns top-ups off. Default `10000`. |
+| `max_seats` | Seats at the shared table. Default `6`. |
+| `min_players` | Seated players needed to deal a hand. Default `2`. |
+| `turn_seconds` | Seconds before an idle player auto-checks or auto-folds. `0` disables. Default `60`. |
+| `hand_delay_seconds` | Seconds the showdown result stays up before the next hand. Default `5`. |
+| `redirect` | Registered Google redirect URI for poker sign-in. Default: the `google.redirect` URI with path `/poker/login/google`. The Google console must list it too. |
 
 ### `reminders`
 

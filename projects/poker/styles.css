@@ -32,11 +32,27 @@ body {
   gap: 14px;
 }
 
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
 header h1 {
   font-size: 22px;
   color: var(--gold);
   font-weight: 600;
 }
+#account-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--muted);
+}
+#account-name:empty { display: none; }
+#account-bar a.btn { text-decoration: none; }
 header .sub {
   font-size: 13px;
   font-weight: 400;
@@ -259,6 +275,25 @@ header .sub {
 }
 #start-players input[type="range"] { width: 100%; }
 #ai-count-label { color: var(--gold); font-weight: 600; }
+#start-single, #start-multi {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+}
+#start-multi { border-top: 1px solid rgba(217, 180, 91, 0.25); padding-top: 16px; }
+#multi-info { font-size: 13px; color: var(--muted); text-align: center; }
+#multi-info a { color: var(--gold); }
+#multi-status {
+  background: var(--panel);
+  border: 1px solid #33454f;
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-size: 13px;
+  color: var(--muted);
+  text-align: center;
+}
 
 /* ----- AI seat row (multiway) ----- */
 #ai-seats {

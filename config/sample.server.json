@@ -50,6 +50,18 @@
   "pages": {
     "enabled": true
   },
+  "poker": {
+    "enabled": true,
+    "sb": 2,
+    "bb": 4,
+    "start_stack": 10000,
+    "top_up": 10000,
+    "max_seats": 6,
+    "min_players": 2,
+    "turn_seconds": 60,
+    "hand_delay_seconds": 5,
+    "redirect": null
+  },
   "knowledge": {
     "idle_minutes": 5,
     "startup_catchup": true,
