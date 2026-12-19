@@ -74,6 +74,7 @@
     "verify_max_steps": 6,
     "verify_max_entries": 100,
     "worklog": true,
+    "groups": [],
     "extract": {
       "_comment": "Knowledge extraction model. Leave all fields null to use the main chat model (provider.main). provider names a provider block; base_url, model and api_key override it.",
       "provider": null,

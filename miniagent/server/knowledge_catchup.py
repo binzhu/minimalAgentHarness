@@ -27,6 +27,7 @@ from ..agent.worklog import write_worklog
 from ..config import WEEKDAYS, KnowledgeSettings
 from ..knowledge.checkpoint import CheckpointStore
 from ..knowledge.history import message_time
+from ..knowledge.scopes import groups_for
 from ..knowledge.service import KnowledgeService
 from ..knowledge.store import KnowledgeStore
 from ..knowledge.verify import verify_store
@@ -203,12 +204,17 @@ class KnowledgeCatchup:
     def _service(self, chat_id: str) -> KnowledgeService:
         owner = owner_of(chat_id)
         root = self.userdata.knowledge(owner)
+        group_stores = {
+            group.key: KnowledgeStore(self.userdata.group_knowledge(group.key))
+            for group in groups_for(owner, self.settings.groups)
+        }
         return KnowledgeService(
             KnowledgeStore(root), self._get_provider(), chat_id,
             settings=self.settings,
             history=lambda: read_chat_history(self.userdata, chat_id),
             checkpoints=CheckpointStore(root),
             activity=self.activity,
+            group_stores=group_stores,
         )
 
     def _get_provider(self) -> Any:
@@ -270,6 +276,30 @@ class KnowledgeCatchup:
                 f"{stats['updated']} updated, {stats['confirmed']} confirmed, "
                 f"{stats['skipped']} skipped, {stats['failed']} failed")
             self._write_verify_worklog(owner, stats)
+        # Shared group stores are checked once against all member chats.
+        for group in sorted(self.settings.groups, key=lambda item: item.key):
+            if self._stop.is_set() or not self._quiet():
+                return False
+            chat_ids = [chat_id for member in group.users
+                        for chat_id in by_owner.get(member, [])]
+            if not chat_ids:
+                continue
+            store = KnowledgeStore(self.userdata.group_knowledge(group.key))
+            if not store.entries():
+                continue
+            try:
+                stats = verify_store(
+                    store, self._get_provider(), self._messages(chat_ids),
+                    max_entries=int(self.settings.verify_max_entries),
+                )
+            except Exception as exc:  # noqa: BLE001 - one group must not stop all
+                log(f"knowledge: verify group {group.name} failed: "
+                    f"{type(exc).__name__}: {exc}")
+                continue
+            log(f"knowledge: verify group {group.name}: {stats['checked']} "
+                f"checked, {stats['updated']} updated, "
+                f"{stats['confirmed']} confirmed, {stats['skipped']} skipped, "
+                f"{stats['failed']} failed")
         return True
 
     def _write_daily_worklog(self, owner: str,

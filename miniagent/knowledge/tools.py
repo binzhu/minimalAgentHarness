@@ -24,10 +24,12 @@ def bind_knowledge_tools(toolbox: Toolbox, service: Any,
 
     def knowledge_write(kind: str, topic: str, text: str,
                         key: str | None = None, value: Any = None,
-                        unit: str | None = None, as_of: str | None = None) -> str:
+                        unit: str | None = None, as_of: str | None = None,
+                        group: str | None = None) -> str:
         try:
             return service.write_command(
-                kind, topic, text, key=key, value=value, unit=unit, as_of=as_of)
+                kind, topic, text, key=key, value=value, unit=unit,
+                as_of=as_of, group=group)
         except ValueError as exc:
             raise ToolError(str(exc)) from None
 

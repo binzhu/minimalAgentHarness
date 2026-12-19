@@ -195,6 +195,7 @@ injection is controlled by `"inject_knowledge": true` in that profile.
 | `verify_max_steps` | Most model steps per entry when tools are used, 1 to 20. Default `6`. |
 | `verify_max_entries` | Most active entries checked per user in one weekly run, 1 to 500. Default `100`. |
 | `worklog` | Write `knowledge_qa` worklogs under `agents/knowledge_qa/worklog/<user>/`: one line for each daily pass, and per-entry results with reasons for each weekly verify. Default `true`. |
+| `groups` | Shared knowledge groups: a list of `{"name": ..., "type": ..., "users": [...]}` objects, e.g. `[{"name": "sbhome", "type": "family", "users": ["binzhu", "sherry"]}]`. `name` is an arbitrary display name; `type` is optional; `users` is a non-empty list of user ids. The safe folder key is derived from `name` (for example `sbhome`). Each group has its own store in `users/_groups/<key>/knowledge/`. Empty keeps knowledge personal only. Default `[]`. |
 
 Compaction does not run a separate knowledge model call: archived segments are
 part of the next idle, startup or daily pass. A failed model call leaves the
@@ -219,6 +220,22 @@ usable evidence stay unchanged. Each weekly run writes a worklog with every
 entry result and reason, and lists each invalidated entry with its old text,
 new text and why. Verification uses the extraction model; when `verify_web`
 or `verify_checks` is on, that model must support tool calls.
+
+`knowledge.groups` shares selected knowledge with a group of users. A member's
+prompt injection and `search_knowledge` include their personal store plus every
+group store they belong to. `knowledge_write` takes an optional `group` name to
+save directly to a shared group; the scheduled extractor also sees the member's
+group names and may set `group` on a candidate meant for the whole group. An
+unknown group name is refused by the tool and ignored (saved as personal) by
+extraction. A non-member never sees a group store.
+
+```json
+"knowledge": {
+  "groups": [
+    {"name": "sbhome", "type": "family", "users": ["alice", "bob"]}
+  ]
+}
+```
 
 `knowledge.extract` points extraction at a separate chat model provider, so
 background distillation does not share the main chat model. Every field is

@@ -294,7 +294,7 @@
     },
     {
       "name": "knowledge_write",
-      "description": "Save a durable fact, preference, decision or lesson to the user's long-term memory so it is available in every future chat. Use for lasting things that do not change over time: names, identifiers, addresses, policies, preferences and choices. For values or events that change or repeat over time (weight, maintenance dates, illness, project status) use save_record instead. Do not store transient chat details, secrets, passwords or tokens.",
+      "description": "Save a durable fact, preference, decision or lesson to the user's long-term memory so it is available in every future chat. Use for lasting things that do not change over time: names, identifiers, addresses, policies, preferences and choices. Set 'group' when the fact is meant for a shared group the user belongs to (for example family adults), so every member sees it; omit 'group' for personal notes. For values or events that change or repeat over time (weight, maintenance dates, illness, project status) use save_record instead. Do not store transient chat details, secrets, passwords or tokens.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -331,6 +331,10 @@
           "as_of": {
             "type": "string",
             "description": "Optional date or time qualifier for time-bound facts."
+          },
+          "group": {
+            "type": "string",
+            "description": "Optional shared group name the user belongs to. Saves to the group's shared knowledge so every member sees it. Omit for the user's personal memory."
           }
         },
         "required": [
@@ -460,7 +464,7 @@
     },
     {
       "name": "search_knowledge",
-      "description": "Search the user's saved long-term knowledge (facts, preferences, decisions, lessons from earlier chats). Use when you need something that may have been established before and is not in the current conversation. Returns matching entries with ids and provenance.",
+      "description": "Search the user's saved long-term knowledge and any shared group knowledge they belong to (facts, preferences, decisions, lessons from earlier chats). Use when you need something that may have been established before and is not in the current conversation. Returns matching entries with ids, group label when shared, and provenance.",
       "parameters": {
         "type": "object",
         "properties": {

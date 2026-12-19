@@ -73,6 +73,7 @@ from ..agent.scope import apply_user_scope
 from ..agent.titling import suggest_title
 from ..knowledge.checkpoint import CheckpointStore
 from ..knowledge.prompt import compose_live
+from ..knowledge.scopes import groups_for
 from ..knowledge.service import KnowledgeService
 from ..knowledge.store import KnowledgeStore
 from ..knowledge.tools import bind_knowledge_tools
@@ -2521,6 +2522,13 @@ def main(argv: list[str] | None = None) -> int:
             return True
         return bool((users.get(user_id) or {}).get("admin"))
 
+    def group_stores_for(user_id: str) -> dict[str, KnowledgeStore]:
+        """The shared knowledge stores for every group this user is in."""
+        return {
+            group.key: KnowledgeStore(userdata.group_knowledge(group.key))
+            for group in groups_for(user_id, settings.knowledge.groups)
+        }
+
     def make_chat(chat_id: str, seeded: BuiltAgent | None = None) -> Chat:
         """Build one chat's agent, conversation and uploads.
 
@@ -2570,6 +2578,7 @@ def main(argv: list[str] | None = None) -> int:
             history=lambda: read_chat_history(userdata, chat_id),
             checkpoints=CheckpointStore(userdata.knowledge(user_id)),
             activity=activity,
+            group_stores=group_stores_for(user_id),
         )
         bind_knowledge_tools(agent.toolbox, knowledge, allowed=allowed)
         if source.inject_knowledge:
@@ -2758,6 +2767,7 @@ def main(argv: list[str] | None = None) -> int:
         service = KnowledgeService(
             KnowledgeStore(userdata.knowledge(user_id)), None,
             f"{user_id}/{scope}", agent, settings=settings.knowledge,
+            group_stores=group_stores_for(user_id),
         )
         return service.injection()
 

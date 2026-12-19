@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from ..config import USERS_DATA_ROOT
+from ..config import GROUP_ID, USERS_DATA_ROOT
 from .chats import owner_of
 from .users import USER_ID
 
@@ -77,6 +77,13 @@ class UserData:
     def knowledge(self, user_id: str) -> Path:
         """One user-global knowledge store, shared by all their chats."""
         return self._path(user_id) / "memory" / "knowledge"
+
+    def group_knowledge(self, group_id: str) -> Path:
+        """One shared group's knowledge store, under users/_groups/<group>/."""
+        key = str(group_id or "").strip()
+        if not GROUP_ID.match(key):
+            raise ValueError(f"invalid group id: {group_id!r}")
+        return self.root / "_groups" / key / "knowledge"
 
     def records(self, user_id: str) -> Path:
         """One user-global SQLite file of dated records."""

@@ -19,7 +19,10 @@ from .checkpoint import CheckpointStore
 from .embed import EmbeddingClient
 from .extract import extract, render_messages
 from .history import batches, messages_after
-from .prompt import build_injection, hybrid_rank, rank
+from .prompt import (
+    build_injection, hybrid_rank, keyword_scores, rank, tag_hot_lines,
+)
+from .scopes import normalize_group, resolve_group
 from .store import KINDS, KnowledgeStore
 from .vectors import VectorStore
 
@@ -41,8 +44,10 @@ class KnowledgeService:
                  settings: KnowledgeSettings | None = None,
                  history: Callable[[], list[dict]] | None = None,
                  checkpoints: CheckpointStore | None = None,
-                 activity: Any | None = None) -> None:
+                 activity: Any | None = None,
+                 group_stores: dict[str, KnowledgeStore] | None = None) -> None:
         self.store = store
+        self.group_stores: dict[str, KnowledgeStore] = dict(group_stores or {})
         self.provider = provider
         self.chat_id = str(chat_id)
         self.agent = agent
@@ -60,6 +65,10 @@ class KnowledgeService:
                 embed.base_url, embed.model,
                 api_key=getattr(embed, "api_key", None))
         self.vectors = VectorStore(store.root) if self.embedder is not None else None
+        self.group_vectors: dict[str, VectorStore] = (
+            {name: VectorStore(group_store.root)
+             for name, group_store in self.group_stores.items()}
+            if self.embedder is not None else {})
 
     @property
     def idle_seconds(self) -> float:
@@ -110,7 +119,8 @@ class KnowledgeService:
                     try:
                         candidates = extract(
                             self.provider, text, max_entries=5,
-                            label="Conversation stretch (newest last)")
+                            label="Conversation stretch (newest last)",
+                            groups=self._group_labels())
                     except Exception as exc:  # noqa: BLE001 - best effort
                         stats["status"] = "failed"
                         stats["failed"] += 1
@@ -149,8 +159,19 @@ class KnowledgeService:
                max_entries: int) -> list[dict]:
         applied: list[dict] = []
         for candidate in candidates[:max_entries]:
+            group = normalize_group(candidate.get("group"))
+            target_store = self.store
+            group_value: str | None = None
+            if group is not None:
+                key = self._group_key(group)
+                if key is not None:
+                    target_store = self.group_stores[key]
+                    group_value = key
+                else:
+                    log(f"knowledge: unknown group {group!r} in candidate; "
+                        "saved to personal memory")
             try:
-                entry, action = self.store.write(
+                entry, action = target_store.write(
                     candidate.get("kind", "fact"),
                     candidate.get("text", ""),
                     topic=candidate.get("topic", "general"),
@@ -163,6 +184,7 @@ class KnowledgeService:
                     to_seg=to_seg,
                     source=source,
                     explicit=bool(candidate.get("explicit", False)),
+                    group=group_value,
                 )
             except Exception as exc:  # noqa: BLE001 - never fail the caller
                 log(f"knowledge: skipped candidate ({type(exc).__name__}: {exc})")
@@ -183,34 +205,101 @@ class KnowledgeService:
             return
         try:
             self.vectors.ensure(self.store.entries(), self.embedder)
+            for name, group_store in sorted(self.group_stores.items()):
+                vectors = self.group_vectors.get(name)
+                if vectors is not None:
+                    vectors.ensure(group_store.entries(), self.embedder)
         except Exception as exc:  # noqa: BLE001 - keyword fallback handles it
             log(f"knowledge: vector refresh failed "
                 f"({type(exc).__name__}: {exc})")
 
-    def _similarities(self, entries: list[dict], query: str) -> dict[str, float]:
-        if self.embedder is None or self.vectors is None or not query:
+    def _view_entries(self) -> list[dict]:
+        """Active personal and group entries, with unique view ids."""
+        entries: list[dict] = []
+        for entry in self.store.entries():
+            item = dict(entry)
+            item["group"] = None
+            item["_raw_id"] = entry.get("id")
+            entries.append(item)
+        for name, group_store in sorted(self.group_stores.items()):
+            for entry in group_store.entries():
+                item = dict(entry)
+                item["group"] = name
+                item["_raw_id"] = entry.get("id")
+                item["id"] = f"{name}/{entry.get('id')}"
+                entries.append(item)
+        return entries
+
+    def _similarities_for_views(self, query: str) -> dict[str, float]:
+        """Cosine scores keyed by view id (personal ids and group/ids)."""
+        if self.embedder is None or not query:
             return {}
+        scores: dict[str, float] = {}
         try:
-            return self.vectors.similarities(entries, query, self.embedder)
+            if self.vectors is not None:
+                scores.update(self.vectors.similarities(
+                    self.store.entries(), query, self.embedder))
+            for name, group_store in sorted(self.group_stores.items()):
+                vectors = self.group_vectors.get(name)
+                if vectors is None:
+                    continue
+                local = vectors.similarities(
+                    group_store.entries(), query, self.embedder)
+                scores.update({f"{name}/{entry_id}": score
+                               for entry_id, score in local.items()})
         except Exception as exc:  # noqa: BLE001 - keyword fallback handles it
             log(f"knowledge: similarity lookup failed "
                 f"({type(exc).__name__}: {exc})")
-            return {}
+        return scores
+
+    def _group_labels(self) -> tuple[str, ...]:
+        """Display labels for the groups in this service's stores."""
+        by_key = {item.key: item for item in self.settings.groups}
+        return tuple(
+            (by_key[key].label if key in by_key else key)
+            for key in sorted(self.group_stores))
+
+    def _group_key(self, value: object) -> str | None:
+        """Store key for a group key or display name, or None when unknown."""
+        wanted = normalize_group(value)
+        if wanted is None:
+            return None
+        if wanted in self.group_stores:
+            return wanted
+        match = resolve_group(wanted, self.settings.groups)
+        if match is not None and match.key in self.group_stores:
+            return match.key
+        return None
+
+    def _resolve_store(self, group: str | None) -> tuple[KnowledgeStore, str | None]:
+        if normalize_group(group) is None:
+            return self.store, None
+        key = self._group_key(group)
+        if key is None:
+            available = ", ".join(self._group_labels()) or "none"
+            raise ValueError(
+                f"group {group!r} is not available; available groups: "
+                f"{available}")
+        return self.group_stores[key], key
 
     # -- tool methods -------------------------------------------------------- #
 
     def write_command(self, kind: str, topic: str, text: str, *,
                       key: str | None = None, value: Any = None,
                       unit: str | None = None,
-                      as_of: str | None = None) -> str:
-        entry, action = self.store.write(
+                      as_of: str | None = None,
+                      group: str | None = None) -> str:
+        target_store, group_value = self._resolve_store(group)
+        entry, action = target_store.write(
             kind, text, topic=topic or "general", key=key, value=value,
             unit=unit, as_of=as_of, chat_id=self.chat_id,
             from_seg=None, to_seg=None, source="tool", explicit=True,
+            group=group_value,
         )
         self._refresh_vectors()
-        return (f"{action}: [{entry['id']}] ({entry['kind']} / {entry['topic']}) "
-                f"{entry['text']}")
+        scope = f" / shared: {group_value}" if group_value else ""
+        return (f"{action}: [{entry['id']}] ({entry['kind']} / {entry['topic']}"
+                f"{scope}) {entry['text']}")
 
     def search_command(self, query: str, *, topic: str | None = None,
                        kind: str | None = None, limit: int = 10) -> str:
@@ -226,27 +315,45 @@ class KnowledgeService:
         except (TypeError, ValueError):
             raise ValueError(f"limit must be a number, got {limit!r}") from None
         wanted = max(1, min(wanted, 20))
+        topic_value = str(topic).strip().lower() if topic else None
+        candidates = [
+            entry for entry in self._view_entries()
+            if (topic_value is None
+                or str(entry.get("topic", "")).lower() == topic_value)
+            and (kind is None or entry.get("kind") == kind)
+        ]
         if self.embedder is not None:
-            topic_value = str(topic).strip().lower() if topic else None
-            candidates = [
-                dict(entry) for entry in self.store.entries()
-                if (topic_value is None
-                    or str(entry.get("topic", "")).lower() == topic_value)
-                and (kind is None or entry.get("kind") == kind)
-            ]
             entries = hybrid_rank(candidates, text,
-                                  self._similarities(candidates, text),
+                                  self._similarities_for_views(text),
                                   limit=wanted)
         else:
-            entries = self.store.search(text, topic=topic, kind=kind or None,
-                                        limit=wanted)
+            scores = keyword_scores(candidates, text)
+            scored = [(scores[entry_id], entry) for entry in candidates
+                      if (entry_id := str(entry.get("id") or "")) in scores]
+            scored.sort(key=lambda pair: (
+                pair[0], pair[1].get("updated") or "",
+                pair[1].get("id") or ""), reverse=True)
+            entries = [entry for _, entry in scored[:wanted]]
         if not entries:
             return "No matching knowledge entries."
-        self.store.record_use(entry["id"] for entry in entries)
+        personal_ids: list[str] = []
+        group_ids: dict[str, list[str]] = {}
+        for entry in entries:
+            group = entry.get("group")
+            raw_id = str(entry.get("_raw_id") or entry.get("id") or "")
+            if group and group in self.group_stores:
+                group_ids.setdefault(group, []).append(raw_id)
+            else:
+                personal_ids.append(raw_id)
+        self.store.record_use(personal_ids)
+        for group, ids in group_ids.items():
+            self.group_stores[group].record_use(ids)
         lines: list[str] = []
         for entry in entries:
             meta: list[str] = [str(entry.get("kind") or "fact"),
                                str(entry.get("topic") or "general")]
+            if entry.get("group"):
+                meta.append(f"shared: {entry['group']}")
             if entry.get("as_of"):
                 meta.append(f"as of {entry['as_of']}")
             parts = [f"- [{entry['id']}] ({' / '.join(meta)}) {entry.get('text')}"]
@@ -256,6 +363,8 @@ class KnowledgeService:
                 if entry.get("unit"):
                     value += f" {entry['unit']}"
                 extra.append(f"value={value}")
+            if entry.get("group"):
+                extra.append(f"group={entry['group']}")
             if entry.get("chat_id"):
                 extra.append(f"chat={entry['chat_id']}")
             if entry.get("from_seg") is not None:
@@ -270,14 +379,21 @@ class KnowledgeService:
     # -- read-side injection ------------------------------------------------ #
 
     def injection(self) -> str | None:
-        """The memory block for this request, or None when there is nothing."""
+        """The memory block for this request, or None when there is nothing.
+
+        Includes the user's personal store plus every shared group store they
+        belong to; group entries carry a group label and namespaced id.
+        """
         try:
-            hot = self.store.hot_lines()
-            entries = self.store.entries()
+            hot = list(self.store.hot_lines())
+            for name, group_store in sorted(self.group_stores.items()):
+                hot.extend(tag_hot_lines(group_store.hot_lines(), name))
+            entries = self._view_entries()
             query = self._query()
             if self.embedder is not None:
                 relevant = hybrid_rank(
-                    entries, query, self._similarities(entries, query), limit=4)
+                    entries, query,
+                    self._similarities_for_views(query), limit=4)
             else:
                 relevant = rank(entries, query, limit=4) if query else []
             return build_injection(hot, relevant)

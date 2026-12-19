@@ -557,6 +557,30 @@ memory block capped at 2 KB. The agent can also call `search_knowledge`.
 The schedule is configured under `knowledge` in `config/server.json`; see
 `config/README.md`.
 
+**Shared group knowledge.** Some notes belong to a group, not one person. Add
+groups under `knowledge.groups` in `config/server.json`, as a list of objects
+with an arbitrary display name, optional type and member user ids:
+
+```json
+"knowledge": {
+  "groups": [
+    {"name": "sbhome", "type": "family", "users": ["alice", "bob"]}
+  ]
+}
+```
+
+Each group keeps its own store in `users/_groups/<key>/knowledge/` with the
+same files as a personal store. The folder key is derived from the name (for
+example `sbhome`, or `sb-home` for `SB Home`). A member's injection and
+`search_knowledge` include their personal entries plus every group they belong
+to; shared bullets show the key and an id like `[sbhome/k-0003]`. `knowledge_write` takes
+an optional `group` argument to save directly to a shared group, and the
+scheduled extractor asks the model which notes belong to one of the user's
+groups. An unknown or non-member group is refused by the tool and saved as
+personal by extraction. Weekly verification also checks each group store
+against the newer messages of its members' chats. Leave `groups` empty to keep
+everything personal.
+
 Existing summaries can be distilled once (skipping segments already done):
 
 ```bash

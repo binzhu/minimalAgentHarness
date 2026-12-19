@@ -21,7 +21,7 @@ SEMANTIC_MIN = 0.40
 SEMANTIC_WEIGHT = 2.0
 
 _TOKEN = re.compile(r"[a-z0-9]+")
-_ID_IN_LINE = re.compile(r"\[(k-\d+)\]")
+_ID_IN_LINE = re.compile(r"\[((?:[a-z0-9_-]+/)?k-\d+)\]")
 
 
 def tokens(text: str) -> set[str]:
@@ -101,11 +101,19 @@ def hybrid_rank(entries: list[dict], query: str | None,
     return [entry for _, entry in scored[:limit]]
 
 
+def tag_hot_lines(lines: list[str], group: str) -> list[str]:
+    """Prefix generated entry ids in hot lines with their group name."""
+    return [re.sub(r"\[(k-\d+)\]", rf"[{group}/\1]", str(line))
+            for line in lines]
+
+
 def bullet(entry: dict, max_text: int = 240) -> str:
     text = " ".join(str(entry.get("text") or "").split())
     if len(text) > max_text:
         text = text[: max_text - 1].rstrip() + "…"
     meta = [str(entry.get("kind") or "fact"), str(entry.get("topic") or "general")]
+    if entry.get("group"):
+        meta.append(f"shared: {entry['group']}")
     if entry.get("as_of"):
         meta.append(f"as of {entry['as_of']}")
     return f"- [{entry.get('id')}] ({' / '.join(meta)}) {text}"
@@ -165,4 +173,4 @@ def compose_live(base: str | None, injection: str | None) -> str | None:
 
 __all__ = ["HEADER", "MAX_INJECT_CHARS", "SEMANTIC_MIN", "SEMANTIC_WEIGHT",
            "build_injection", "bullet", "compose_live", "hybrid_rank",
-           "keyword_scores", "rank", "tokens"]
+           "keyword_scores", "rank", "tag_hot_lines", "tokens"]

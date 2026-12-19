@@ -31,10 +31,19 @@ INSTRUCTION = (
     '"key": "entity.attribute (optional stable handle)", '
     '"text": "one concise sentence", '
     '"value": null, "unit": null, "as_of": null, '
-    '"explicit": false}\n\n'
+    '"explicit": false, "group": null}\n\n'
     "Set explicit=true only when the user directly asked to remember something. "
     "Use value/unit/as_of for numbers and time-bound facts when they apply. "
     "An empty array is the right answer when nothing durable was said."
+)
+
+GROUP_INSTRUCTION = (
+    "Some notes belong to a shared group, not only to this user. Available "
+    "groups: {groups}. Set \"group\" to a group name only when the fact is "
+    "meant for everyone in that group (shared household facts, plans, "
+    "decisions, devices or preferences that apply to the group). Keep the "
+    "fact personal (group null) when it is private to the user or the user "
+    "did not say it is shared. Never invent a group name."
 )
 
 _FENCE = re.compile(r"^```[a-zA-Z0-9_-]*\s*|\s*```$")
@@ -157,13 +166,18 @@ def complete_json(provider: Any, system: str, user: str) -> str:
 
 
 def extract(provider: Any, text: str, *, max_entries: int = 5,
-            label: str = "Conversation segment") -> list[dict]:
+            label: str = "Conversation segment",
+            groups: tuple[str, ...] = ()) -> list[dict]:
     """One provider call; returns validated candidates (possibly empty)."""
     body = text.strip()
     if not body:
         return []
+    system = INSTRUCTION
+    if groups:
+        system += "\n\n" + GROUP_INSTRUCTION.format(
+            groups=", ".join(sorted(groups)))
     prompt = f"{label}:\n\n{body}"
-    raw = complete_json(provider, INSTRUCTION, prompt)
+    raw = complete_json(provider, system, prompt)
     return parse_candidates(raw, max_entries=max_entries)
 
 
@@ -238,6 +252,9 @@ def parse_candidates(raw: str, *, max_entries: int = 5) -> list[dict]:
             candidate["as_of"] = as_of.strip()
         if item.get("explicit") is True:
             candidate["explicit"] = True
+        group = item.get("group")
+        if isinstance(group, str) and group.strip():
+            candidate["group"] = group.strip().lower()
         out.append(candidate)
         if len(out) >= max(0, int(max_entries)):
             break

@@ -260,6 +260,7 @@ class KnowledgeStore:
               as_of: str | None = None, chat_id: str | None = None,
               from_seg: int | None = None, to_seg: int | None = None,
               source: str = "turn", explicit: bool = False,
+              group: str | None = None,
               now: float | None = None) -> tuple[dict, str]:
         """Append one observation and refresh the index and hot tier.
 
@@ -281,6 +282,8 @@ class KnowledgeStore:
             value_value = str(value_value)
         unit_value = str(unit).strip() if unit not in (None, "") else None
         as_of_value = str(as_of).strip() if as_of not in (None, "") else None
+        group_value = (str(group).strip().lower()
+                       if group not in (None, "") else None)
         stamp = _now(now)
 
         with self._lock:
@@ -331,6 +334,7 @@ class KnowledgeStore:
                 "from_seg": from_seg,
                 "to_seg": to_seg,
                 "source": source,
+                "group": group_value,
                 "created": stamp,
                 "updated": stamp,
                 "previous": previous,

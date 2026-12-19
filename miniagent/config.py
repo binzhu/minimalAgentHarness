@@ -42,6 +42,10 @@ SERVER_CONFIG_PATH = PROJECT_ROOT / "config" / "server.json"
 # `provider.main` names the block in use, like `tools.websearch.provider`.
 KNOWN_PROVIDERS = ("ollama", "openai", "strata", "opencode")
 
+# A shared knowledge group name becomes a folder under users/_groups/<group>/.
+# A member is a user id. Both use the same safe lowercase shape as user ids.
+GROUP_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+
 
 class ConfigError(RuntimeError):
     """A configuration file is missing, unreadable, or malformed."""
@@ -160,6 +164,25 @@ class ExtractSettings:
 
 
 @dataclass(frozen=True)
+class GroupSettings:
+    """One shared knowledge group from `knowledge.groups`.
+
+    `name` is an arbitrary display name. `key` is the safe lowercase id derived
+    from the name; it names the store folder under users/_groups/<key>/ and the
+    `group/entry` id prefix. `type` is optional metadata such as "family".
+    """
+
+    name: str
+    type: str = ""
+    users: tuple[str, ...] = ()
+    key: str = ""
+
+    @property
+    def label(self) -> str:
+        return f"{self.name} ({self.type})" if self.type else self.name
+
+
+@dataclass(frozen=True)
 class KnowledgeSettings:
     """Scheduled knowledge extraction and prompt injection.
 
@@ -181,6 +204,10 @@ class KnowledgeSettings:
     verify_max_steps: int = 6
     verify_max_entries: int = 100
     worklog: bool = True
+    # Shared group knowledge. Empty keeps knowledge personal only. A member's
+    # injection includes every group they are in, and writes can be tagged
+    # with one of those groups.
+    groups: tuple[GroupSettings, ...] = ()
     extract: ExtractSettings = field(default_factory=ExtractSettings)
     embed: EmbedSettings = field(default_factory=EmbedSettings)
 
@@ -339,8 +366,8 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
         raw, "knowledge", target,
         ("idle_minutes", "startup_catchup", "daily_at", "verify_day",
          "cleanup_day", "cleanup_at", "verify_web", "verify_checks",
-         "verify_max_steps", "verify_max_entries", "worklog", "extract",
-         "embed"))
+         "verify_max_steps", "verify_max_entries", "worklog", "groups",
+         "extract", "embed"))
     extract_block = _settings_section(
         knowledge_block, "extract", target,
         ("_comment", "provider", "base_url", "model", "api_key"))
@@ -369,6 +396,8 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
     if embed.enabled and not (embed.base_url and embed.model):
         raise ConfigError(
             f"{target}: knowledge.embed needs base_url and model when enabled")
+    groups_block = knowledge_block.get("groups")
+    groups = _parse_groups(groups_block, target)
     verify_max_steps = _optional_int(
         knowledge_block, "verify_max_steps", "knowledge", target,
         minimum=1, maximum=20)
@@ -542,6 +571,7 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
                                 else verify_max_entries),
             worklog=_bool_setting(knowledge_block, "worklog", "knowledge",
                                   target, True),
+            groups=groups,
             extract=extract,
             embed=embed,
         ),
@@ -561,6 +591,69 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
             smb=smb,
         ),
     )
+
+
+def _group_key(name: str) -> str:
+    """Safe folder key from an arbitrary group name."""
+    return re.sub(r"[^a-z0-9_-]+", "-", name.strip().lower()).strip("-_")[:64]
+
+
+def _parse_groups(block: Any, target: Path) -> tuple[GroupSettings, ...]:
+    """Validate `knowledge.groups`: list of {name, type?, users} objects."""
+    if block is None:
+        return ()
+    if not isinstance(block, list):
+        raise ConfigError(f"{target}: knowledge.groups must be a list of groups")
+    groups: list[GroupSettings] = []
+    seen_keys: set[str] = set()
+    seen_names: set[str] = set()
+    for index, item in enumerate(block):
+        where = f"knowledge.groups[{index}]"
+        if not isinstance(item, dict):
+            raise ConfigError(f"{target}: {where} must be an object")
+        unknown = sorted(set(item) - {"name", "type", "users"})
+        if unknown:
+            raise ConfigError(f"{target}: unknown {where} setting(s): "
+                              f"{', '.join(unknown)}")
+        raw_name = item.get("name")
+        if not isinstance(raw_name, str) or not raw_name.strip():
+            raise ConfigError(f"{target}: {where}.name must be a non-empty string")
+        name = raw_name.strip()
+        raw_type = item.get("type", "")
+        if raw_type is None:
+            raw_type = ""
+        if not isinstance(raw_type, str):
+            raise ConfigError(f"{target}: {where}.type must be a string")
+        kind = raw_type.strip()
+        members = item.get("users")
+        if not isinstance(members, list) or not members:
+            raise ConfigError(
+                f"{target}: {where}.users must be a non-empty list of user ids")
+        cleaned: list[str] = []
+        for member in members:
+            value = str(member).strip() if isinstance(member, str) else ""
+            if not GROUP_ID.match(value):
+                raise ConfigError(
+                    f"{target}: {where}.users has invalid user id {member!r}")
+            if value not in cleaned:
+                cleaned.append(value)
+        key = _group_key(name)
+        if not GROUP_ID.match(key):
+            raise ConfigError(
+                f"{target}: {where}.name {name!r} needs at least one letter or "
+                "digit")
+        if key in seen_keys:
+            raise ConfigError(
+                f"{target}: {where}.name {name!r} has the same folder key "
+                f"{key!r} as another group")
+        if name.lower() in seen_names:
+            raise ConfigError(
+                f"{target}: duplicate group name {name!r}")
+        seen_keys.add(key)
+        seen_names.add(name.lower())
+        groups.append(GroupSettings(name=name, type=kind,
+                                    users=tuple(cleaned), key=key))
+    return tuple(groups)
 
 
 def _settings_section(raw: dict, key: str, target: Path,

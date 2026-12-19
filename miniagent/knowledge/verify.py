@@ -218,7 +218,7 @@ def _apply_verdict(store: KnowledgeStore, entry: dict,
         kind, text, topic=topic, key=entry.get("key"),
         value=verdict.get("value"), unit=verdict.get("unit"),
         as_of=verdict.get("as_of"), chat_id=entry.get("chat_id"),
-        source="verify",
+        source="verify", group=entry.get("group"),
     )
     return written if action == "superseded" else None
 
