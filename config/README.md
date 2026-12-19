@@ -188,8 +188,9 @@ injection is controlled by `"inject_knowledge": true` in that profile.
 | `startup_catchup` | Scan live chats on server start and process anything after their checkpoints. Default `true`. |
 | `daily_at` | Daily safety-net time in 24-hour `HH:MM`, or `""` to disable it. Default `03:00`. |
 | `verify_day` | Weekday for the weekly re-check of stored knowledge, at `daily_at`. Full or three-letter name, or `""` to disable it. Needs `daily_at`. Default `sunday`. |
-| `cleanup_day` | Weekday for the weekly no-model cleanup of deleted, extracted chats, at `cleanup_at`. Full or three-letter name, or `""` to disable it. Default `sunday`. |
+| `cleanup_day` | Weekday for the weekly no-model cleanup of deleted, extracted chats and duplicate data, at `cleanup_at`. Full or three-letter name, or `""` to disable it. Default `sunday`. |
 | `cleanup_at` | Local `HH:MM` for the weekly cleanup, or `""` to disable it. Needs `cleanup_day`. Default `03:00`. |
+| `cleanup_dedupe` | Also check every user and group knowledge store for duplicate active entries (same key, or same topic with equal or similar text) and remove them, keeping the newest. Also remove exact duplicate rows and duplicate aliases from `records.db`. No model call. Default `true`. |
 | `verify_web` | Let verification call `web_search` to check external facts (versions, prices, documentation, public information). Default `true`. Needs `tools.websearch` set up; without it external facts are left unchanged. |
 | `verify_checks` | Let verification inspect the workspace and run tests or commands for entries about this assistant's own tools, code or behavior (for example a fixed bug). Default `true`. It never edits files. |
 | `verify_max_steps` | Most model steps per entry when tools are used, 1 to 20. Default `6`. |
@@ -206,7 +207,10 @@ chat; the chat is then marked extracted. On the weekly cleanup pass (default
 Sunday 03:00, no model call) the server removes the transcript, uploads and
 memory archive of every deleted, extracted chat, clears its knowledge
 checkpoint and forgets its chat list entry. A file error leaves the entry in
-place for the next week's run.
+place for the next week's run. With `cleanup_dedupe` on, the same pass also
+checks every user and group knowledge store for duplicate active entries and
+removes them (the newest entry in each group stays), and removes exact
+duplicate rows and duplicate entity aliases from each user's `records.db`.
 
 Both scheduled passes belong to the `knowledge_qa` agent
 (`agents/knowledge_qa/`). The daily pass writes a one-line worklog per user.

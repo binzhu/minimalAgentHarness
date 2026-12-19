@@ -69,6 +69,7 @@
     "verify_day": "sunday",
     "cleanup_day": "sunday",
     "cleanup_at": "03:00",
+    "cleanup_dedupe": true,
     "verify_web": true,
     "verify_checks": true,
     "verify_max_steps": 6,

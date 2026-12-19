@@ -63,7 +63,10 @@ def _tokens(text: str) -> set[str]:
 
 
 def _similarity(left: str, right: str) -> float:
-    a, b = _tokens(left), _tokens(right)
+    return _similarity_sets(_tokens(left), _tokens(right))
+
+
+def _similarity_sets(a: set[str], b: set[str]) -> float:
     if not a or not b:
         return 0.0
     return len(a & b) / len(a | b)
@@ -357,6 +360,65 @@ class KnowledgeStore:
         with self._lock:
             _, index = self._load_locked()
             return self._rebuild_hot_locked(index)
+
+    def dedupe(self, similarity: float = 0.8) -> dict[str, int]:
+        """Remove duplicate active entries and rebuild the derived files.
+
+        Two active entries are duplicates when they share a key, or share a
+        topic and have equal or similar text (token overlap at or above
+        `similarity`, the same test `write` uses). The newest entry in a group
+        stays; older duplicates are removed from the raw log. `explicit` stays
+        true when any duplicate was explicit. Returns `{"entries": count}`.
+        """
+        stats = {"entries": 0}
+        with self._lock:
+            raw = _read_records(self.entries_path)
+            if not raw:
+                return stats
+            index = _read_records(self.index_path)
+            last_used = {entry.get("id"): entry.get("last_used")
+                         for entry in index if entry.get("last_used")}
+            derived = _derive_index(raw, last_used)
+            active = [entry for entry in derived if entry.get("active")]
+            active.sort(key=lambda entry: entry.get("id") or "", reverse=True)
+            raw_by_id = {str(record.get("id")): record for record in raw}
+            by_key: dict[str, dict] = {}
+            by_topic: dict[str, list[tuple[set[str], dict]]] = {}
+            dropped: set[str] = set()
+            for entry in active:
+                entry_id = str(entry.get("id") or "")
+                topic = str(entry.get("topic") or "").strip().lower()
+                key = entry.get("key")
+                tokens = _tokens(entry.get("text", ""))
+                match = by_key.get(key) if key else None
+                if match is None:
+                    for other_tokens, other in by_topic.get(topic, []):
+                        if _similarity_sets(tokens, other_tokens) >= similarity:
+                            match = other
+                            break
+                if match is not None:
+                    dropped.add(entry_id)
+                    if entry.get("explicit") and not match.get("explicit"):
+                        match["explicit"] = True
+                        winner_raw = raw_by_id.get(str(match.get("id")))
+                        if winner_raw is not None:
+                            winner_raw["explicit"] = True
+                    continue
+                by_topic.setdefault(topic, []).append((tokens, entry))
+                if key and key not in by_key:
+                    by_key[key] = entry
+            if not dropped:
+                return stats
+            kept = [record for record in raw
+                    if str(record.get("id")) not in dropped]
+            text = "".join(json.dumps(record, ensure_ascii=False) + "\n"
+                           for record in kept)
+            _atomic_write(self.entries_path, text)
+            new_index = _derive_index(kept, last_used)
+            self._write_index_locked(new_index)
+            self._rebuild_hot_locked(new_index)
+            stats["entries"] = len(dropped)
+            return stats
 
     # -- internals ---------------------------------------------------------- #
 

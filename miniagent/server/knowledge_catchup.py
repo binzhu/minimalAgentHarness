@@ -26,6 +26,7 @@ from ..agent.scope import apply_user_scope
 from ..agent.worklog import write_worklog
 from ..config import WEEKDAYS, KnowledgeSettings
 from ..knowledge.checkpoint import CheckpointStore
+from ..knowledge.dedupe import dedupe_all
 from ..knowledge.history import message_time
 from ..knowledge.scopes import groups_for
 from ..knowledge.service import KnowledgeService
@@ -183,15 +184,33 @@ class KnowledgeCatchup:
                                 self.settings.cleanup_at, now)
 
     def _cleanup(self) -> bool:
-        """Delete files of deleted, extracted chats. No model call is made."""
+        """Delete files of finished deleted chats and remove duplicates.
+
+        No model call is made. The duplicate check removes repeated active
+        knowledge entries and exact duplicate records/aliases.
+        """
         try:
             stats = cleanup_deleted_chats(self.userdata, self.chats_index)
+            if stats["chats"] or stats["failed"]:
+                log(f"cleanup: {stats['chats']} chat(s), "
+                    f"{stats['paths']} path(s), {stats['failed']} failed")
         except Exception as exc:  # noqa: BLE001 - the worker must not die
             log(f"cleanup: failed: {type(exc).__name__}: {exc}")
-            return True
-        if stats["chats"] or stats["failed"]:
-            log(f"cleanup: {stats['chats']} chat(s), {stats['paths']} path(s), "
-                f"{stats['failed']} failed")
+        if getattr(self.settings, "cleanup_dedupe", True):
+            try:
+                duplicates = dedupe_all(self.userdata, self.settings.groups)
+            except Exception as exc:  # noqa: BLE001 - the worker must not die
+                log(f"cleanup: duplicate check failed: "
+                    f"{type(exc).__name__}: {exc}")
+            else:
+                removed = (duplicates.get("know_entries", 0)
+                           or duplicates.get("records", 0)
+                           or duplicates.get("aliases", 0))
+                if removed:
+                    log(f"cleanup: duplicates: "
+                        f"{duplicates.get('know_entries', 0)} knowledge, "
+                        f"{duplicates.get('records', 0)} record(s), "
+                        f"{duplicates.get('aliases', 0)} alias(es) removed")
         return True
 
     def _extraction_entries(self) -> list[dict]:

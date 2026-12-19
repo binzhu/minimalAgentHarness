@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import tempfile
 import unittest
 from datetime import datetime
@@ -26,6 +27,7 @@ from miniagent.knowledge.prompt import (
     build_injection, compose_live, hybrid_rank, rank,
 )
 from miniagent.knowledge.service import KnowledgeService, backfill
+from miniagent.knowledge.dedupe import dedupe_all
 from miniagent.knowledge.store import HOT_MAX_CHARS, KnowledgeStore
 from miniagent.knowledge.vectors import VectorStore
 from miniagent.knowledge.verify import parse_verdict, verify_store
@@ -35,6 +37,7 @@ from miniagent.server.conversation import FileTranscriptStore
 from miniagent.server.knowledge_catchup import KnowledgeCatchup
 from miniagent.server.knowledge_history import read_chat_history
 from miniagent.server.userdata import UserData
+from miniagent.records.store import RecordStore
 
 
 class FakeProvider:
@@ -648,6 +651,132 @@ class CatchupTests(unittest.TestCase):
         state = json.loads((Path(tmp.name) / "state.json").read_text(
             encoding="utf-8"))
         self.assertIn("last_cleanup", state)
+
+
+class DuplicateCleanupTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / "users"
+        self.userdata = UserData(self.root)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    @staticmethod
+    def _append(store: KnowledgeStore, entry: dict) -> None:
+        store.root.mkdir(parents=True, exist_ok=True)
+        with open(store.entries_path, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(entry) + "\n")
+        if store.index_path.exists():
+            store.index_path.unlink()
+
+    def test_dedupe_removes_duplicate_knowledge_entries(self):
+        store = KnowledgeStore(self.userdata.knowledge("user"))
+        self._append(store, {
+            "id": "k-0001", "kind": "preference", "topic": "style",
+            "key": "style.a", "text": "User prefers concise answers.",
+            "explicit": True, "updated": "2026-12-01T00:00:00Z"})
+        self._append(store, {
+            "id": "k-0002", "kind": "preference", "topic": "style",
+            "key": "style.b", "text": "User prefers concise answers",
+            "explicit": False, "updated": "2026-12-03T00:00:00Z"})
+        self._append(store, {
+            "id": "k-0003", "kind": "fact", "topic": "hardware",
+            "key": "hardware.gpu", "text": "GPU is an RX 6800.",
+            "updated": "2026-12-01T00:00:00Z"})
+        self.assertEqual(len(store.entries()), 3)
+        stats = store.dedupe()
+        self.assertEqual(stats["entries"], 1)
+        active = store.entries()
+        self.assertEqual(sorted(e["id"] for e in active), ["k-0002", "k-0003"])
+        self.assertTrue(store.get("k-0002")["explicit"])
+        self.assertEqual(len(store.entries(active_only=False)), 2)
+        self.assertEqual(store.dedupe()["entries"], 0)
+
+    def test_dedupe_removes_duplicate_records_and_aliases(self):
+        path = self.userdata.records("user")
+        store = RecordStore(path)
+        for _ in range(2):
+            store.add("my truck", "mileage", 1234, kind="vehicle",
+                      date="2026-12-01")
+        self.assertEqual(len(store.history("my truck")["records"]), 2)
+        connected = sqlite3.connect(path)
+        connected.execute(
+            "UPDATE entities SET aliases = ? WHERE name = ?",
+            (json.dumps(["truck", "truck", "my truck", "me"]),
+             "vehicle.my_truck"))
+        connected.commit()
+        connected.close()
+        stats = store.dedupe()
+        self.assertEqual(stats["records"], 1)
+        self.assertEqual(stats["aliases"], 2)
+        self.assertEqual(len(store.history("my truck")["records"]), 1)
+        entity = next(e for e in store.entities()
+                      if e["name"] == "vehicle.my_truck")
+        self.assertEqual(entity["aliases"], ["truck", "my truck"])
+        self.assertEqual(store.dedupe(), {"records": 0, "aliases": 0})
+
+    def test_weekly_cleanup_removes_duplicates_without_model(self):
+        knowledge = KnowledgeStore(self.userdata.knowledge("user"))
+        self._append(knowledge, {
+            "id": "k-0001", "kind": "fact", "topic": "hardware",
+            "key": "hardware.gpu", "text": "GPU is an RX 6800."})
+        self._append(knowledge, {
+            "id": "k-0002", "kind": "fact", "topic": "hardware",
+            "key": "hardware.gpu", "text": "GPU is an RX 6800."})
+        records = RecordStore(self.userdata.records("user"))
+        records.add("me", "height", 180, date="2026-12-01")
+        records.add("me", "height", 180, date="2026-12-01")
+        provider = FakeProvider("[]")
+        worker = KnowledgeCatchup(
+            userdata=self.userdata,
+            chats_index=SimpleNamespace(all_live=lambda: [],
+                                        deleted_extracted=lambda: []),
+            chats=SimpleNamespace(peek=lambda _chat_id: None),
+            provider_factory=lambda: provider,
+            settings=KnowledgeSettings(),
+            state_path=Path(self.tmp.name) / "state.json",
+        )
+        self.assertTrue(worker._cleanup())
+        self.assertEqual(provider.calls, [])
+        self.assertEqual([e["id"] for e in knowledge.entries()], ["k-0002"])
+        self.assertEqual(
+            len(records.history("me")["records"]), 1)
+
+    def test_cleanup_dedupe_switch_and_config(self):
+        knowledge = KnowledgeStore(self.userdata.knowledge("user"))
+        self._append(knowledge, {
+            "id": "k-0001", "kind": "fact", "topic": "x",
+            "key": "x.key", "text": "Same note."})
+        self._append(knowledge, {
+            "id": "k-0002", "kind": "fact", "topic": "x",
+            "key": "x.other", "text": "Same note."})
+        worker = KnowledgeCatchup(
+            userdata=self.userdata,
+            chats_index=SimpleNamespace(all_live=lambda: [],
+                                        deleted_extracted=lambda: []),
+            chats=SimpleNamespace(peek=lambda _chat_id: None),
+            provider_factory=lambda: None,
+            settings=KnowledgeSettings(cleanup_dedupe=False),
+            state_path=Path(self.tmp.name) / "state.json",
+        )
+        worker._cleanup()
+        self.assertEqual(len(knowledge.entries()), 2)
+        totals = dedupe_all(self.userdata)
+        self.assertEqual(totals["know_entries"], 1)
+        self.assertEqual(len(knowledge.entries()), 1)
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "server.json"
+        self.assertTrue(KnowledgeSettings().cleanup_dedupe)
+        path.write_text(json.dumps({"knowledge": {"cleanup_dedupe": False}}),
+                        encoding="utf-8")
+        self.assertFalse(load_server_config(path).knowledge.cleanup_dedupe)
+        path.write_text(json.dumps({"knowledge": {"cleanup_dedupe": "no"}}),
+                        encoding="utf-8")
+        with self.assertRaises(ConfigError):
+            load_server_config(path)
 
 
 class VerifyTests(unittest.TestCase):

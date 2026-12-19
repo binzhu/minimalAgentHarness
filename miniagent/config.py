@@ -199,6 +199,9 @@ class KnowledgeSettings:
     # knowledge extraction is done. `cleanup_day` empty disables it.
     cleanup_day: str = "sunday"
     cleanup_at: str = "03:00"
+    # Also remove duplicate active knowledge entries and exact duplicate
+    # records/aliases during the weekly cleanup pass.
+    cleanup_dedupe: bool = True
     verify_web: bool = True
     verify_checks: bool = True
     verify_max_steps: int = 6
@@ -365,7 +368,8 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
     knowledge_block = _settings_section(
         raw, "knowledge", target,
         ("idle_minutes", "startup_catchup", "daily_at", "verify_day",
-         "cleanup_day", "cleanup_at", "verify_web", "verify_checks",
+         "cleanup_day", "cleanup_at", "cleanup_dedupe", "verify_web",
+         "verify_checks",
          "verify_max_steps", "verify_max_entries", "worklog", "groups",
          "extract", "embed"))
     extract_block = _settings_section(
@@ -561,6 +565,8 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
                                          "knowledge", target, "sunday"),
             cleanup_at=_clock_setting(knowledge_block, "cleanup_at",
                                       "knowledge", target, "03:00"),
+            cleanup_dedupe=_bool_setting(knowledge_block, "cleanup_dedupe",
+                                         "knowledge", target, True),
             verify_web=_bool_setting(knowledge_block, "verify_web",
                                      "knowledge", target, True),
             verify_checks=_bool_setting(knowledge_block, "verify_checks",

@@ -539,7 +539,12 @@ Deleted chats stay in the extraction set until a pass reaches the end of the
 chat; they are then marked extracted. Once a week (`knowledge.cleanup_day`,
 default Sunday at `knowledge.cleanup_at`, default 03:00) a no-model pass removes
 the transcript, uploads and memory archive of every deleted, extracted chat,
-clears its checkpoint and forgets its chat list entry.
+clears its checkpoint and forgets its chat list entry. The same pass checks
+every user and group knowledge store for duplicate active entries (same key,
+or same topic with equal or similar text) and removes them, keeping the newest,
+and removes exact duplicate rows and duplicate aliases from each user's
+`records.db`. `knowledge.cleanup_dedupe` (default `true`) turns that duplicate
+check off.
 The scheduled passes belong to the `knowledge_qa` agent
 (`agents/knowledge_qa/`). The daily pass writes a one-line worklog per user.
 Once a week (`knowledge.verify_day`, default Sunday) the same worker re-checks

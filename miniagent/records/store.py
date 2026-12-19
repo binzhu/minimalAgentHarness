@@ -309,6 +309,60 @@ class RecordStore:
             return {"status": "ok", "entity": match, "records": shown,
                     "attributes": attributes}
 
+    def dedupe(self) -> dict[str, int]:
+        """Remove exact duplicate record rows and duplicate entity aliases.
+
+        Two records are duplicates when every stored field matches, including
+        entity, attribute, value, unit, date and note; the first row stays.
+        An alias is dropped when it repeats another alias of the same entity or
+        is already owned by another entity. Returns counts removed.
+        """
+        stats = {"records": 0, "aliases": 0}
+        with self._lock, self._db() as conn:
+            rows = conn.execute(
+                "SELECT id, entity, attribute, value_num, value_text, unit, "
+                "date, note FROM records ORDER BY id ASC"
+            ).fetchall()
+            seen: set[tuple] = set()
+            drop: list[int] = []
+            for row in rows:
+                key = (row["entity"], row["attribute"], row["value_num"],
+                       row["value_text"], row["unit"], row["date"],
+                       row["note"])
+                if key in seen:
+                    drop.append(row["id"])
+                else:
+                    seen.add(key)
+            for record_id in drop:
+                conn.execute("DELETE FROM records WHERE id = ?", (record_id,))
+            stats["records"] = len(drop)
+            entities = self._entities(conn)
+            owners: dict[str, str] = {}
+            for entity in entities:
+                owners.setdefault(entity["name"].lower(), entity["name"])
+            for entity in entities:
+                for alias in entity["aliases"]:
+                    owners.setdefault(str(alias).lower(), entity["name"])
+            for entity in entities:
+                cleaned: list[str] = []
+                seen_alias: set[str] = set()
+                changed = False
+                for alias in entity["aliases"]:
+                    text = str(alias)
+                    low = text.lower()
+                    if low in seen_alias or owners.get(low) != entity["name"]:
+                        changed = True
+                        continue
+                    seen_alias.add(low)
+                    cleaned.append(text)
+                if changed:
+                    stats["aliases"] += len(entity["aliases"]) - len(cleaned)
+                    conn.execute(
+                        "UPDATE entities SET aliases = ? WHERE name = ?",
+                        (json.dumps(cleaned), entity["name"]),
+                    )
+        return stats
+
     # -- public write ------------------------------------------------------ #
 
     def add(self, entity: str, attribute: str, value: Any, *,
