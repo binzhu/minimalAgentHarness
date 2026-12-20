@@ -249,10 +249,17 @@ class PagesSettings:
 @dataclass(frozen=True)
 class SkillsSettings:
     """Skill system settings. `enabled` turns every skill tool off; each skill
-    has its own on/off switch beside it."""
+    has its own on/off switch beside it.
+
+    `swim_distance_unit` is the unit of the raw `<DistanceMeters>` lap values
+    the watch exports: "meters" (default) or "yards". With "yards" the
+    swim-record path stores the raw number as `distance_yards` and derives
+    `distance_meters = round(yards * 0.9144)`.
+    """
 
     enabled: bool = True
     swim: bool = True
+    swim_distance_unit: str = "meters"
 
 
 @dataclass(frozen=True)
@@ -458,10 +465,12 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
     pages = PagesSettings(
         enabled=_bool_setting(pages_block, "enabled", "pages", target, True))
     skills_block = _settings_section(raw, "skills", target, ("enabled", "swim"))
-    swim_block = _settings_section(skills_block, "swim", target, ("enabled",))
+    swim_block = _settings_section(skills_block, "swim", target,
+                                   ("enabled", "distance_unit"))
     skills = SkillsSettings(
         enabled=_bool_setting(skills_block, "enabled", "skills", target, True),
         swim=_bool_setting(swim_block, "enabled", "skills.swim", target, True),
+        swim_distance_unit=_swim_distance_unit(swim_block, target),
     )
     poker_block = _settings_section(
         raw, "poker", target,
@@ -821,6 +830,22 @@ def _number_setting(section: dict, key: str, where: str, target: Path,
     if minimum is not None and value < minimum:
         raise ConfigError(f"{target}: {where}.{key} must be at least {minimum}")
     return float(value)
+
+
+SWIM_DISTANCE_UNITS = ("meters", "yards")
+
+
+def _swim_distance_unit(section: dict, target: Path) -> str:
+    """`skills.swim.distance_unit`: "meters" (default) or "yards"."""
+    value = section.get("distance_unit")
+    if value is None:
+        return "meters"
+    if not isinstance(value, str) or (
+            value.strip().lower() not in SWIM_DISTANCE_UNITS):
+        raise ConfigError(
+            f"{target}: \"skills.swim.distance_unit\" must be one of "
+            f"{', '.join(SWIM_DISTANCE_UNITS)}")
+    return value.strip().lower()
 
 
 def _clock_setting(section: dict, key: str, where: str, target: Path,

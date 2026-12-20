@@ -58,7 +58,8 @@
   "skills": {
     "enabled": true,
     "swim": {
-      "enabled": true
+      "enabled": true,
+      "distance_unit": "meters"
     }
   },
   "poker": {

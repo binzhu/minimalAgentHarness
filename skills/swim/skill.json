@@ -16,6 +16,7 @@
     "lap.start_time",
     "lap.total_time_seconds",
     "lap.distance_meters",
+    "lap.distance_yards",
     "lap.calories",
     "lap.maximum_speed",
     "lap.intensity",

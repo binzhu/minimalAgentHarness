@@ -12,7 +12,7 @@ writes saved files and index records, and `tools` binds the agent tools.
 from .registry import (SKILLS_DIR, Skill, SkillError, index_block, list_skills,
                        load_skill)
 from .store import SkillStore
-from .tcx import parse_tcx
+from .tcx import lap_distance_laps, parse_tcx
 from .tools import bind_skill_tools, skill_catalog
 
 __all__ = [
@@ -22,6 +22,7 @@ __all__ = [
     "SkillStore",
     "bind_skill_tools",
     "index_block",
+    "lap_distance_laps",
     "list_skills",
     "load_skill",
     "parse_tcx",

@@ -223,4 +223,31 @@ def parse_tcx(data: bytes | str) -> dict[str, Any]:
     return result
 
 
-__all__ = ["TCX_ROOT", "TcxError", "parse_tcx"]
+YARDS_PER_METER = 0.9144
+
+
+def lap_distance_laps(laps: list[dict[str, Any]], *,
+                      distance_unit: str = "meters") -> list[dict[str, Any]]:
+    """Reinterpret TCX lap distances for the swim-record path only.
+
+    The user's watch exports YARDS in the `<DistanceMeters>` tag. When
+    `distance_unit` is "yards", each lap carrying `distance_meters` gets the
+    raw value as `distance_yards` (the primary number) plus a derived
+    `distance_meters = round(yards * 0.9144)`. Any other unit leaves laps
+    unchanged. Returns new lap dicts; the input is not mutated.
+    """
+    if distance_unit != "yards":
+        return laps
+    result: list[dict[str, Any]] = []
+    for lap in laps:
+        item = dict(lap)
+        yards = item.pop("distance_meters", None)
+        if yards is not None:
+            item["distance_yards"] = yards
+            item["distance_meters"] = round(yards * YARDS_PER_METER)
+        result.append(item)
+    return result
+
+
+__all__ = ["TCX_ROOT", "TcxError", "YARDS_PER_METER", "lap_distance_laps",
+           "parse_tcx"]

@@ -16,8 +16,9 @@ from pathlib import Path
 from miniagent.agent.tools import Toolbox
 from miniagent.attachments import UploadStore, capabilities
 from miniagent.config import SkillsSettings, load_server_config
+from miniagent.config import ConfigError
 from miniagent.skills import (SkillStore, bind_skill_tools, index_block,
-                              parse_tcx, skill_catalog)
+                              lap_distance_laps, parse_tcx, skill_catalog)
 from miniagent.skills.registry import load_skill
 
 SAMPLE = (
@@ -132,6 +133,76 @@ class SwimSkillTest(unittest.TestCase):
         missing = box.call("get_swims", json.dumps({"field": "nope"}))
         self.assertIn("No swim records have field 'nope'", missing)
         self.assertIn("distance_meters", missing)
+
+    def test_yards_distance_unit_derives_meters_at_record_time(self) -> None:
+        # The generic parser keeps the raw meters-labelled value.
+        laps = parse_tcx(SAMPLE)["activities"][0]["laps"]
+        self.assertEqual(laps[0]["distance_meters"], 500)
+        self.assertNotIn("distance_yards", laps[0])
+        # Under "yards" the raw value is the primary number; meters derive.
+        yards = lap_distance_laps(laps, distance_unit="yards")
+        self.assertEqual(yards[0]["distance_yards"], 500)
+        self.assertEqual(yards[0]["distance_meters"], 457)
+        # "meters" (default) leaves the lap untouched.
+        meters = lap_distance_laps(laps, distance_unit="meters")
+        self.assertEqual(meters[0]["distance_meters"], 500)
+        self.assertNotIn("distance_yards", meters[0])
+
+    def test_record_swim_yards_setting_indexes_both_units(self) -> None:
+        uploads = UploadStore(self.tmp / "uploads")
+        saved = uploads.save_data_url(_data_url(SAMPLE), "swim.tcx")
+        box = Toolbox(self.tmp)
+        bind_skill_tools(
+            box, user_id="alice",
+            settings=SkillsSettings(swim_distance_unit="yards"),
+            skills_root=self.root,
+            resolve_attachment=uploads.file, workspace=self.tmp,
+            schemas_path="config/tools.json",
+        )
+        out = box.call("record_swim", json.dumps({"source": saved["id"]}))
+        self.assertIn("500 yd / 457 m", out)
+        records = SkillStore(self.root).records("swim", "alice")
+        lap = records[0]["activities"][0]["laps"][0]
+        self.assertEqual(lap["distance_yards"], 500)
+        self.assertEqual(lap["distance_meters"], 457)
+        trend = box.call("get_swims", json.dumps({"field": "distance_yards"}))
+        self.assertIn("field distance_yards", trend)
+        self.assertIn("- 2025-12-30T21:24:03.000Z: 500", trend)
+
+    def test_record_swim_default_meters_setting_unchanged(self) -> None:
+        uploads = UploadStore(self.tmp / "uploads")
+        saved = uploads.save_data_url(_data_url(SAMPLE), "swim.tcx")
+        box = Toolbox(self.tmp)
+        bind_skill_tools(
+            box, user_id="alice", settings=SkillsSettings(),
+            skills_root=self.root,
+            resolve_attachment=uploads.file, workspace=self.tmp,
+            schemas_path="config/tools.json",
+        )
+        out = box.call("record_swim", json.dumps({"source": saved["id"]}))
+        self.assertIn("500 m", out)
+        self.assertNotIn("yd", out)
+        records = SkillStore(self.root).records("swim", "alice")
+        lap = records[0]["activities"][0]["laps"][0]
+        self.assertEqual(lap["distance_meters"], 500)
+        self.assertNotIn("distance_yards", lap)
+
+    def test_distance_unit_config_setting(self) -> None:
+        cfg = self.tmp / "server.json"
+        cfg.write_text(json.dumps({"skills": {"swim": {"distance_unit":
+                                                        "yards"}}}),
+                       encoding="utf-8")
+        loaded = load_server_config(cfg)
+        self.assertEqual(loaded.skills.swim_distance_unit, "yards")
+        self.assertTrue(loaded.skills.swim)
+        cfg.write_text("{}", encoding="utf-8")
+        self.assertEqual(load_server_config(cfg).skills.swim_distance_unit,
+                         "meters")
+        cfg.write_text(json.dumps({"skills": {"swim": {"distance_unit":
+                                                        "furlongs"}}}),
+                       encoding="utf-8")
+        with self.assertRaises(ConfigError):
+            load_server_config(cfg)
 
     def test_swim_skill_can_be_turned_off(self) -> None:
         box = Toolbox(self.tmp)

@@ -28,19 +28,39 @@ When the user asks about their swim data, trends or totals, call `get_swims`:
 
 - `get_swims()` returns the newest sessions with calories and every lap value.
 - `get_swims(field="distance_meters")` returns a newest-first trend of one
-  field. Common fields: `distance_meters`, `total_time_seconds`, `calories`,
-  `average_heart_rate_bpm`, `maximum_speed`, `cadence`.
+  field. Common fields: `distance_meters`, `distance_yards`,
+  `total_time_seconds`, `calories`, `average_heart_rate_bpm`,
+  `maximum_speed`, `cadence`. The `distance` alias works for
+  `distance_meters` (and `yards` for `distance_yards`).
 - `limit` (1-50, default 10) caps how many sessions come back.
 
-Lap fields that add up (`distance_meters`, `total_time_seconds`, `calories`)
-are summed across laps for the session trend; other lap fields show their
-values per lap.
+Lap fields that add up (`distance_meters`, `distance_yards`,
+`total_time_seconds`, `calories`) are summed across laps for the session
+trend; other lap fields show their values per lap.
+
+## Distance units
+
+The user's watch does not measure distance in meters: the user enters each
+lap's distance in YARDS, and the watch exports those numbers in TCX with
+meters labels. So the raw TCX `DistanceMeters` lap value is actually yards.
+
+The server setting `skills.swim.distance_unit` controls how recording
+interprets it:
+
+- `"meters"` (default): the raw value is stored as `distance_meters` only.
+- `"yards"`: each lap distance is stored as `distance_yards` (the raw value,
+  the primary number) and `distance_meters` is derived as
+  `round(distance_yards * 0.9144)`.
+
+Trackpoint distances are untouched either way. The record report and session
+views show both units when both are present, e.g. "500 yd / 457 m".
 
 ## What is recorded
 
 Everything in the file:
 - activity: `sport`, `id` (start time), `calories`, `notes`, creator
-- every lap: `start_time`, `total_time_seconds`, `distance_meters`, `calories`,
+- every lap: `start_time`, `total_time_seconds`, `distance_meters` (and
+  `distance_yards` when `distance_unit` is `"yards"`), `calories`,
   `maximum_speed`, `intensity`, `cadence`, `trigger_method`,
   `average_heart_rate_bpm`, `maximum_heart_rate_bpm`, `notes`, trackpoint count
 - any other simple activity or lap field (kept under `extra`)

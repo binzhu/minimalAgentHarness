@@ -20,14 +20,28 @@ from ..config import (
 )
 from .registry import SKILLS_DIR, SkillError, index_block, list_skills
 from .store import SkillStore
-from .tcx import TcxError, parse_tcx
+from .tcx import TcxError, lap_distance_laps, parse_tcx
 
 # The attachment store uses 16 hexadecimal characters as an id.
 _ATTACHMENT_ID = re.compile(r"^[0-9a-f]{16}$")
 
 # Lap fields that add up across laps to one session total.
-_SUM_FIELDS = frozenset({"total_time_seconds", "distance_meters", "calories",
-                          "trackpoint_count"})
+_SUM_FIELDS = frozenset({"total_time_seconds", "distance_meters",
+                          "distance_yards", "calories", "trackpoint_count"})
+
+# Field names `get_swims(field=...)` accepts, with their aliases: the first
+# entry of each tuple is the lap key, the rest are accepted spellings.
+_FIELD_ALIASES: tuple[tuple[str, ...], ...] = (
+    ("distance_yards", "distance_yards", "yards", "yd"),
+    ("distance_meters", "distance_meters", "distance", "m"),
+)
+
+
+def _field_alias(key: str) -> str:
+    for group in _FIELD_ALIASES:
+        if key.lower() in group:
+            return group[0]
+    return key
 
 
 def _number(value: Any) -> str:
@@ -132,7 +146,10 @@ def _summary(result: dict[str, Any], store: SkillStore) -> str:
             parts = []
             if "total_time_seconds" in lap:
                 parts.append(f"{_number(lap['total_time_seconds'])} s")
-            if "distance_meters" in lap:
+            if "distance_yards" in lap and "distance_meters" in lap:
+                parts.append(f"{_number(lap['distance_yards'])} yd / "
+                             f"{_number(lap['distance_meters'])} m")
+            elif "distance_meters" in lap:
                 parts.append(f"{_number(lap['distance_meters'])} m")
             if "calories" in lap:
                 parts.append(f"{_number(lap['calories'])} cal")
@@ -221,6 +238,11 @@ def bind_skill_tools(
             target, name_hint = _resolve(source)
             raw = target.read_bytes()
             parsed = parse_tcx(raw)
+            if settings.swim_distance_unit == "yards":
+                for activity in parsed.get("activities") or []:
+                    if activity.get("laps"):
+                        activity["laps"] = lap_distance_laps(
+                            activity["laps"], distance_unit="yards")
             result = store.save("swim", user_id, raw, parsed,
                                 source_name=name_hint)
         except (TcxError, SkillError, OSError) as exc:
@@ -241,7 +263,7 @@ def bind_skill_tools(
                     "file and call record_swim first.")
         key = str(field or "").strip()
         if key:
-            return _field_text(records, key, user_id, wanted)
+            return _field_text(records, _field_alias(key), user_id, wanted)
         return _sessions_text(records, user_id, wanted)
 
     if swim_on:
