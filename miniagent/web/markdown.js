@@ -146,12 +146,12 @@
   }
 
   // A bare link in plain text: an http(s) URL, a `www.` host, or a path
-  // into the trees the viewer serves (`/users/<id>/documents/...` and
-  // `/projects/...`). One pattern, one pass, so a URL that contains
-  // `/projects/` is consumed whole and its tail is never linked a second time.
-  const BARE_LINK = /https?:\/\/[^\s<>"`]+|www\.[^\s<>"`]+|\/(?:projects|users\/[a-z0-9][a-z0-9_-]{0,63}\/documents)\/[^\s<>"'`()\[\]{}]+/gi;
+  // into the trees the viewer serves (`/doc/u/...`, `/doc/g/<group>/...` and
+  // `/projects/...`). One pattern, one pass, so a URL that contains a viewer
+  // path is consumed whole and its tail is never linked a second time.
+  const BARE_LINK = /https?:\/\/[^\s<>"`]+|www\.[^\s<>"`]+|\/(?:projects|doc\/(?:u|g\/[a-z0-9][a-z0-9_-]{0,63}))\/[^\s<>"'`()\[\]{}]+/gi;
 
-  // A bare viewer path becomes `<a href="/doc" + path>`. Only a file that
+  // A bare viewer path becomes an anchor to the viewer. Only a file that
   // ends in an extension links: a folder mention stays text, and a path that
   // is still arriving stays text too. Trailing sentence punctuation belongs
   // to the prose, not to the file name.
@@ -211,12 +211,18 @@
         out.append(document.createTextNode(run.slice(last, match.index)));
       }
       const a = el("a", "md-link");
-      a.href = isUrl ? (bareWww ? "https://" + text : text) : "/doc" + text;
+      const docRoute = text.startsWith("/doc/");
+      a.href = isUrl
+        ? (bareWww ? "https://" + text : text)
+        : (docRoute ? text : "/doc" + text);
       a.target = "_blank";
       a.rel = "noopener noreferrer";
       // The chat intercepts these and draws the file in its overlay; the
-      // attribute names the path so the click handler needs no URL parsing.
-      if (!isUrl) a.dataset.docPath = text;
+      // attribute names the path below `/doc` so the click handler needs no
+      // URL parsing.
+      if (!isUrl) {
+        a.dataset.docPath = docRoute ? text.slice("/doc/".length) : text;
+      }
       a.textContent = text;
       out.append(a);
       const tail = raw.slice(text.length);  // trimmed sentence punctuation

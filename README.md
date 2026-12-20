@@ -574,8 +574,10 @@ with an arbitrary display name, optional type and member user ids:
 }
 ```
 
-Each group keeps its own store in `users/_groups/<key>/knowledge/` with the
-same files as a personal store. The folder key is derived from the name (for
+Each group keeps its own folder at the repo root, `groups/<key>/`, with its
+knowledge store in `groups/<key>/knowledge/` (same files as a personal store)
+and shared documents in `groups/<key>/documents/`. Old `users/_groups/<key>/`
+folders move there once at server start. The folder key is derived from the name (for
 example `sbhome`, or `sb-home` for `SB Home`). A member's injection and
 `search_knowledge` include their personal entries plus every group they belong
 to; shared bullets show the key and an id like `[sbhome/k-0003]`. `knowledge_write` takes
@@ -668,7 +670,8 @@ Each user gets their own `Agent`, `Session`, context budget and event stream,
 built the first time they are seen. A row's `admin: true` flag (and the
 operator bearer) keeps the whole workspace for the agent's tools. A normal
 signed-in user is limited to `users/<id>/documents/`, `pages/`, `uploads/` and
-`scratch/`: file tools refuse any other path, and `run_python` and
+`scratch/`, plus `groups/<group>/documents/` for every shared group they
+belong to: file tools refuse any other path, and `run_python` and
 `run_terminal_command` run in a Bubblewrap (`bwrap`) sandbox with only those
 folders visible and no network. If `bwrap` is missing, shell and Python fail
 for that user instead of running unsandboxed. A row's `maxContext` sets that
@@ -691,6 +694,21 @@ config edit here. Leaving the field out keeps the server-wide `--context-tokens`
 and `0` turns compaction off for that person. A value that is neither a
 non-negative number nor `"max"` is ignored, and the default is used instead.
 
+A row's optional `welcome` list holds that user's first-sign-in messages, sent
+in order with the typing dots showing for `server.welcome_delay` seconds before
+each one. Use `{name}` in a message to insert the user's name. Without the
+list, the default single welcome message is sent. The list stays on the row
+after the first sign-in; it is not sent again because onboarding runs once.
+
+```json
+{"users": [
+  {"id": "alice", "name": "Alice", "welcome": [
+    "Hi {name}, welcome!",
+    "Ask me anything, any time."
+  ]}
+]}
+```
+
 The bearer token is separate on purpose:
 it is `agentctl`'s door and always acts as the operator's `operator`
 conversation, so a terminal and a browser can share a session without signing
@@ -699,7 +717,13 @@ not whichever user the web page is signed in as.
 
 Signing in never creates a user. `config/users.json` is the guest list: an account is
 added by hand — edit the file and restart, or call `UserStore.upsert` from code
-— and deleting one stops their cookie working on the next request.
+— and deleting one stops their cookie working on the next request. To add or
+remove an account together with its `users/<id>/` folder, use
+`create_user(user_id)` and `delete_user(user_id)` in
+`miniagent/server/user_admin.py`; restart the server to see the change.
+`delete_user` also removes the id from every shared group in
+`config/server.json` (`knowledge.groups`), and removes a group that has no
+members left.
 
 ### Signing in with Google
 

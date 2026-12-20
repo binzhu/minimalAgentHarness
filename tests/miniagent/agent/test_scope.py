@@ -10,11 +10,16 @@ from pathlib import Path
 from miniagent.agent.scope import apply_user_scope, scoped_roots
 from miniagent.agent.sandbox import SandboxError, bwrap_path, sandbox_argv
 from miniagent.agent.tools import build_toolbox
+from miniagent.agent.trash import move_to_trash
+from miniagent.config import GroupSettings
 
 TOOLS = frozenset({
-    "list_dir", "read_file", "write_file", "run_python",
+    "list_dir", "read_file", "write_file", "delete_file", "run_python",
     "run_terminal_command",
 })
+
+FAMILY = GroupSettings(name="Family", type="family",
+                       users=("alice", "carol"), key="family")
 
 
 class ScopeTest(unittest.TestCase):
@@ -31,9 +36,9 @@ class ScopeTest(unittest.TestCase):
         (self.alice / "memory" / "knowledge.md").write_text(
             "private memory", encoding="utf-8")
 
-    def make_box(self, admin: bool = False):
+    def make_box(self, admin: bool = False, groups=()):
         box = build_toolbox(self.workspace, agent_tools=TOOLS)
-        apply_user_scope(box, self.workspace, "alice", admin)
+        apply_user_scope(box, self.workspace, "alice", admin, groups)
         return box
 
     def call(self, box, name: str, **args) -> str:
@@ -78,6 +83,40 @@ class ScopeTest(unittest.TestCase):
         names = [path.name for path in roots]
         self.assertEqual(names, ["documents", "pages", "uploads", "scratch"])
         self.assertTrue(all(path.is_dir() for path in roots))
+
+    def test_member_group_documents_are_in_scope(self) -> None:
+        box = self.make_box(groups=(FAMILY,))
+        out = self.call(box, "write_file",
+                        path="groups/family/documents/plan.md", content="hi")
+        self.assertIn("groups/family/documents/plan.md", out)
+        self.assertTrue(
+            (self.workspace / "groups" / "family" / "documents"
+             / "plan.md").is_file())
+        # A group alice is not in stays out of scope.
+        out = self.call(box, "write_file",
+                        path="groups/other/documents/x.md", content="no")
+        self.assertTrue(out.startswith("ERROR: path is outside"), out)
+
+    def test_delete_file_moves_item_to_trashcan(self) -> None:
+        box = self.make_box(groups=(FAMILY,))
+        self.call(box, "write_file", path="users/alice/documents/old.md",
+                  content="keep me")
+        out = self.call(box, "delete_file",
+                        path="users/alice/documents/old.md")
+        self.assertIn("trashcan/alice/", out)
+        self.assertFalse((self.alice / "documents" / "old.md").exists())
+        backups = list((self.workspace / "trashcan" / "alice")
+                       .rglob("old.md"))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(backups[0].read_text(encoding="utf-8"), "keep me")
+        # Protected roots cannot be deleted.
+        for path in ("users/alice/documents", "."):
+            out = self.call(box, "delete_file", path=path)
+            self.assertTrue(out.startswith("ERROR:"), (path, out))
+
+    def test_move_to_trash_refuses_path_outside_workspace(self) -> None:
+        with self.assertRaises(ValueError):
+            move_to_trash(self.workspace, "alice", self.workspace.parent)
 
     def test_sandbox_rejects_root_outside_workspace(self) -> None:
         with self.assertRaises(SandboxError):

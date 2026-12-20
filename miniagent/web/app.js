@@ -97,7 +97,7 @@
   // server again whenever it loses the thread of it.
   const EVENTS = ["start", "delta", "assistant", "final", "tool_result",
                   "tool_skipped", "loop_warning", "stop", "error", "turn_end",
-                  "compact", "reset", "gap", "shutdown", "suggest"];
+                  "compact", "reset", "gap", "shutdown", "suggest", "typing"];
 
   let lastSeq = 0;      // highest sequence number already drawn
   let busy = false;     // is a turn running (in any window, not just this one)
@@ -541,7 +541,8 @@
               name: file.name || "document", editable: false }, returnTo);
   }
 
-  // A bare viewer path from a message (`/users/<id>/documents/...`). The server owns the
+  // A bare viewer path from a message (`/doc/u/...`, `/doc/g/<group>/...` or
+  // `/projects/...`, passed without the `/doc` prefix). The server owns the
   // write scope, so ask it for the name and editability (`?meta=1`) before
   // drawing the file; when the caller is not allowed to write, the fetch
   // refuses and the file opens read-only.
@@ -1349,6 +1350,13 @@
       setBusy(true);
       showStop(true);
       setState("working", "busy");
+    },
+
+    // A reply is coming (onboarding sends several in a row): show the dots in
+    // a fresh bubble until the matching `assistant` event lands.
+    typing(ev) {
+      if (!turn) beginTurn("", [], [], ev.time);
+      startTyping();
     },
 
     // Suggested next steps: buffered here and drawn at turn_end — the cards

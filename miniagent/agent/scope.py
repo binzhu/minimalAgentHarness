@@ -1,12 +1,14 @@
 """Per-user tool scope for server chats.
 
 Admin users and the operator keep the whole workspace. A normal signed-in user
-gets only a few folders under `users/<id>/`: documents, pages, uploads and
-scratch. The same roots feed the file-tool path jail and the `bwrap` sandbox
-for `run_python` and `run_terminal_command`.
+gets a few folders under `users/<id>/`: documents, pages, uploads and scratch,
+plus the `documents/` folder of every shared group they belong to under
+`groups/<group>/`. The same roots feed the file-tool path jail and the `bwrap`
+sandbox for `run_python` and `run_terminal_command`.
 
 Paths stay relative to the workspace root, so a file the agent writes at
-`users/<id>/documents/plan.md` is the same path the `/doc` viewer serves.
+`users/<id>/documents/plan.md` or `groups/<group>/documents/plan.md` is the
+file the `/doc` viewer serves at `/doc/u/plan.md` or `/doc/g/<group>/plan.md`.
 """
 
 from __future__ import annotations
@@ -14,12 +16,21 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from ..config import GroupSettings
+from ..knowledge.scopes import groups_for
+
 CONFINED_FOLDERS = ("documents", "pages", "uploads", "scratch")
 _USER_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 
 
-def scoped_roots(workspace: str | Path, user_id: str) -> tuple[Path, ...]:
-    """The writable and readable folders for one normal user."""
+def scoped_roots(workspace: str | Path, user_id: str,
+                 groups: tuple[GroupSettings, ...] | list[GroupSettings]
+                 | None = None) -> tuple[Path, ...]:
+    """The writable and readable folders for one normal user.
+
+    Includes the user's own folders and the documents folder of every group
+    whose `users` list includes them.
+    """
     if not _USER_ID.match(str(user_id or "")):
         raise ValueError(f"invalid user id for tool scope: {user_id!r}")
     root = Path(workspace).resolve()
@@ -32,6 +43,14 @@ def scoped_roots(workspace: str | Path, user_id: str) -> tuple[Path, ...]:
         if not resolved.is_relative_to(root):
             raise ValueError(
                 f"user folder escapes the workspace: {folder}")
+        roots.append(resolved)
+    for group in groups_for(user_id, groups):
+        folder = root / "groups" / group.key / "documents"
+        folder.mkdir(parents=True, exist_ok=True)
+        resolved = folder.resolve()
+        if not resolved.is_relative_to(root):
+            raise ValueError(
+                f"group folder escapes the workspace: {folder}")
         roots.append(resolved)
     return tuple(roots)
 
@@ -51,16 +70,18 @@ def user_secrets_root(workspace: str | Path, user_id: str) -> Path:
 
 
 def apply_user_scope(box, workspace: str | Path, user_id: str,
-                     admin: bool) -> object:
+                     admin: bool, groups: tuple[GroupSettings, ...]
+                     | list[GroupSettings] | None = None) -> object:
     """Restrict a toolbox to one user's folders unless the user is admin.
 
-    Every user's secrets folder is blocked for file and shell tools, admin
+    A normal user also gets the `documents/` folder of every group they belong
+    to. Every user's secrets folder is blocked for file and shell tools, admin
     included.
     """
     box.user_id = user_id
     if admin:
         box.allowed_roots = None
     else:
-        box.allowed_roots = scoped_roots(workspace, user_id)
+        box.allowed_roots = scoped_roots(workspace, user_id, groups)
     box.secret_roots = (user_secrets_root(workspace, user_id),)
     return box

@@ -378,7 +378,8 @@ class KnowledgeCatchup:
             )
             if box is not None and self.is_admin is not None:
                 apply_user_scope(box, self.workspace, owner,
-                                 bool(self.is_admin(owner)))
+                                 bool(self.is_admin(owner)),
+                                 self.settings.groups)
         except Exception as exc:  # noqa: BLE001 - plain verify still works
             log(f"knowledge: verify tools unavailable for {owner}: "
                 f"{type(exc).__name__}: {exc}")

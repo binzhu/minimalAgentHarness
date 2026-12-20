@@ -159,7 +159,8 @@ class UserStore:
                 # on every sign-in — the wipe the 2026-12-14 users.json lost
                 # its flags to — so they are carried over unless the incoming
                 # record explicitly carries them.
-                for field in ("admin", "maxContext", "reasoning_effort"):
+                for field in ("admin", "maxContext", "reasoning_effort",
+                              "welcome"):
                     if field not in cleaned and field in existing:
                         cleaned[field] = existing[field]
                 self._users[index] = cleaned
@@ -168,6 +169,16 @@ class UserStore:
             self._users.append(cleaned)
         self._save()
         return dict(cleaned)
+
+    def delete(self, user_id: str) -> bool:
+        """Remove the row with this id; `True` if one was removed."""
+        wanted = str(user_id or "").strip().lower()
+        remaining = [user for user in self._users if user["id"] != wanted]
+        if len(remaining) == len(self._users):
+            return False
+        self._users = remaining
+        self._save()
+        return True
 
     def _save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -211,6 +222,16 @@ def _clean(user: dict) -> dict | None:
         record["maxContext"] = "max"
     elif isinstance(wanted, int) and not isinstance(wanted, bool) and wanted >= 0:
         record["maxContext"] = wanted
+    # Welcome messages sent in order at the first sign-in. A list of plain
+    # strings; `{name}` in a message is replaced by the user's name. Onboarding
+    # runs once (see `users/<id>/onboarding.json`), so the list stays here. A
+    # malformed value is dropped, like `maxContext` above.
+    welcome = user.get("welcome")
+    if isinstance(welcome, list):
+        messages = [str(item).strip() for item in welcome
+                    if isinstance(item, str) and item.strip()]
+        if messages:
+            record["welcome"] = [message[:4000] for message in messages[:20]]
     # Optional role flag: `true` marks a user who may read and write across
     # the shared folders (see the server's /doc routes). Absent or false is
     # the default; a non-boolean value is dropped, like `maxContext` above.

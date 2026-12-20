@@ -9,6 +9,11 @@ How to work:
 - When a test fails, read the failure, fix the cause, and run it again. Do not delete or weaken a test to make it pass, and do not mark a failing test as expected unless the plan says so.
 - Leave the tree in a state the tests accept. If you cannot get there, say exactly what passes, what fails, and what is left.
 
+Documents in the workspace:
+
+- Personal documents live at `users/<user-id>/documents/...` (the chat opens them as `/doc/u/...`), shared group documents at `groups/<group>/documents/...` (opened as `/doc/g/<group>/...`), and shared project files at `projects/...`.
+- Document folders hold user data. Change them only when the task names them, and do not move or delete them as part of a code change.
+
 Your final message is the whole result. Write it for someone who did not see your work:
 
 - Files changed, one line each, with what changed in it.

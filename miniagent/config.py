@@ -42,7 +42,7 @@ SERVER_CONFIG_PATH = PROJECT_ROOT / "config" / "server.json"
 # `provider.main` names the block in use, like `tools.websearch.provider`.
 KNOWN_PROVIDERS = ("ollama", "openai", "strata", "opencode")
 
-# A shared knowledge group name becomes a folder under users/_groups/<group>/.
+# A shared group name becomes a folder under groups/<group>/ at the repo root.
 # A member is a user id. Both use the same safe lowercase shape as user ids.
 GROUP_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
@@ -66,6 +66,9 @@ class ServerSettings:
     # Minutes after any chat turn ends before background model calls
     # (Gmail triage, knowledge extraction, cron) may start. 0 disables.
     quiet_minutes: int = 15
+    # Seconds the typing dots show before each first-sign-in welcome message.
+    # 0 sends the messages back to back.
+    welcome_delay: float = 0.5
 
 
 @dataclass(frozen=True)
@@ -168,8 +171,9 @@ class GroupSettings:
     """One shared knowledge group from `knowledge.groups`.
 
     `name` is an arbitrary display name. `key` is the safe lowercase id derived
-    from the name; it names the store folder under users/_groups/<key>/ and the
-    `group/entry` id prefix. `type` is optional metadata such as "family".
+    from the name; it names the folder under `groups/<key>/` (with `documents/`
+    and `knowledge/`) and the `group/entry` id prefix. `type` is optional
+    metadata such as "family".
     """
 
     name: str
@@ -292,6 +296,8 @@ class ToolsSettings:
     read_document: ReadDocumentSettings = field(
         default_factory=ReadDocumentSettings)
     smb: SmbSettings = field(default_factory=SmbSettings)
+    # Back up files removed by `delete_file` in `trashcan/<user>/`.
+    trashcan: bool = True
 
 
 @dataclass(frozen=True)
@@ -338,7 +344,8 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
 
     server = _settings_section(raw, "server", target,
                                ("host", "port", "allow_hosts", "context_tokens",
-                                "reasoning_effort", "quiet_minutes"))
+                                "reasoning_effort", "quiet_minutes",
+                                "welcome_delay"))
     provider_block = _settings_section(
         raw, "provider", target, ("main", *KNOWN_PROVIDERS))
     google = _settings_section(raw, "google", target,
@@ -446,7 +453,7 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
             f"{target}: poker.min_players must not exceed poker.max_seats")
     tools_block = _settings_section(raw, "tools", target,
                                     ("websearch", "browser", "read_document",
-                                     "smb"))
+                                     "smb", "trashcan"))
     read_document_block = _settings_section(
         tools_block, "read_document", target, ("max_chars", "max_pages"))
     read_document_chars = _optional_int(
@@ -535,6 +542,8 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
             reasoning_effort=_optional_effort(server, "server", target),
             quiet_minutes=_int_setting(server, "quiet_minutes", "server",
                                        target, 15, minimum=0),
+            welcome_delay=_number_setting(server, "welcome_delay", "server",
+                                          target, 0.5, minimum=0),
         ),
         main_provider=main_provider,
         providers=providers,
@@ -595,6 +604,8 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
                                      target),
             read_document=read_document,
             smb=smb,
+            trashcan=_bool_setting(tools_block, "trashcan", "tools",
+                                   target, True),
         ),
     )
 
@@ -755,6 +766,19 @@ def _int_setting(section: dict, key: str, where: str, target: Path,
                  default: int, *, minimum: int | None = None) -> int:
     value = _optional_int(section, key, where, target, minimum=minimum)
     return default if value is None else value
+
+
+def _number_setting(section: dict, key: str, where: str, target: Path,
+                    default: float, *, minimum: float | None = None) -> float:
+    """A numeric setting that may be a float (int values are accepted too)."""
+    value = section.get(key)
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ConfigError(f"{target}: {where}.{key} must be a number")
+    if minimum is not None and value < minimum:
+        raise ConfigError(f"{target}: {where}.{key} must be at least {minimum}")
+    return float(value)
 
 
 def _clock_setting(section: dict, key: str, where: str, target: Path,

@@ -1,8 +1,8 @@
 """No-model duplicate cleanup for knowledge stores and dated records.
 
 The weekly cleanup pass calls this after deleting finished deleted chats. It
-scans every user folder under `users/` (never `secrets` or `_groups`) plus the
-configured shared group stores, and removes:
+scans every user folder under `users/` (never `secrets` or `_`-prefixed
+folders) plus the configured shared group stores under `groups/`, and removes:
 
 * duplicate active knowledge entries (same key, or same topic with equal or
   similar text; the newest entry stays);

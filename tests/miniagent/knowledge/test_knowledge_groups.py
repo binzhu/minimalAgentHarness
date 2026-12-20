@@ -86,8 +86,9 @@ class GroupConfigTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         userdata = UserData(Path(tmp.name) / "users")
         self.assertEqual(userdata.group_knowledge("family"),
-                         Path(tmp.name) / "users" / "_groups" / "family"
-                         / "knowledge")
+                         Path(tmp.name) / "groups" / "family" / "knowledge")
+        self.assertEqual(userdata.group_documents("family"),
+                         Path(tmp.name) / "groups" / "family" / "documents")
         with self.assertRaises(ValueError):
             userdata.group_knowledge("../escape")
 

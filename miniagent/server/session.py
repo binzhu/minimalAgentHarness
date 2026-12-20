@@ -632,14 +632,9 @@ class Session:
         if not text:
             return {"ok": False, "reason": "empty", "message": "empty message"}
         with self._lock:
-            if self._busy or self._compacting:
-                return {"ok": False, "reason": "busy",
-                        "message": "compacting the conversation, please wait"
-                                   if self._compacting and not self._busy
-                                   else "turn in progress, please wait"}
-            if self._shutting_down:
-                return {"ok": False, "reason": "shutting_down",
-                        "message": "server is shutting down"}
+            refused = self._busy_refusal()
+            if refused is not None:
+                return refused
             self.agent.ensure_system_message()
             sent_at = time.time()
             # `scheduled` marks a message that came from the scheduler, not
@@ -654,6 +649,48 @@ class Session:
         self.emit("turn_end", ok=True, stop_reason=stop_reason, steps=0,
                   messages=len(self.agent.messages), error=None)
         return {"ok": True}
+
+    def _busy_refusal(self) -> dict | None:
+        """Why a `say` cannot run now, or `None` when it can. Call with the lock."""
+        if self._busy or self._compacting:
+            return {"ok": False, "reason": "busy",
+                    "message": "compacting the conversation, please wait"
+                               if self._compacting and not self._busy
+                               else "turn in progress, please wait"}
+        if self._shutting_down:
+            return {"ok": False, "reason": "shutting_down",
+                    "message": "server is shutting down"}
+        return None
+
+    def say_many(self, texts: list[str], delay: float = 0.0,
+                 stop_reason: str = "scheduled") -> dict:
+        """Append several agent messages in order, with a typing pause.
+
+        Before each message the page is told a reply is coming with a `typing`
+        event, so it shows the typing dots for `delay` seconds. Then the
+        message lands with the same events `say` uses. Onboarding uses this to
+        send a new user's welcome as several short messages.
+        """
+        cleaned = [str(text or "").strip() for text in texts or []]
+        cleaned = [text for text in cleaned if text]
+        if not cleaned:
+            return {"ok": False, "reason": "empty", "message": "empty message"}
+        sent = 0
+        for text in cleaned:
+            with self._lock:
+                refused = self._busy_refusal()
+            if refused is not None:
+                return (refused if sent == 0
+                        else {"ok": True, "sent": sent})
+            self.emit("typing", time=time.time())
+            if delay > 0:
+                time.sleep(delay)
+            result = self.say(text, stop_reason=stop_reason)
+            if not result.get("ok"):
+                return (result if sent == 0
+                        else {"ok": True, "sent": sent})
+            sent += 1
+        return {"ok": True, "sent": sent}
 
     def set_reasoning_effort(self, effort: str | None) -> dict:
         """How much reasoning Qwen4 does before answering, for this chat.

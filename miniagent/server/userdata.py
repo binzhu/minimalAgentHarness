@@ -78,12 +78,27 @@ class UserData:
         """One user-global knowledge store, shared by all their chats."""
         return self._path(user_id) / "memory" / "knowledge"
 
-    def group_knowledge(self, group_id: str) -> Path:
-        """One shared group's knowledge store, under users/_groups/<group>/."""
+    @property
+    def groups_root(self) -> Path:
+        """Root of the shared group folders, beside `users/`."""
+        return self.root.parent / "groups"
+
+    def _group_key(self, group_id: str) -> str:
         key = str(group_id or "").strip()
         if not GROUP_ID.match(key):
             raise ValueError(f"invalid group id: {group_id!r}")
-        return self.root / "_groups" / key / "knowledge"
+        return key
+
+    def group_dir(self, group_id: str) -> Path:
+        """One shared group's folder, `groups/<group>/`."""
+        return self.groups_root / self._group_key(group_id)
+
+    def group_documents(self, group_id: str) -> Path:
+        return self.group_dir(group_id) / "documents"
+
+    def group_knowledge(self, group_id: str) -> Path:
+        """One shared group's knowledge store, under `groups/<group>/`."""
+        return self.group_dir(group_id) / "knowledge"
 
     def records(self, user_id: str) -> Path:
         """One user-global SQLite file of dated records."""

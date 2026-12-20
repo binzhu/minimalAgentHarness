@@ -12,6 +12,8 @@ Old layout -> new layout:
     cron/<user>/            -> users/<user>/cron/
     .miniagent/push.json    -> users/<user>/push/subscriptions.json
     .miniagent/vapid.json   -> users/<user>/push/vapid.json
+    users/_groups/<key>/    -> groups/<key>/  (whole tree: documents, knowledge,
+                              vectors and every other file)
 
 The moves are idempotent: an entry already present at the destination is
 left alone, so a restart or a second run does not duplicate or overwrite data.
@@ -304,6 +306,25 @@ def _move_push(runtime: Path, userdata: UserData) -> None:
         vapid.unlink(missing_ok=True)
 
 
+def _move_groups(userdata: UserData) -> None:
+    """Move `users/_groups/<key>/` into the sibling `groups/<key>/` tree."""
+    old_root = userdata.root / "_groups"
+    if not old_root.is_dir():
+        return
+    target_root = userdata.groups_root
+    for child in list(old_root.iterdir()):
+        target = target_root / child.name
+        if child.is_dir():
+            _move_tree(child, target)
+        elif not target.exists():
+            target_root.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(child), str(target))
+    try:
+        old_root.rmdir()
+    except OSError:
+        pass
+
+
 def migrate_legacy(project_root: Path | str = PROJECT_ROOT,
                    runtime_dir: Path | str = Path(".miniagent"),
                    users_root: Path | str = USERS_DATA_ROOT) -> None:
@@ -311,6 +332,7 @@ def migrate_legacy(project_root: Path | str = PROJECT_ROOT,
     project = Path(project_root)
     runtime = Path(runtime_dir)
     userdata = UserData(users_root)
+    _move_groups(userdata)
     _move_memory(project, userdata)
     _move_documents(project, userdata)
     _move_transcripts(project, runtime, userdata)

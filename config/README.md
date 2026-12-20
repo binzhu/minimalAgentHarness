@@ -14,8 +14,9 @@ Other files stay separate on purpose:
 - `users.json` — who may sign in (accounts, admin flag, Google subject).
   `admin: true` keeps the whole workspace for the agent's file and shell
   tools; other signed-in users get only their own `users/<id>/documents/`,
-  `pages/`, `uploads/` and `scratch/` folders, and shell/Python runs in a
-  `bwrap` sandbox. No config lever turns this off; it follows the flag.
+  `pages/`, `uploads/` and `scratch/` folders plus `groups/<group>/documents/`
+  for groups they belong to, and shell/Python runs in a `bwrap` sandbox. No
+  config lever turns this off; it follows the flag.
 - `agents/<name>/agent.json` — one agent profile, kept with that agent.
 
 ## Files
@@ -73,6 +74,7 @@ Server-wide runtime settings.
 | `context_tokens` | Context window compaction plans against. `0` turns compaction off. |
 | `reasoning_effort` | New sessions' thinking level: `off`, `low`, `high` or `xhigh`. |
 | `quiet_minutes` | Minutes after any chat turn ends before background model calls (Gmail triage, knowledge extraction, cron) may start. `0` disables. Default `15`. |
+| `welcome_delay` | Seconds the typing dots show before each first-sign-in welcome message from a user's `welcome` list. `0` sends them back to back. Default `0.5`. |
 
 ### `provider`
 
@@ -196,7 +198,7 @@ injection is controlled by `"inject_knowledge": true` in that profile.
 | `verify_max_steps` | Most model steps per entry when tools are used, 1 to 20. Default `6`. |
 | `verify_max_entries` | Most active entries checked per user in one weekly run, 1 to 500. Default `100`. |
 | `worklog` | Write `knowledge_qa` worklogs under `agents/knowledge_qa/worklog/<user>/`: one line for each daily pass, and per-entry results with reasons for each weekly verify. Default `true`. |
-| `groups` | Shared knowledge groups: a list of `{"name": ..., "type": ..., "users": [...]}` objects, e.g. `[{"name": "sbhome", "type": "family", "users": ["binzhu", "sherry"]}]`. `name` is an arbitrary display name; `type` is optional; `users` is a non-empty list of user ids. The safe folder key is derived from `name` (for example `sbhome`). Each group has its own store in `users/_groups/<key>/knowledge/`. Empty keeps knowledge personal only. Default `[]`. |
+| `groups` | Shared knowledge groups: a list of `{"name": ..., "type": ..., "users": [...]}` objects, e.g. `[{"name": "sbhome", "type": "family", "users": ["binzhu", "sherry"]}]`. `name` is an arbitrary display name; `type` is optional; `users` is a non-empty list of user ids. The safe folder key is derived from `name` (for example `sbhome`). Each group has its own folder at the repo root `groups/<key>/`: shared documents in `groups/<key>/documents/` (served at `/doc/g/<key>/...`) and knowledge in `groups/<key>/knowledge/`. Old `users/_groups/<key>/` trees move there once at startup. Empty keeps knowledge personal only. Default `[]`. |
 
 Compaction does not run a separate knowledge model call: archived segments are
 part of the next idle, startup or daily pass. A failed model call leaves the
@@ -339,6 +341,17 @@ PowerPoint, markdown and text files as text.
 
 A missing or empty block keeps the defaults. The toolbox also caps every
 tool result at 10000 characters.
+
+### `tools.trashcan`
+
+Backup before delete for the workspace `delete_file` tool. A removed file or
+folder is moved to `trashcan/<user>/<YYYYMMDD-HHMMSS>/<original path>` instead
+of being deleted outright. `trashcan/` and `groups/` are runtime data and
+ignored by git.
+
+| Field | Meaning |
+| --- | --- |
+| `trashcan` | Keep a backup before deleting. Default `true`. Set `false` to delete without a backup. |
 
 ### `tools.smb`
 

@@ -2,8 +2,9 @@
 
 Groups are configuration, not state: `knowledge.groups` in `config/server.json`
 lists them as `{name, type, users}` objects. Each group keeps its own
-`KnowledgeStore` under `users/_groups/<key>/knowledge/`, where `key` is the
-safe id derived from the arbitrary display name. This module has no files and
+`KnowledgeStore` under `groups/<key>/knowledge/`, where `key` is the safe id
+derived from the arbitrary display name. Shared group documents live beside it
+in `groups/<key>/documents/`. This module has no files and
 no model calls; it only answers membership and lookup questions from the loaded
 settings.
 """

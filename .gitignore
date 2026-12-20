@@ -1,9 +1,12 @@
 notes/*
 __pycache__
 .miniagent/
-# Per-user data (documents, memory, transcripts, uploads, chats, gmail) is
-# local runtime content, not source.
+# Per-user and shared group data (documents, memory, transcripts, uploads,
+# chats, gmail, group knowledge) is local runtime content, not source.
 users/
+groups/
+# Files removed by the agent's delete_file tool, kept as restore backups.
+trashcan/
 # The live persona prompt is machine-local; agents/franky/sample.system_prompt.md
 # is the committed shape.
 agents/franky/system_prompt.md

@@ -45,7 +45,7 @@ from dataclasses import dataclass
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from . import oauth
@@ -81,10 +81,12 @@ from ..records.store import RecordStore
 from ..records.tools import bind_record_tools
 from ..reminders.tools import bind_reminder_tool
 from ..config import (
+    GROUP_ID,
     KNOWN_PROVIDERS,
     PROJECT_ROOT,
     USERS_DATA_ROOT,
     ConfigError,
+    GroupSettings,
     PokerSettings,
     load_server_config,
 )
@@ -122,7 +124,7 @@ from ..log import log, set_verbose
 from ..agent.tokenizer import counter_for
 from ..agent.providers import model_context
 from .session import Session
-from .users import COOKIE_NAME, LoginStore, SESSION_TTL, UserStore
+from .users import COOKIE_NAME, USER_ID, LoginStore, SESSION_TTL, UserStore
 from ..poker import PokerService
 from ..poker.service import POKER_COOKIE_NAME, POKER_SESSION_TTL
 from .onboarding import Onboarding
@@ -161,7 +163,9 @@ def _ui_text(name: str) -> str:
     return text.replace(APP_NAME_TOKEN, APP_NAME)
 
 # The trees the `/doc` routes serve. Personal documents live under
-# `users/<username>/documents/`; shared project files under `projects/`.
+# `users/<username>/documents/` (linked as `/doc/u/...`), shared group
+# documents under `groups/<group>/documents/` (linked as `/doc/g/<group>/...`),
+# and shared project files under `projects/`.
 PROJECTS_ROOT = PROJECT_ROOT / "projects"
 DOC_PREFIX = "/doc/"
 DOC_WRITE_EXTS = {".md", ".txt"}
@@ -196,12 +200,16 @@ POKER_STATE_PATH = "/poker/login/google"
 
 
 def _doc_scope(who: dict | None,
-               users_root: Path = USERS_DATA_ROOT) -> list[Path]:
+               users_root: Path = USERS_DATA_ROOT,
+               groups: Iterable[GroupSettings] = ()) -> list[Path]:
     """The roots this identity may read and write under, or `None`.
 
-    * operator bearer — shared projects and every user's documents;
+    * operator bearer — shared projects, every user's documents, and every
+      group's documents (including groups they are not in);
     * a user with `admin: true` — the same;
-    * any other signed-in user — only their own `users/<id>/documents/` folder;
+    * any other signed-in user — their own `users/<id>/documents/` folder
+      plus the `documents/` folder of every group whose `users` list
+      includes them;
     * anonymous — nothing (the routes answer `login_required` before this).
     """
     if who is None:
@@ -211,23 +219,68 @@ def _doc_scope(who: dict | None,
         try:
             roots.extend(child / "documents"
                          for child in sorted(users_root.iterdir())
+                         if child.is_dir() and not child.name.startswith("_"))
+            # Every group's documents folder, whether or not this identity
+            # is a member: `groups/<key>/documents` on disk, plus any group
+            # the config knows about even before its folder exists.
+            groups_root = users_root.parent / "groups"
+            roots.extend(child / "documents"
+                         for child in sorted(groups_root.iterdir())
                          if child.is_dir())
+            roots.extend(groups_root / group.key / "documents"
+                         for group in groups)
         except OSError:
             pass
         return roots
     if who.get("id"):
-        return [users_root / str(who["id"]) / "documents"]
+        user_id = str(who["id"])
+        roots = [users_root / user_id / "documents"]
+        for group in groups_for(user_id, groups):
+            roots.append(users_root.parent / "groups" / group.key / "documents")
+        return roots
     return None
 
 
-def _resolve_doc_path(relative: str) -> Path | None:
-    """Map a `/doc/<relative-path>` tail to a concrete file, or `None`.
+def _resolve_alias_doc(tail: str, user_id: str,
+                       users_root: Path) -> Path | None:
+    """Map a decoded `/doc/u/...` or `/doc/g/<group>/...` tail to a file.
 
-    The tail is unescaped once (browsers send `%2F` for `/`, so a double
-    unescape would let an encoded `%252e%252e` become a real `..`), refuses
-    absolute and empty tails, then resolves against the repo root and checks
-    the result with `is_relative_to`. Resolution follows symlinks, so a link
-    pointing outside a root fails the containment check too.
+    `/doc/u/<path>` is the signed-in user's `users/<id>/documents/<path>` and
+    `/doc/g/<group>/<path>` is `groups/<group>/documents/<path>`. The caller's
+    scope check still decides whether this identity may read the file.
+    """
+    if tail.startswith("u/"):
+        if not USER_ID.match(str(user_id or "")):
+            return None
+        base = users_root / user_id / "documents"
+        rest = tail[2:]
+    elif tail.startswith("g/"):
+        parts = tail[2:].split("/", 1)
+        if len(parts) != 2 or not GROUP_ID.match(parts[0]):
+            return None
+        base = users_root.parent / "groups" / parts[0] / "documents"
+        rest = parts[1]
+    else:
+        return None
+    if not rest or rest.startswith("/"):
+        return None
+    base_resolved = base.resolve()
+    candidate = (base_resolved / rest).resolve()
+    if candidate == base_resolved or not candidate.is_relative_to(base_resolved):
+        return None
+    return candidate
+
+
+def _resolve_doc_path(relative: str) -> Path | None:
+    """Map a plain `/doc/<relative-path>` tail to a concrete file, or `None`.
+
+    Used for `projects/...` paths. `/doc/u/...` and `/doc/g/...` go through
+    `_resolve_alias_doc` first. The tail is unescaped once (browsers send
+    `%2F` for `/`, so a double unescape would let an encoded `%252e%252e`
+    become a real `..`), refuses absolute and empty tails, then resolves
+    against the repo root and checks the result with `is_relative_to`.
+    Resolution follows symlinks, so a link pointing outside a root fails the
+    containment check too.
     """
     if not relative or relative.startswith("/"):
         return None
@@ -407,6 +460,9 @@ class _Server(ThreadingHTTPServer):
     chats: ChatRegistry
     chats_index: ChatIndex
     userdata: UserData
+    # Configured `knowledge.groups`, so /doc scope can grant members the
+    # documents folders of the groups they belong to.
+    knowledge_groups: tuple[GroupSettings, ...] = ()
     users: UserStore
     logins: LoginStore
     pushes: PushStore
@@ -1655,11 +1711,18 @@ class Handler(BaseHTTPRequestHandler):
         who = self._identity()
         if who is None:
             return None, (401, {"error": "login_required", "login": "/login"})
-        resolved = _resolve_doc_path(relative)
+        root = getattr(self.server, "userdata", None)
+        users_root = root.root if root else USERS_DATA_ROOT
+        decoded = unquote(relative)
+        if decoded.startswith("u/") or decoded.startswith("g/"):
+            resolved = _resolve_alias_doc(decoded, str(who.get("id") or ""),
+                                          users_root)
+        else:
+            resolved = _resolve_doc_path(relative)
         if resolved is None:
             return None, (404, {"error": "not_found", "path": "/doc"})
-        root = getattr(self.server, "userdata", None)
-        scopes = _doc_scope(who, root.root if root else USERS_DATA_ROOT) or []
+        scopes = _doc_scope(who, users_root,
+                            getattr(self.server, "knowledge_groups", ())) or []
         roots = []
         for root in scopes:
             try:
@@ -1699,7 +1762,9 @@ class Handler(BaseHTTPRequestHandler):
             root = getattr(self.server, "userdata", None)
             self._json(200, {
                 "name": resolved.name,
-                "editable": bool(_doc_scope(who, root.root if root else USERS_DATA_ROOT)),
+                "editable": bool(_doc_scope(
+                    who, root.root if root else USERS_DATA_ROOT,
+                    getattr(self.server, "knowledge_groups", ()))),
             })
             return
         raw = params.get("raw", [""])[0] == "1"
@@ -1755,7 +1820,8 @@ class Handler(BaseHTTPRequestHandler):
         """
         who = self._identity() or {}
         root = getattr(self.server, "userdata", None)
-        editable = bool(_doc_scope(who, root.root if root else USERS_DATA_ROOT))
+        editable = bool(_doc_scope(who, root.root if root else USERS_DATA_ROOT,
+                                   getattr(self.server, "knowledge_groups", ())))
         relative = unquote(self.path[len(DOC_PREFIX):])
         try:
             page = _ui_text("view.html")
@@ -2218,13 +2284,16 @@ def make_server(
     gmail_client: oauth.Client | None = None,
     gmail_accounts: GmailAccounts | None = None,
     userdata: UserData | None = None,
+    knowledge_groups: Iterable[GroupSettings] = (),
     pages_enabled: bool = True,
     poker: PokerService | None = None,
+    welcome_delay: float = 0.5,
 ) -> _Server:
     httpd = _Server((host, port), Handler)
     httpd.chats = chats
     data = userdata or UserData(USERS_DATA_ROOT)
     httpd.userdata = data
+    httpd.knowledge_groups = tuple(knowledge_groups or ())
     # Which chats each user has, and what they are called. Created here too so
     # a caller that only wants a server (a test, `make_server` directly) still
     # gets one, with the same transcript probe the real server uses.
@@ -2250,7 +2319,8 @@ def make_server(
     httpd.email_manager = None
     origin = (google.origin if google is not None else
               gmail_client.origin if gmail_client is not None else "")
-    httpd.onboarding = Onboarding(data, httpd.chats_index, chats, origin=origin)
+    httpd.onboarding = Onboarding(data, httpd.chats_index, chats, origin=origin,
+                                  delay=welcome_delay)
     # Behind a proxy the scheme is not visible from inside the process, so the
     # redirect URI is the witness: HTTPS there means HTTPS in the browser.
     httpd.secure_cookies = (bool(google and google.secure)
@@ -2556,7 +2626,7 @@ def main(argv: list[str] | None = None) -> int:
         # A normal user gets only their own folders and a bwrap sandbox;
         # admin and operator keep the whole workspace as before.
         apply_user_scope(agent.toolbox, args.workspace, user_id,
-                         is_admin_user(user_id))
+                         is_admin_user(user_id), settings.knowledge.groups)
         # Everything personal lives in users/<owner>/; uploads are per chat,
         # so an id from one user is not even a filename in another's.
         uploads = UploadStore(userdata.uploads(chat_id))
@@ -2693,12 +2763,14 @@ def main(argv: list[str] | None = None) -> int:
             runtime.dir / "poker_sessions.json")
         httpd = make_server(chats, args.host, args.port, verbose=args.verbose,
                             users=users, userdata=userdata,
+                            knowledge_groups=settings.knowledge.groups,
                             logins=LoginStore(runtime.dir / "sessions.json"),
                             google=google, chats_index=chats_index,
                             gmail_client=gmail_client,
                             gmail_accounts=gmail_accounts,
                             pages_enabled=settings.pages.enabled,
-                            poker=poker_service)
+                            poker=poker_service,
+                            welcome_delay=settings.server.welcome_delay)
     except OSError as exc:
         print(f"error: cannot bind {args.host}:{args.port}: {exc}", file=sys.stderr)
         lock.close()
@@ -2788,7 +2860,8 @@ def main(argv: list[str] | None = None) -> int:
             user_built = build_agent(**{**agent_kwargs, "agent": "cron",
                                         "system_prompt": None, "stream": False})
             box = user_built.agent.toolbox
-            apply_user_scope(box, args.workspace, user_id, False)
+            apply_user_scope(box, args.workspace, user_id, False,
+                             settings.knowledge.groups)
             cron_toolboxes[user_id] = box
         return box
 

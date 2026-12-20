@@ -167,6 +167,22 @@
       }
     },
     {
+      "name": "delete_file",
+      "description": "Remove a file or folder from the workspace. The item is moved into the user's trashcan with a timestamp and its original path, so it can be restored. Use this instead of rm when you need to delete workspace files.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "File or folder path relative to the workspace."
+          }
+        },
+        "required": [
+          "path"
+        ]
+      }
+    },
+    {
       "name": "run_python",
       "description": "Run a short Python snippet in the workspace and return its output.",
       "parameters": {

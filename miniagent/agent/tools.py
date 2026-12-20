@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import shutil
 import subprocess
 import sys
 from dataclasses import dataclass, replace
@@ -55,6 +56,7 @@ from ..config import (
 )
 from .context import compose
 from .sandbox import SandboxError, sandbox_argv
+from .trash import move_to_trash
 from .worklog import display_path, write_worklog
 
 # Tools that are declared in config/tools.json but whose implementation depends
@@ -601,6 +603,31 @@ def _implementations(box: Toolbox,
         return (f"wrote {len(content)} chars to "
                 f"/{target.relative_to(box.workspace)}")
 
+    def delete_file(path: str) -> str:
+        """Remove a file or folder after saving a backup in the trashcan."""
+        target = box._resolve(path)
+        if target == box.workspace:
+            raise ToolError("cannot delete the workspace root")
+        roots = box.allowed_roots if box.allowed_roots is not None else box.secret_roots
+        if any(target == root or target in root.parents for root in roots):
+            raise ToolError(f"cannot delete a protected folder: {path!r}")
+        if not target.exists() and not target.is_symlink():
+            raise ToolError(f"no such file: {path!r}")
+        relative = target.relative_to(box.workspace)
+        if tool_settings.trashcan:
+            try:
+                saved = move_to_trash(box.workspace, box.user_id or "operator",
+                                      target)
+            except (OSError, ValueError) as exc:
+                raise ToolError(f"could not back up before delete: {exc}") from None
+            return (f"moved /{relative} to "
+                    f"/{saved.relative_to(box.workspace)}")
+        if target.is_dir() and not target.is_symlink():
+            shutil.rmtree(target)
+        else:
+            target.unlink()
+        return f"deleted /{relative} (no backup; tools.trashcan is false)"
+
     def read_document(path: str, start_page: int | None = None,
                       end_page: int | None = None) -> str:
         """Text of a PDF, Office, markdown or text file, page by page."""
@@ -761,6 +788,7 @@ def _implementations(box: Toolbox,
         "list_dir": list_dir,
         "read_file": read_file,
         "write_file": write_file,
+        "delete_file": delete_file,
         "read_document": read_document,
         "run_python": run_python,
         "run_terminal_command": run_terminal_command,
