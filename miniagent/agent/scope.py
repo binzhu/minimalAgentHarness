@@ -20,6 +20,9 @@ from ..config import GroupSettings
 from ..knowledge.scopes import groups_for
 
 CONFINED_FOLDERS = ("documents", "pages", "uploads", "scratch")
+# Agent-level notes every signed-in user may write to, so Franky can record
+# capability gaps and per-user preferences from any chat.
+SHARED_NOTE_ROOTS = ("agents/franky/notes",)
 _USER_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 
 
@@ -51,6 +54,14 @@ def scoped_roots(workspace: str | Path, user_id: str,
         if not resolved.is_relative_to(root):
             raise ValueError(
                 f"group folder escapes the workspace: {folder}")
+        roots.append(resolved)
+    for name in SHARED_NOTE_ROOTS:
+        folder = root / name
+        folder.mkdir(parents=True, exist_ok=True)
+        resolved = folder.resolve()
+        if not resolved.is_relative_to(root):
+            raise ValueError(
+                f"shared notes folder escapes the workspace: {folder}")
         roots.append(resolved)
     return tuple(roots)
 

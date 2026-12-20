@@ -13,6 +13,8 @@ agents/franky/system_prompt.md
 # Worklogs are runtime records (page text, code, test output): keep them local.
 agents/*/worklog/*
 !agents/*/worklog/.gitkeep
+# Franky's self-improvement notes are local runtime content.
+agents/franky/notes/
 # Server settings, credentials, and the web search and browser blocks.
 # Copy config/sample.server.json to config/server.json and edit that copy.
 config/server.json

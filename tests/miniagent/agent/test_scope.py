@@ -81,8 +81,16 @@ class ScopeTest(unittest.TestCase):
     def test_scoped_roots_create_expected_folders(self) -> None:
         roots = scoped_roots(self.workspace, "alice")
         names = [path.name for path in roots]
-        self.assertEqual(names, ["documents", "pages", "uploads", "scratch"])
+        self.assertEqual(names, ["documents", "pages", "uploads", "scratch",
+                                 "notes"])
         self.assertTrue(all(path.is_dir() for path in roots))
+        out = self.call(self.make_box(), "write_file",
+                        path="agents/franky/notes/alice-preferences.md",
+                        content="likes short answers")
+        self.assertIn("agents/franky/notes/alice-preferences.md", out)
+        self.assertTrue(
+            (self.workspace / "agents" / "franky" / "notes"
+             / "alice-preferences.md").is_file())
 
     def test_member_group_documents_are_in_scope(self) -> None:
         box = self.make_box(groups=(FAMILY,))
