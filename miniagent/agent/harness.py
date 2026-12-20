@@ -221,6 +221,10 @@ class Agent:
     # No default on purpose: the prompt is configuration (agents/<agent>/system_prompt.md),
     # and a built-in copy would silently drift from the file you actually edit.
     system_prompt: str
+    # Text appended after the base system prompt on every request, read fresh
+    # each time. The main chat uses it for the user's behavior preferences, so
+    # an edit takes effect without rewriting the stored system message.
+    system_prompt_extra: Callable[[], str | None] | None = None
     # Per request, appended after the conversation and never stored: the
     # date and, for an agent whose profile sets one, its step budget.
     # `miniagent.context.compose` builds the text; the caller decides which
@@ -276,19 +280,33 @@ class Agent:
 
     # -- context accounting ------------------------------------------------- #
 
+    def effective_system_prompt(self) -> str:
+        """The system prompt to send: the base prompt plus any live extra."""
+        base = self.system_prompt or ""
+        extra = ""
+        if self.system_prompt_extra is not None:
+            try:
+                extra = (self.system_prompt_extra() or "").strip()
+            except Exception as exc:  # noqa: BLE001 - extra prompt is best effort
+                log(f"system prompt extra failed: {type(exc).__name__}: {exc}")
+                extra = ""
+        if not extra:
+            return base
+        return base.rstrip() + "\n\n" + extra
+
     def context_messages(self) -> list[dict]:
         """What the next request carries: system + summary + the window.
 
         `messages` is the record and is never trimmed; this is the derived
         view the model sees. `context_start` is always at least 1 once the
-        system message exists, so the system is sent exactly once.
+        system message exists, so the system is sent exactly once. The system
+        message is rebuilt from the base prompt plus any live extra each time.
         """
         messages = self.messages
+        head = [{"role": "system", "content": self.effective_system_prompt()}]
         if messages and messages[0].get("role") == "system":
-            head = messages[:1]
             start = max(1, min(self.context_start, len(messages)))
         else:
-            head = [{"role": "system", "content": self.system_prompt}]
             start = max(0, min(self.context_start, len(messages)))
         window = messages[start:]
         # A failed turn stays in the transcript but never reaches the model:
@@ -353,9 +371,10 @@ class Agent:
         # A fresh agent has no system message yet — run() seeds it on the first
         # turn — so report the prompt that is about to be sent.
         if not counts["system"]:
-            sizes["system"] = len(self.system_prompt)
+            prompt = self.effective_system_prompt()
+            sizes["system"] = len(prompt)
             counts["system"] = 1
-            pieces["system"].append(self.system_prompt)
+            pieces["system"].append(prompt)
 
         # Tool schemas never live in `messages`, but they travel with every
         # request, so they are part of what a turn costs.
@@ -457,7 +476,9 @@ class Agent:
         never rewritten: date and budget travel separately, per request.
         """
         if not self.messages:
-            self.messages = [{"role": "system", "content": self.system_prompt}]
+            self.messages = [
+                {"role": "system", "content": self.effective_system_prompt()}
+            ]
 
     def run(self, task: str, images: list[str] | None = None,
             files: list[dict] | None = None,

@@ -20,6 +20,8 @@ from ..config import GroupSettings
 from ..knowledge.scopes import groups_for
 
 CONFINED_FOLDERS = ("documents", "pages", "uploads", "scratch")
+# Files a user may edit beside their folders: their behavior preference prompt.
+CONFINED_FILES = ("user_prompt.md",)
 # Agent-level notes every signed-in user may write to, so Franky can record
 # capability gaps and per-user preferences from any chat.
 SHARED_NOTE_ROOTS = ("agents/franky/notes",)
@@ -66,6 +68,17 @@ def scoped_roots(workspace: str | Path, user_id: str,
     return tuple(roots)
 
 
+def user_prompt_file(workspace: str | Path, user_id: str) -> Path:
+    """That user's behavior preference file, `users/<user>/user_prompt.md`."""
+    if not _USER_ID.match(str(user_id or "")):
+        raise ValueError(f"invalid user id for user prompt: {user_id!r}")
+    root = Path(workspace).resolve()
+    path = (root / "users" / user_id / CONFINED_FILES[0]).resolve()
+    if not path.is_relative_to(root):
+        raise ValueError(f"user prompt escapes the workspace: {path}")
+    return path
+
+
 def user_secrets_root(workspace: str | Path, user_id: str) -> Path:
     """That user's secrets folder, created with owner-only access."""
     if not _USER_ID.match(str(user_id or "")):
@@ -90,6 +103,11 @@ def apply_user_scope(box, workspace: str | Path, user_id: str,
     included.
     """
     box.user_id = user_id
+    prompt = user_prompt_file(workspace, user_id)
+    prompt.parent.mkdir(parents=True, exist_ok=True)
+    if not prompt.exists():
+        prompt.touch()
+    box.allowed_files = (prompt,)
     if admin:
         box.allowed_roots = None
     else:

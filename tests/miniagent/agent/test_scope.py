@@ -61,6 +61,23 @@ class ScopeTest(unittest.TestCase):
             self.assertTrue(out.startswith("ERROR: path is outside"),
                             (blocked, out))
 
+    def test_user_prompt_file_is_writable_but_memory_is_not(self) -> None:
+        box = self.make_box()
+        out = self.call(box, "write_file",
+                        path="users/alice/user_prompt.md",
+                        content="- Be concise.\n")
+        self.assertIn("users/alice/user_prompt.md", out)
+        self.assertEqual(
+            (self.alice / "user_prompt.md").read_text(encoding="utf-8"),
+            "- Be concise.\n")
+        self.assertIn("Be concise", self.call(
+            box, "read_file", path="users/alice/user_prompt.md"))
+        for blocked in ("users/bob/user_prompt.md",
+                        "users/alice/memory/knowledge.md"):
+            out = self.call(box, "read_file", path=blocked)
+            self.assertTrue(out.startswith("ERROR: path is outside"),
+                            (blocked, out))
+
     def test_symlink_escape_is_blocked(self) -> None:
         box = self.make_box()
         link = self.alice / "documents" / "escape.txt"

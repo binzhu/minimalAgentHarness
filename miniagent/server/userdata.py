@@ -8,6 +8,7 @@ Layout under `users/<user>/`:
     transcripts/  one JSON file per chat
     uploads/      uploaded files per chat
     chats.json    that user's chat list
+    user_prompt.md  behavior preferences appended to the main chat prompt
     onboarding.json  first sign-in record and Gmail reminder date
     gmail/        token.json and state.json for the connected mailbox
     cron/         task.json and queue.json for this user's schedule
@@ -54,6 +55,9 @@ class UserData:
         for name in ("documents", "pages", "scratch", "memory", "transcripts",
                      "uploads", "gmail", "cron", "push", "secrets"):
             (folder / name).mkdir(parents=True, exist_ok=True)
+        prompt = folder / "user_prompt.md"
+        if not prompt.exists():
+            prompt.touch()
         try:
             (folder / "secrets").chmod(0o700)
         except OSError:
@@ -133,6 +137,10 @@ class UserData:
 
     def chats(self, user_id: str) -> Path:
         return self._path(user_id) / "chats.json"
+
+    def user_prompt(self, user_id: str) -> Path:
+        """That user's behavior preference prompt."""
+        return self._path(user_id) / "user_prompt.md"
 
     def has_legacy_transcript(self, user_id: str) -> bool:
         """Does a pre-chat-list transcript exist for this user?"""

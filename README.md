@@ -653,6 +653,7 @@ users/alice/                 # created on first sign-in; whole tree gitignored
 │   │   └── checkpoints.json #     per-chat extraction position
 │   └── records.db           #   SQLite: dated records + entity aliases
 ├── transcripts/alice.json   # newest segment + live window
+├── user_prompt.md           # behavior preferences appended to the main chat system prompt
 ├── uploads/                 # uploaded files per chat
 ├── chats.json               # this user's chat list
 ├── gmail/                   # token.json, state.json and queue.json when connected
@@ -665,6 +666,13 @@ users/alice/                 # created on first sign-in; whole tree gitignored
 config/users.json            # who may sign in (seeded with Alice and Bob
                              #   when there is no Google client)
 ```
+
+`users/<user>/user_prompt.md` holds that user's behavior preferences: how the
+assistant should answer them (tone, length, format). Its text is appended to the
+main chat's system prompt on every request. Franky edits it with `write_file`
+when the user asks him to remember a behavior rule; facts, appointments and
+other user data stay in knowledge, records or reminders. `user_prompt.enabled`
+and `user_prompt.max_chars` tune the injection in `config/server.json`.
 
 Each user gets their own `Agent`, `Session`, context budget and event stream,
 built the first time they are seen. A row's `admin: true` flag (and the

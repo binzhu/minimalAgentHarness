@@ -48,6 +48,10 @@
     }
   },
   "reminders": {},
+  "user_prompt": {
+    "enabled": true,
+    "max_chars": 2000
+  },
   "pages": {
     "enabled": true
   },

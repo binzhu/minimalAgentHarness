@@ -49,6 +49,7 @@ chmod 600 config/server.json
   "google": {},
   "gmail": {},
   "knowledge": {},
+  "user_prompt": {},
   "pages": {},
   "poker": {},
   "tools": {
@@ -123,6 +124,18 @@ Mailbox poller settings. It reuses the `google` OAuth client.
 | `search.max_results` | Highest number of messages one `gmail_search` call may return, 1 to 50. Default `10`; a call without `max_results` asks for 5. |
 | `search.body_chars` | Longest cleaned body excerpt per message, 50 to 4000 characters. Default `400`. |
 | `attachment.max_mb` | Largest single attachment `gmail_attachment` may download, 1 to 100 MB. Default `10`. |
+
+### `user_prompt`
+
+Per-user behavior preferences from `users/<user>/user_prompt.md`, appended to
+the main chat's system prompt on every request. The file is for how the
+assistant should behave with that user (tone, length, format), not for facts,
+appointments or other user data.
+
+| Field | Meaning |
+| --- | --- |
+| `enabled` | Append the user prompt block to the main chat system prompt. Default `true`. |
+| `max_chars` | Most characters of `user_prompt.md` that are appended, 100 to 10000. Default `2000`. |
 
 ### `pages`
 

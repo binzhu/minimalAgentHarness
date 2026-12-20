@@ -228,6 +228,18 @@ class RemindersSettings:
 
 
 @dataclass(frozen=True)
+class UserPromptSettings:
+    """Per-user behavior prompt appended to the main chat system prompt.
+
+    `enabled` turns the injection off; `max_chars` caps how much of
+    `users/<user>/user_prompt.md` is appended.
+    """
+
+    enabled: bool = True
+    max_chars: int = 2000
+
+
+@dataclass(frozen=True)
 class PagesSettings:
     """Built web pages: per-user static files served at `/pages/<path>`."""
 
@@ -316,6 +328,7 @@ class ServerConfig:
     gmail: GmailSettings = field(default_factory=GmailSettings)
     knowledge: KnowledgeSettings = field(default_factory=KnowledgeSettings)
     reminders: RemindersSettings = field(default_factory=RemindersSettings)
+    user_prompt: UserPromptSettings = field(default_factory=UserPromptSettings)
     pages: PagesSettings = field(default_factory=PagesSettings)
     poker: PokerSettings = field(default_factory=PokerSettings)
     tools: ToolsSettings = field(default_factory=ToolsSettings)
@@ -421,6 +434,16 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
                                     "reminders", target, "09:00")
     if not reminders_time:
         raise ConfigError(f"{target}: reminders.default_time must be HH:MM")
+    user_prompt_block = _settings_section(
+        raw, "user_prompt", target, ("enabled", "max_chars"))
+    user_prompt_chars = _optional_int(
+        user_prompt_block, "max_chars", "user_prompt", target,
+        minimum=100, maximum=10000)
+    user_prompt = UserPromptSettings(
+        enabled=_bool_setting(user_prompt_block, "enabled", "user_prompt",
+                              target, True),
+        max_chars=(2000 if user_prompt_chars is None else user_prompt_chars),
+    )
     pages_block = _settings_section(raw, "pages", target, ("enabled",))
     pages = PagesSettings(
         enabled=_bool_setting(pages_block, "enabled", "pages", target, True))
@@ -492,7 +515,7 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
     )
     _reject_unknown(
         raw, ("server", "provider", "google", "gmail", "knowledge",
-              "reminders", "pages", "poker", "tools"),
+              "reminders", "user_prompt", "pages", "poker", "tools"),
         target)
 
     # Every provider block stays in the file, credentials included; only
@@ -595,6 +618,7 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
             push=_bool_setting(reminders_block, "push", "reminders",
                                target, True),
         ),
+        user_prompt=user_prompt,
         pages=pages,
         poker=poker,
         tools=ToolsSettings(

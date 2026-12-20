@@ -99,6 +99,9 @@ class Toolbox:
         # Normal users get a short list of allowed folders; admin users and
         # the CLI keep None, which means the whole workspace.
         self.allowed_roots: tuple[Path, ...] | None = None
+        # Exact files a confined user may also read and write beside the
+        # allowed folders, such as users/<id>/user_prompt.md.
+        self.allowed_files: tuple[Path, ...] = ()
         # Credential folders the model must never read: every path tool and
         # shell/text tool refuses these.
         self.secret_roots: tuple[Path, ...] = ()
@@ -183,8 +186,9 @@ class Toolbox:
             raise ToolError(
                 "path is in the secrets folder and cannot be read or changed")
         if self.allowed_roots is not None:
-            if not any(path == root or root in path.parents
-                       for root in self.allowed_roots):
+            if not (path in self.allowed_files
+                    or any(path == root or root in path.parents
+                           for root in self.allowed_roots)):
                 raise ToolError(f"path is outside your allowed folders: {raw!r}")
             return path
         if path != self.workspace and self.workspace not in path.parents:
@@ -609,8 +613,9 @@ def _implementations(box: Toolbox,
         if target == box.workspace:
             raise ToolError("cannot delete the workspace root")
         roots = box.allowed_roots if box.allowed_roots is not None else box.secret_roots
-        if any(target == root or target in root.parents for root in roots):
-            raise ToolError(f"cannot delete a protected folder: {path!r}")
+        if (target in box.allowed_files
+                or any(target == root or target in root.parents for root in roots)):
+            raise ToolError(f"cannot delete a protected path: {path!r}")
         if not target.exists() and not target.is_symlink():
             raise ToolError(f"no such file: {path!r}")
         relative = target.relative_to(box.workspace)

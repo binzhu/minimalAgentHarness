@@ -111,6 +111,7 @@ from ..gmail.tools import bind_gmail_tools
 from ..smb.tools import bind_smb_tools
 from .knowledge_catchup import KnowledgeCatchup
 from .knowledge_history import read_chat_history
+from .user_prompt import prompt_extra
 from ..gmail.service import (
     DEFAULT_INTERVAL as GMAIL_DEFAULT_INTERVAL,
     DEFAULT_MODEL_INTERVAL as GMAIL_MODEL_INTERVAL,
@@ -2612,6 +2613,10 @@ def main(argv: list[str] | None = None) -> int:
         # list, `alice/3f9a1c2b` for one made since. Everything that is per
         # person (context budget, reasoning level) reads the owner.
         user_id = owner_of(chat_id)
+        # Per-user behavior preferences (users/<user>/user_prompt.md) are
+        # appended to the main chat's system prompt on every request.
+        agent.system_prompt_extra = prompt_extra(
+            userdata, user_id, settings.user_prompt)
         # Tell the model which signed-in user it is acting for. The id is
         # derived from the chat id, not from model output, and travels in the
         # live context so it never enters the saved transcript.
