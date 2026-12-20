@@ -55,6 +55,12 @@
   "pages": {
     "enabled": true
   },
+  "skills": {
+    "enabled": true,
+    "swim": {
+      "enabled": true
+    }
+  },
   "poker": {
     "enabled": true,
     "sb": 2,

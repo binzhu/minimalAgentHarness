@@ -1,0 +1,29 @@
+{
+  "id": "swim",
+  "name": "Swim data recording",
+  "description": "Record swim sessions from uploaded TCX files. The original TCX file is saved unchanged, and an index record captures every field in it.",
+  "summary": "Record a swim session from an uploaded .tcx file. Saves the original file and an index record of every activity and lap field.",
+  "tool": "record_swim",
+  "data_file": "swims.jsonl",
+  "formats": ["tcx"],
+  "fields": [
+    "activity.sport",
+    "activity.id",
+    "activity.start_time",
+    "activity.calories",
+    "activity.notes",
+    "activity.trackpoint_count",
+    "lap.start_time",
+    "lap.total_time_seconds",
+    "lap.distance_meters",
+    "lap.calories",
+    "lap.maximum_speed",
+    "lap.intensity",
+    "lap.cadence",
+    "lap.trigger_method",
+    "lap.average_heart_rate_bpm",
+    "lap.maximum_heart_rate_bpm",
+    "lap.notes",
+    "lap.trackpoint_count"
+  ]
+}

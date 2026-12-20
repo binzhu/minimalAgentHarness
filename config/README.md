@@ -147,6 +147,20 @@ files (with HTML in a sandboxed origin).
 | --- | --- |
 | `enabled` | Serve `/pages/<path>`. Default `true`. Set `false` to turn the route off. |
 
+### `skills`
+
+Skill tools and their data under `skills/<skill>/` in the project root. Each
+skill keeps a short index entry in `skill.json`, full instructions in
+`SKILL.md`, and its data in `skills/<skill>/data/<user>/` (gitignored): the
+original uploaded file plus an index file such as `swims.jsonl`. Franky gets
+only the id, name and `summary` of each enabled skill in live context, and
+reads `SKILL.md` through `read_skill(skill_id)` when needed.
+
+| Field | Meaning |
+| --- | --- |
+| `enabled` | Offer the skill tools. Default `true`. Set `false` to turn every skill off. |
+| `swim` | Swim skill block. `{"enabled": false}` turns the `record_swim` tool off. Default `true`. |
+
 ### `poker`
 
 Online multiplayer Texas Hold'em at `/poker/`. Single player stays browser

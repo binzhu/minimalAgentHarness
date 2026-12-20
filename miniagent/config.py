@@ -247,6 +247,15 @@ class PagesSettings:
 
 
 @dataclass(frozen=True)
+class SkillsSettings:
+    """Skill system settings. `enabled` turns every skill tool off; each skill
+    has its own on/off switch beside it."""
+
+    enabled: bool = True
+    swim: bool = True
+
+
+@dataclass(frozen=True)
 class PokerSettings:
     """Online multiplayer poker at `/poker/` (single player stays browser only).
 
@@ -330,6 +339,7 @@ class ServerConfig:
     reminders: RemindersSettings = field(default_factory=RemindersSettings)
     user_prompt: UserPromptSettings = field(default_factory=UserPromptSettings)
     pages: PagesSettings = field(default_factory=PagesSettings)
+    skills: SkillsSettings = field(default_factory=SkillsSettings)
     poker: PokerSettings = field(default_factory=PokerSettings)
     tools: ToolsSettings = field(default_factory=ToolsSettings)
 
@@ -447,6 +457,12 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
     pages_block = _settings_section(raw, "pages", target, ("enabled",))
     pages = PagesSettings(
         enabled=_bool_setting(pages_block, "enabled", "pages", target, True))
+    skills_block = _settings_section(raw, "skills", target, ("enabled", "swim"))
+    swim_block = _settings_section(skills_block, "swim", target, ("enabled",))
+    skills = SkillsSettings(
+        enabled=_bool_setting(skills_block, "enabled", "skills", target, True),
+        swim=_bool_setting(swim_block, "enabled", "skills.swim", target, True),
+    )
     poker_block = _settings_section(
         raw, "poker", target,
         ("enabled", "sb", "bb", "start_stack", "top_up", "max_seats",
@@ -515,7 +531,8 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
     )
     _reject_unknown(
         raw, ("server", "provider", "google", "gmail", "knowledge",
-              "reminders", "user_prompt", "pages", "poker", "tools"),
+              "reminders", "user_prompt", "pages", "skills", "poker",
+              "tools"),
         target)
 
     # Every provider block stays in the file, credentials included; only
@@ -620,6 +637,7 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
         ),
         user_prompt=user_prompt,
         pages=pages,
+        skills=skills,
         poker=poker,
         tools=ToolsSettings(
             websearch=_optional_object(tools_block, "websearch", "tools",

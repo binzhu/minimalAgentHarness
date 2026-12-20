@@ -373,6 +373,19 @@ The email code needs no `pip` package; the OAuth client is the same
 
 **Built web pages:** the agent can build HTML/CSS/JS pages under `users/<user>/pages/` (using `write_file` or `run_terminal_command`) and the user opens them at `/pages/<path>`. `GET /pages/` serves `index.html`; a directory serves its own `index.html`. The route is signed-in only and reads only that user's `pages/` folder. HTML is sent in a sandboxed origin (`Content-Security-Policy: sandbox allow-scripts allow-forms ...`), so page scripts run but cannot read the login cookie or call same-origin APIs. Assets need no sandbox rule; common web MIME types are served. Set `pages.enabled` to `false` in `config/server.json` to turn the route off.
 
+### Skills
+
+Small, self-contained jobs live under `skills/<skill>/` in the project root,
+with their data in `skills/<skill>/data/<user>/`. See `skills/README.md`.
+The first skill is **swim data recording**: a `.tcx` file (Garmin Training
+Center XML) uploads as a document attachment, and the `record_swim` tool
+saves the original file unchanged plus an index record in
+`skills/swim/data/<user>/swims.jsonl` with every activity and lap field.
+Franky sees only a short skill index in live context (id, name, one-line
+summary) and calls `read_skill(skill_id)` to read the full `SKILL.md` only
+when needed. `skills.enabled` and `skills.swim.enabled` in
+`config/server.json` control it.
+
 ### Cron task fields
 
 A task can also carry these optional fields:

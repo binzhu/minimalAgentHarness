@@ -17,7 +17,7 @@ from .registry import find
 
 NO_TEXT = ("(this page has no usable text layer; it is probably a scanned "
            "image; OCR or vision is needed)")
-SUPPORTED = "PDF, Word, Excel, PowerPoint, markdown and text files"
+SUPPORTED = "PDF, Word, Excel, PowerPoint, TCX, markdown and text files"
 
 
 def read_document(path: Path | str, *, start_page: int | None = None,
@@ -46,7 +46,7 @@ def read_document(path: Path | str, *, start_page: int | None = None,
             f"{target.name} is an image; read_document does not read images "
             "(OCR or vision is needed)")
     budget = max(1, int(max_chars))
-    if fmt.kind in ("md", "txt"):
+    if fmt.kind in ("md", "txt", "tcx"):
         return _text_file(target.name, fmt, data, budget)
     return _paged_file(target, fmt, start_page, end_page, budget,
                        max(1, int(max_pages)))

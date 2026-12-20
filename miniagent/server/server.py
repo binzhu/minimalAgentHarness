@@ -79,6 +79,8 @@ from ..knowledge.store import KnowledgeStore
 from ..knowledge.tools import bind_knowledge_tools
 from ..records.store import RecordStore
 from ..records.tools import bind_record_tools
+from ..skills.registry import SKILLS_DIR
+from ..skills.tools import bind_skill_tools, skill_catalog
 from ..reminders.tools import bind_reminder_tool
 from ..config import (
     GROUP_ID,
@@ -2669,6 +2671,24 @@ def main(argv: list[str] | None = None) -> int:
         bind_record_tools(agent.toolbox,
                           RecordStore(userdata.records(user_id)),
                           allowed=allowed)
+        # Skills keep their own data under skills/<skill>/data/<user>/.
+        # Uploaded TCX files resolve through this chat's upload store.
+        if settings.skills.enabled:
+            bind_skill_tools(
+                agent.toolbox, user_id=user_id,
+                settings=settings.skills, skills_root=SKILLS_DIR,
+                resolve_attachment=uploads.file,
+                workspace=args.workspace, allowed=allowed,
+            )
+            catalog = skill_catalog(settings.skills, SKILLS_DIR)
+            if catalog and (allowed is None or "read_skill" in allowed):
+                before_skills = agent.live_context
+
+                def live_with_skills():
+                    base = before_skills() if before_skills is not None else None
+                    return append_live(base, catalog)
+
+                agent.live_context = live_with_skills
         # Chat reminders are tasks in this user's cron schedule; the tool
         # writes only to that user's file and never touches another's.
         if allowed is None or "schedule_reminder" in allowed:

@@ -65,7 +65,8 @@ from .worklog import display_path, write_worklog
 OPTIONAL_TOOLS = frozenset({"web_search", "browser", "coding_agent",
                             "knowledge_write", "search_knowledge",
                             "save_record", "get_records", "schedule_reminder",
-                            "gmail_search", "gmail_attachment", "smb"})
+                            "gmail_search", "gmail_attachment", "smb",
+                            "read_skill", "record_swim", "get_swims"})
 
 
 class ToolError(RuntimeError):

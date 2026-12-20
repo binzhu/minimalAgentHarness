@@ -513,6 +513,56 @@
       }
     },
     {
+      "name": "read_skill",
+      "description": "Read the full instructions of one skill from the skills index shown in live context. Call this before using a skill. Returns the complete skill instructions (SKILL.md), not just the summary.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "skill_id": {
+            "type": "string",
+            "description": "Skill id from the skills index, for example 'swim'."
+          }
+        },
+        "required": [
+          "skill_id"
+        ]
+      }
+    },
+    {
+      "name": "get_swims",
+      "description": "Read the swim sessions recorded by the swim skill for the active user. With no field, returns the newest sessions with every indexed activity and lap value (sport, activity id, calories, lap total time, distance, calories, heart rate, cadence). With field, returns a newest-first trend of that one field, for example distance_meters, total_time_seconds, calories, average_heart_rate_bpm or maximum_speed. Use this when the user asks about their swim data, trends or totals.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "description": "How many newest sessions to return, 1-50. Default 10."
+          },
+          "field": {
+            "type": "string",
+            "description": "Optional field to return as a trend, for example 'distance_meters', 'total_time_seconds' or 'calories'. Omit to get full session records."
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "record_swim",
+      "description": "Record a swim session from a TCX file (Garmin Training Center XML). Pass source as the attachment_id printed in the header of an uploaded .tcx attachment, or a workspace path to a .tcx file. Saves the original file under skills/swim/data/<user>/files/ and adds an index record with every activity and lap field (sport, activity id, calories, lap total time, distance, calories, heart rate, cadence, speed, notes). Use this when the user uploads a .tcx file or asks to record a swim.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "Attachment id of an uploaded .tcx file (shown in the attachment header), or a workspace-relative path to a .tcx file."
+          }
+        },
+        "required": [
+          "source"
+        ]
+      }
+    },
+    {
       "name": "smb",
       "description": "Work with configured SMB shares using a stored credential. Never ask the user for the password. Pick an action: 'credentials' lists credential names (only names, never secrets); 'shares' lists the shares a credential can reach; 'list' lists a folder; 'read' returns a text file (pass binary true for base64 bytes); 'write' creates or overwrites a text file; 'update' changes a text file with mode 'append' (default), 'prepend' or 'replace'; 'mkdir' creates a folder, including missing parent folders; 'move' renames or moves one file and creates missing destination folders, refusing to overwrite an existing file; 'delete' removes one file; 'tags' reads ID3 tags (title, artist, album, year, track, genre) from an MP3 file. For 'list', 'read', 'write', 'update', 'mkdir', 'move', 'delete' and 'tags' pass the credential name, an optional share name from action 'shares' (omit it to use the default share) and a share-relative path without '..'. For 'move', path is the source file and dest is the new path. For append and prepend the file must already exist.",
       "parameters": {

@@ -5,6 +5,9 @@ __pycache__
 # chats, gmail, group knowledge) is local runtime content, not source.
 users/
 groups/
+# Skill runtime data: saved files and index records under skills/<skill>/data/.
+skills/*/data/*
+!skills/*/data/.gitkeep
 # Files removed by the agent's delete_file tool, kept as restore backups.
 trashcan/
 # The live persona prompt is machine-local; agents/franky/sample.system_prompt.md
