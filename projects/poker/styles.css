@@ -282,6 +282,7 @@ header .sub {
   gap: 12px;
   width: 100%;
 }
+#start-home { text-decoration: none; }
 #start-multi { border-top: 1px solid rgba(217, 180, 91, 0.25); padding-top: 16px; }
 #multi-info { font-size: 13px; color: var(--muted); text-align: center; }
 #multi-info a { color: var(--gold); }

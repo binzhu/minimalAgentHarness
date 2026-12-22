@@ -171,7 +171,9 @@ A player needs no `config/users.json` account: `/poker/login/google` gives a
 poker-only Google session whose cookie is valid only under `/poker`. The
 normal `/login/google` uses the same Google login: an account in `users.json`
 signs in as before; any other Google account is refused the agent and offered
-a link to `/poker/`, with a poker-only cookie set when poker is enabled.
+a link to `/poker/`, with a poker-only cookie set when poker is enabled. A signed-in
+user can also open `/poker/` from the poker card icon beside the Gmail icon in
+the chat drawer.
 
 | Field | Meaning |
 | --- | --- |
@@ -199,6 +201,22 @@ list includes `schedule_reminder` (or is `"*"`).
 | --- | --- |
 | `default_time` | Local `HH:MM` used when the model omits the reminder time. Default `09:00`. |
 | `push` | Also send a phone notification unless the tool call overrides it. Default `true`. |
+
+### `todo`
+
+Universal multi-purpose to-do lists. Data lives in its own SQLite database
+(`todo/todos.db` by default) with three tables: `todo_lists`, `todo_list_access`
+(an access control list only), and `todo_items`. The REST API is served under
+`/api/todo/*` for the chat-drawer widget, and the agent tools
+`todo_create_list`, `todo_add_items`, `todo_list_summary` and
+`todo_update_item` are offered when the agent profile's tool list includes them
+(or is `"*"`). Reminders stay in the existing cron system: an item only stores
+`reminder_id`.
+
+| Field | Meaning |
+| --- | --- |
+| `enabled` | Serve `/api/todo/*` and bind the todo tools. Default `true`. |
+| `db_path` | Optional path for the todo database. Relative paths resolve from the project root. Default `todo/todos.db`. |
 
 ### `knowledge`
 

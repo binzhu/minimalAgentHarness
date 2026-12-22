@@ -48,6 +48,10 @@
     }
   },
   "reminders": {},
+  "todo": {
+    "enabled": true,
+    "db_path": null
+  },
   "user_prompt": {
     "enabled": true,
     "max_chars": 2000

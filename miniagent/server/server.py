@@ -82,6 +82,9 @@ from ..records.tools import bind_record_tools
 from ..skills.registry import SKILLS_DIR
 from ..skills.tools import bind_skill_tools, skill_catalog
 from ..reminders.tools import bind_reminder_tool
+from todo.api import TodoApi
+from todo.service import TodoService
+from todo.tools import bind_todo_tools
 from ..config import (
     GROUP_ID,
     KNOWN_PROVIDERS,
@@ -304,6 +307,8 @@ WEB_ASSETS = {
     "/docview.js": ("docview.js", "text/javascript; charset=utf-8"),
     # The chat list drawer: which chats this user has, and their names.
     "/chatlist.js": ("chatlist.js", "text/javascript; charset=utf-8"),
+    # The to-do widget in the chat drawer, wired to /api/todo/*.
+    "/todo.js": ("todo.js", "text/javascript; charset=utf-8"),
     # The installed-app trio. The manifest and icons are what make the page
     # installable; `sw.js` is served from the root so its scope is the whole
     # site (a worker under `/icons/` would only control that folder).
@@ -1099,6 +1104,30 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    # -- todo lists: REST API for the chat-drawer widget ------------------- #
+
+    def _todo_call(self, method: str, url, *, body: dict | None = None) -> None:
+        """Dispatch /api/todo/* for the signed-in user only.
+
+        The user id comes from the session cookie or the operator bearer,
+        never from the request body.
+        """
+        who = self._identity()
+        if who is None:
+            return self._login_required()
+        user_id = str(who.get("id") or "")
+        if not user_id:
+            return self._login_required()
+        api = getattr(self.server, "todo_api", None)
+        if api is None:
+            if not getattr(self.server, "todo_enabled", True):
+                return self._json(404, {"error": "not_found", "path": url.path})
+            api = TodoApi()
+            self.server.todo_api = api  # type: ignore[attr-defined]
+        query = parse_qs(url.query)
+        code, payload = api.handle(user_id, method, url.path, query, body)
+        return self._json(code, payload)
+
     # -- multiplayer poker: poker-only identity and API -------------------- #
 
     def _poker_identity(self) -> dict | None:
@@ -1570,6 +1599,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._login_required()
         if url.path in {"/", "/index.html"}:
             return self._index()
+        if url.path.startswith("/api/todo/"):
+            return self._todo_call("GET", url)
         if url.path == "/gmail/google":
             # Signed-in only: each user connects their own mailbox here.
             return self._gmail(url)
@@ -2016,6 +2047,32 @@ class Handler(BaseHTTPRequestHandler):
             return self._doc_put(url.path[len(DOC_PREFIX):])
         self._json(404, {"error": "not_found", "path": url.path})
 
+    def do_PATCH(self) -> None:  # noqa: N802 - http.server naming
+        if not self._host_allowed():
+            return self._json(403, {"error": "forbidden_host"})
+        url = urlsplit(self.path)
+        if self._identity() is None:
+            return self._login_required()
+        if not url.path.startswith("/api/todo/"):
+            return self._json(404, {"error": "not_found", "path": url.path})
+        try:
+            body = self._body()
+        except _TooLarge as exc:
+            return self._json(413, {"error": "too_large", "message": str(exc)})
+        if body is None:
+            return self._json(400, {"error": "bad_json"})
+        return self._todo_call("PATCH", url, body=body)
+
+    def do_DELETE(self) -> None:  # noqa: N802 - http.server naming
+        if not self._host_allowed():
+            return self._json(403, {"error": "forbidden_host"})
+        url = urlsplit(self.path)
+        if self._identity() is None:
+            return self._login_required()
+        if not url.path.startswith("/api/todo/"):
+            return self._json(404, {"error": "not_found", "path": url.path})
+        return self._todo_call("DELETE", url)
+
     def do_POST(self) -> None:  # noqa: N802
         if not self._host_allowed():
             return self._json(403, {"error": "forbidden_host"})
@@ -2041,6 +2098,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(413, {"error": "too_large", "message": str(exc)})
         if body is None:
             return self._json(400, {"error": "bad_json"})
+
+        if route.startswith("/api/todo/"):
+            return self._todo_call("POST", url, body=body)
 
         if route == "/gmail/disconnect":
             return self._gmail_disconnect()
@@ -2290,6 +2350,8 @@ def make_server(
     knowledge_groups: Iterable[GroupSettings] = (),
     pages_enabled: bool = True,
     poker: PokerService | None = None,
+    todo_api: TodoApi | None = None,
+    todo_enabled: bool = True,
     welcome_delay: float = 0.5,
 ) -> _Server:
     httpd = _Server((host, port), Handler)
@@ -2317,6 +2379,8 @@ def make_server(
     httpd.poker = poker or PokerService(
         PokerSettings(), poker_root / "poker_player.json",
         poker_root / "poker_sessions.json")
+    httpd.todo_api = todo_api
+    httpd.todo_enabled = todo_enabled
     httpd.gmail_flows = {}
     httpd.gmail_flows_lock = threading.Lock()
     httpd.email_manager = None
@@ -2602,6 +2666,35 @@ def main(argv: list[str] | None = None) -> int:
             for group in groups_for(user_id, settings.knowledge.groups)
         }
 
+    # Universal to-do lists: one shared database at <root>/todo/todos.db by
+    # default. Family scope defaults to members of `knowledge.groups` entries
+    # whose type is "family" (for example the `sbhome` group); with no such
+    # group, every account in users.json counts as family.
+    def todo_family_users() -> list[str]:
+        members: list[str] = []
+        family_groups = [
+            group for group in settings.knowledge.groups
+            if str(group.type or "").strip().lower() == "family"
+        ]
+        if family_groups:
+            for group in family_groups:
+                members.extend(group.users)
+        else:
+            members.extend(str(user["id"]) for user in users.all())
+        return members
+
+    def todo_db_file() -> Path:
+        raw = settings.todo.db_path
+        if raw:
+            candidate = Path(raw)
+            return candidate if candidate.is_absolute() else PROJECT_ROOT / candidate
+        return PROJECT_ROOT / "todo" / "todos.db"
+
+    todo_service: TodoService | None = None
+    if settings.todo.enabled:
+        todo_service = TodoService(
+            todo_db_file(), family_users=todo_family_users)
+
     def make_chat(chat_id: str, seeded: BuiltAgent | None = None) -> Chat:
         """Build one chat's agent, conversation and uploads.
 
@@ -2697,6 +2790,11 @@ def main(argv: list[str] | None = None) -> int:
                 user_id=user_id, chat_id=chat_id,
                 settings=settings.reminders,
             )
+        # Universal to-do lists: thin tools over the shared todo database.
+        # The signed-in user id comes from the chat owner, never the model.
+        if todo_service is not None:
+            bind_todo_tools(agent.toolbox, todo_service, user_id=user_id,
+                            allowed=allowed)
         # On-demand mailbox tools: the user's own connected Gmail only.
         if gmail_accounts is not None:
             bind_gmail_tools(
@@ -2795,6 +2893,9 @@ def main(argv: list[str] | None = None) -> int:
                             gmail_accounts=gmail_accounts,
                             pages_enabled=settings.pages.enabled,
                             poker=poker_service,
+                            todo_api=(TodoApi(todo_service)
+                                      if todo_service is not None else None),
+                            todo_enabled=settings.todo.enabled,
                             welcome_delay=settings.server.welcome_delay)
     except OSError as exc:
         print(f"error: cannot bind {args.host}:{args.port}: {exc}", file=sys.stderr)

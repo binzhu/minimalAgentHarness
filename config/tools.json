@@ -626,6 +626,142 @@
           "action"
         ]
       }
+    },
+    {
+      "name": "todo_create_list",
+      "description": "Create a to-do list. Decide scope and list_type from the meaning of the request. Explicit user words win: 'my' or 'personal' means personal; 'family', 'shared' or 'our' means family. General shopping lists, household supplies and family trip lists default to family (shared access). Individual project tasks or personal purchases (for example parts for a PC build) default to personal. Most to-do lists are shareable; prefer family when the request clearly fits shared use. If the scope is still ambiguous, do not create the list: ask the user to confirm whether it is personal or family, then call again with scope set. Use list_type values todo, shopping, travel, project or other. Do not create reminders for list items by default: only when the user asks for a reminder, call schedule_reminder separately and link its task id with todo_add_items or todo_update_item.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "List title, for example 'Groceries' or 'PC build'."
+          },
+          "list_type": {
+            "type": "string",
+            "enum": ["todo", "shopping", "travel", "project", "other"],
+            "description": "Purpose of the list. Omit to let the assistant infer it from the title and description."
+          },
+          "scope": {
+            "type": "string",
+            "enum": ["personal", "family"],
+            "description": "Who shares the list. Omit to infer it from explicit user words; if still unclear, ask the user before creating."
+          },
+          "description": {
+            "type": "string",
+            "description": "Optional extra context from the user's request, used to infer list_type and scope."
+          },
+          "user_ids": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Optional explicit access list. Defaults to the current user for personal, or every family user for family."
+          }
+        },
+        "required": ["title"]
+      }
+    },
+    {
+      "name": "todo_add_items",
+      "description": "Add one or more items to a to-do list. Read list ids with todo_list_summary first. Each item may carry notes. Only set reminder_id when the user asked for a reminder for that item: call schedule_reminder first, then pass its task id here. Most todo items have no reminder. The reminder system stays the scheduling source of truth; keep the reminder message short and matching the item, for example 'Take out the bins'.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "list_id": {
+            "type": "string",
+            "description": "Target list id from todo_list_summary or todo_create_list."
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                {"type": "string"},
+                {
+                  "type": "object",
+                  "properties": {
+                    "title": {"type": "string"},
+                    "notes": {"type": "string"},
+                    "reminder_id": {"type": "string"}
+                  },
+                  "required": ["title"]
+                }
+              ]
+            },
+            "description": "Items to add: either plain titles or objects with title, optional notes and reminder_id."
+          },
+          "title": {
+            "type": "string",
+            "description": "Single item title when adding just one item instead of an items list."
+          },
+          "notes": {
+            "type": "string",
+            "description": "Notes for the single item when using title."
+          },
+          "reminder_id": {
+            "type": "string",
+            "description": "Reminder id for the single item when using title."
+          }
+        },
+        "required": ["list_id"]
+      }
+    },
+    {
+      "name": "todo_list_summary",
+      "description": "Show the user's to-do lists with open and total item counts. For questions like 'show me my todo list', use this compact summary by default instead of fetching every item. Set include_items true only when the user needs the actual open items (for example to choose an item to complete or edit).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "scope": {
+            "type": "string",
+            "enum": ["all", "personal", "family"],
+            "description": "Filter by scope. Default all."
+          },
+          "list_type": {
+            "type": "string",
+            "enum": ["todo", "shopping", "travel", "project", "other"],
+            "description": "Optional filter by list purpose."
+          },
+          "include_items": {
+            "type": "boolean",
+            "description": "Also list open items with ids. Default false."
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "todo_update_item",
+      "description": "Update one to-do item: toggle status open/done, reorder with position, edit title or notes, or link/clear reminder_id. A lower position sorts earlier. Only link a reminder when the user asks: pass reminder_id from schedule_reminder, or null to clear it. Do not add reminders to items on your own. The todo module does not create or schedule reminders itself.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "item_id": {
+            "type": "string",
+            "description": "Item id from todo_list_summary include_items or todo_add_items."
+          },
+          "status": {
+            "type": "string",
+            "enum": ["open", "done"],
+            "description": "New status. Omit to leave it unchanged."
+          },
+          "title": {
+            "type": "string",
+            "description": "New item title."
+          },
+          "notes": {
+            "type": "string",
+            "description": "New notes. Pass empty string to clear."
+          },
+          "position": {
+            "type": "integer",
+            "description": "New sort position; smaller values come first."
+          },
+          "reminder_id": {
+            "type": ["string", "null"],
+            "description": "Reminder id to link, or null to clear the link."
+          }
+        },
+        "required": ["item_id"]
+      }
     }
   ]
 }

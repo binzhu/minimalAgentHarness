@@ -220,6 +220,19 @@ class KnowledgeSettings:
 
 
 @dataclass(frozen=True)
+class TodoSettings:
+    """Universal to-do lists: REST API, widget and agent tools.
+
+    `enabled` turns the `/api/todo/*` routes and the todo tools off.
+    `db_path` overrides the default `todo/todos.db` (relative paths resolve
+    from the project root).
+    """
+
+    enabled: bool = True
+    db_path: str | None = None
+
+
+@dataclass(frozen=True)
 class RemindersSettings:
     """Chat reminder tool settings."""
 
@@ -344,6 +357,7 @@ class ServerConfig:
     gmail: GmailSettings = field(default_factory=GmailSettings)
     knowledge: KnowledgeSettings = field(default_factory=KnowledgeSettings)
     reminders: RemindersSettings = field(default_factory=RemindersSettings)
+    todo: TodoSettings = field(default_factory=TodoSettings)
     user_prompt: UserPromptSettings = field(default_factory=UserPromptSettings)
     pages: PagesSettings = field(default_factory=PagesSettings)
     skills: SkillsSettings = field(default_factory=SkillsSettings)
@@ -445,6 +459,12 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
     verify_max_entries = _optional_int(
         knowledge_block, "verify_max_entries", "knowledge", target,
         minimum=1, maximum=500)
+    todo_block = _settings_section(raw, "todo", target,
+                                   ("enabled", "db_path"))
+    todo = TodoSettings(
+        enabled=_bool_setting(todo_block, "enabled", "todo", target, True),
+        db_path=_optional_str(todo_block, "db_path", "todo", target),
+    )
     reminders_block = _settings_section(
         raw, "reminders", target, ("default_time", "push"))
     reminders_time = _clock_setting(reminders_block, "default_time",
@@ -540,8 +560,8 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
     )
     _reject_unknown(
         raw, ("server", "provider", "google", "gmail", "knowledge",
-              "reminders", "user_prompt", "pages", "skills", "poker",
-              "tools"),
+              "reminders", "todo", "user_prompt", "pages", "skills",
+              "poker", "tools"),
         target)
 
     # Every provider block stays in the file, credentials included; only
@@ -644,6 +664,7 @@ def load_server_config(path: str | Path | None = None) -> ServerConfig:
             push=_bool_setting(reminders_block, "push", "reminders",
                                target, True),
         ),
+        todo=todo,
         user_prompt=user_prompt,
         pages=pages,
         skills=skills,

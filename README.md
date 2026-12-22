@@ -312,7 +312,8 @@ Notes for the family:
 ### Email (Gmail)
 
 Each signed-in user can connect their own Gmail mailbox from the ✉ icon in the
-chat drawer. The server then watches each connected mailbox in the background
+chat drawer. A poker card icon beside it opens the poker game at `/poker/`.
+The server then watches each connected mailbox in the background
 with its own poller; every record, reminder and notification belongs to that
 user. New mail in INBOX is fetched through Gmail's history API. The 5-minute poll
 runs only regex checks: one-time codes and ads are dropped, and the other mail

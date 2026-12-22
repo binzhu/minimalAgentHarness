@@ -92,6 +92,18 @@
     onOpen: refreshPushBell,
   });
 
+  // The to-do widget beside the poker icon: its own module, wired straight to
+  // /api/todo/* and injected as a temporary card inside the active chat. The
+  // chat drawer closes first so the widget is visible in the log.
+  let todoWidget = null;
+  if (window.TodoWidget) {
+    todoWidget = window.TodoWidget.mount({
+      button: document.getElementById("todoIcon"),
+      container: log,
+      onOpen: () => chatList.close(),
+    });
+  }
+
   // Every window is a viewer of one server-side conversation. Nothing here is
   // authoritative: the page draws what the event stream says and asks the
   // server again whenever it loses the thread of it.
@@ -1609,6 +1621,7 @@
   // a turn, its suggestions and the scroll-back pages are all per chat.
   function openChat(id, push = true) {
     if (!id || id === currentChat) return;
+    if (todoWidget) todoWidget.close();
     currentChat = id;
     chatGeneration += 1;
     setUrlChat(id, push);
